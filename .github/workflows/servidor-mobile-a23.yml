@@ -46,9 +46,13 @@ jobs:
           test -x "$JAVA_HOME/bin/java"
           export PATH="$JAVA_HOME/bin:$PATH"
           sdk="$cache/sdk"
+          for tool in python3 curl sha256sum base64; do command -v "$tool" >/dev/null || { echo "Dependencia ausente: $tool"; exit 1; }; done
+          "$aapt" version
+          "$align" -h >/dev/null 2>&1 || true
+          java -version
           if [ ! -s "$sdk/android.jar" ]; then
-            curl -fL --retry 3 https://dl.google.com/android/repository/platform-35_r02.zip -o "$sdk/platform.zip"
-            unzip -p "$sdk/platform.zip" '*/android.jar' > "$sdk/android.jar.tmp"
+            if [ ! -s "$sdk/platform.zip" ]; then curl -fL --retry 3 https://dl.google.com/android/repository/platform-35_r02.zip -o "$sdk/platform.zip"; fi
+            python3 -c 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); n=[n for n in z.namelist() if n.endswith("/android.jar")]; assert len(n)==1,n; sys.stdout.buffer.write(z.read(n[0]))' "$sdk/platform.zip" > "$sdk/android.jar.tmp"
             test -s "$sdk/android.jar.tmp"
             mv "$sdk/android.jar.tmp" "$sdk/android.jar"
             rm "$sdk/platform.zip"
@@ -56,7 +60,7 @@ jobs:
           if [ ! -s "$sdk/d8.jar" ] || [ ! -s "$sdk/apksigner.jar" ]; then
             curl -fL --retry 3 https://dl.google.com/android/repository/build-tools_r35.0.0_linux.zip -o "$sdk/tools.zip"
             for tool in d8 apksigner; do
-              unzip -p "$sdk/tools.zip" "*/lib/$tool.jar" > "$sdk/$tool.jar.tmp"
+              python3 -c 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); n=[n for n in z.namelist() if n.endswith("/lib/"+sys.argv[2]+".jar")]; assert len(n)==1,n; sys.stdout.buffer.write(z.read(n[0]))' "$sdk/tools.zip" "$tool" > "$sdk/$tool.jar.tmp"
               test -s "$sdk/$tool.jar.tmp"
               mv "$sdk/$tool.jar.tmp" "$sdk/$tool.jar"
             done
@@ -82,6 +86,6 @@ jobs:
           sha256sum "$apk"
           echo "APK_LOCAL=$apk"
           echo "APK_BASE64_START"
-          base64 -w 0 "$apk"
+          base64 -w 120 "$apk"
           echo
           echo "APK_BASE64_END"
