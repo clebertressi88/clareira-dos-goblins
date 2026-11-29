@@ -1,0 +1,87 @@
+name: Servidor Mobile - build A23
+on:
+  push:
+    branches: [build/servidor-mobile-a23]
+    paths: ['mobile-server-installer/**', '.github/workflows/servidor-mobile-a23.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: servidor-mobile-a23
+  cancel-in-progress: false
+jobs:
+  apk:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: mobile-server-installer
+          persist-credentials: false
+      - name: Build and verify APK on Galaxy A23
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          cache="$RUNNER_TOOL_CACHE/servidor-mobile-a23"
+          native="$cache/native"
+          mkdir -p "$native" "$cache/sdk" "$cache/output"
+          if [ ! -f "$native/.ready" ]; then
+            tmp="$(mktemp -d "$RUNNER_TEMP/servidor-mobile-native-XXXXXX")"
+            apt-get -s --no-install-recommends install aapt zipalign > "$tmp/plan"
+            (
+              cd "$tmp"
+              for pkg in $( { printf '%s\n' aapt zipalign; awk '/^Inst / {print $2}' plan; } | sort -u); do apt-get download "$pkg"; done
+              for pkg in ./*.deb; do dpkg-deb -x "$pkg" "$native"; done
+            )
+            touch "$native/.ready"
+            rm -rf "$tmp"
+          fi
+          export LD_LIBRARY_PATH="$native/usr/lib/aarch64-linux-gnu:$native/usr/lib/aarch64-linux-gnu/android:$native/lib/aarch64-linux-gnu:$native/usr/lib/android-sdk/build-tools/debian"
+          aapt="$(find "$native" -type f -name aapt -print -quit)"
+          align="$(find "$native" -type f -name zipalign -print -quit)"
+          test -x "$aapt" && test -x "$align"
+          export JAVA_HOME="$RUNNER_TOOL_CACHE/clareira-android-a23/jdk"
+          test -x "$JAVA_HOME/bin/java"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdk="$cache/sdk"
+          if [ ! -s "$sdk/android.jar" ]; then
+            curl -fL --retry 3 https://dl.google.com/android/repository/platform-35_r02.zip -o "$sdk/platform.zip"
+            unzip -p "$sdk/platform.zip" '*/android.jar' > "$sdk/android.jar.tmp"
+            test -s "$sdk/android.jar.tmp"
+            mv "$sdk/android.jar.tmp" "$sdk/android.jar"
+            rm "$sdk/platform.zip"
+          fi
+          if [ ! -s "$sdk/d8.jar" ] || [ ! -s "$sdk/apksigner.jar" ]; then
+            curl -fL --retry 3 https://dl.google.com/android/repository/build-tools_r35.0.0_linux.zip -o "$sdk/tools.zip"
+            for tool in d8 apksigner; do
+              unzip -p "$sdk/tools.zip" "*/lib/$tool.jar" > "$sdk/$tool.jar.tmp"
+              test -s "$sdk/$tool.jar.tmp"
+              mv "$sdk/$tool.jar.tmp" "$sdk/$tool.jar"
+            done
+            rm "$sdk/tools.zip"
+          fi
+          src=mobile-server-installer
+          mkdir -p out/classes out/dex
+          "$aapt" package -f -M "$src/AndroidManifest.xml" -I "$sdk/android.jar" -F out/base.apk
+          javac -encoding UTF-8 --release 8 -classpath "$sdk/android.jar" -d out/classes "$src/src/br/com/tressi/servidormobile/MainActivity.java"
+          mapfile -t classes < <(find out/classes -name '*.class')
+          java -cp "$sdk/d8.jar" com.android.tools.r8.D8 --lib "$sdk/android.jar" --min-api 28 --output out/dex "${classes[@]}"
+          cp out/base.apk out/unsigned.apk
+          python3 -c 'import zipfile; z=zipfile.ZipFile("out/unsigned.apk","a",compression=zipfile.ZIP_DEFLATED); z.write("out/dex/classes.dex","classes.dex"); z.close()'
+          "$align" -f 4 out/unsigned.apk out/aligned.apk
+          umask 077
+          key="$cache/test.p12"
+          if [ ! -s "$key" ]; then
+            keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass android -keypass android -alias androiddebugkey -dname 'CN=Servidor Mobile Experimental' -keyalg RSA -validity 3650
+          fi
+          apk="$cache/output/Servidor-Mobile-0.2-beta.apk"
+          java -jar "$sdk/apksigner.jar" sign --ks "$key" --ks-pass pass:android --out "$apk" out/aligned.apk
+          java -jar "$sdk/apksigner.jar" verify --verbose "$apk"
+          sha256sum "$apk"
+          echo "APK_LOCAL=$apk"
+          echo "APK_BASE64_START"
+          base64 -w 0 "$apk"
+          echo
+          echo "APK_BASE64_END"
