@@ -1,0 +1,45 @@
+name: Medir progresso do teste local
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/medir-progresso-local.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  measure:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 3
+    steps:
+      - name: Medir jogador e inventario
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          for($i=1;$i -le 2;$i++) {
+            $s=Invoke-RestMethod 'http://127.0.0.1:3182/api/state' -TimeoutSec 10
+            $p=$s.player
+            Write-Host "SAMPLE=$i ONLINE=$($s.online) HEALTH=$($p.health) FOOD=$($p.food) XP=$($p.xp.level) X=$($p.position.x) Y=$($p.position.y) Z=$($p.position.z) SLOTS=$($s.inventory.occupiedSlots)"
+            foreach($item in $s.inventory.items) { if($item.name -match '^[a-z0-9_]+$') { Write-Host "ITEM $($item.name) COUNT=$($item.count)" } }
+            $allowed='gather_wood|mine_block|craft_item|explore_area|rest|eat_now|defend_now|escape_stuck|collect_items|gather_seeds|tend_farm|forage_food|hunt_food|fish_food|build_structure|process_resources|maintain_kit|upgrade_kit|store_inventory|go_to_known'
+            $a=$s.autonomousStatus
+            $safe=($a | ConvertTo-Json -Depth 12 -Compress)
+            $actions=[regex]::Matches($safe,'(?i)\b('+$allowed+')\b') | ForEach-Object Value | Select-Object -Unique
+            Write-Host "AUTONOMY_ACTIONS=$($actions -join ',')"
+            foreach($entry in @($s.logs)[-30..-1]) {
+              $line=($entry | ConvertTo-Json -Depth 4 -Compress)
+              if($line -match '(?i)\[(life-ai|plan|ai)\]') {
+                $kind=$Matches[1]
+                $action=[regex]::Match($line,'(?i)\b('+$allowed+')\b').Value
+                $verified=$line -match 'VERIFICADO'
+                $failed=$line -match '(?i)falh|error|timeout'
+                Write-Host "EVENT kind=$kind action=$action verified=$verified failure=$failed"
+              }
+            }
+            if($i -eq 1) { Start-Sleep -Seconds 12 }
+          }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/player-progress';description='Amostras do jogador coletadas';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
