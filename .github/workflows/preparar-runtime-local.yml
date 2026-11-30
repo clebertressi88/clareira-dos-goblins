@@ -1,0 +1,100 @@
+name: Preparar runtime local Windows
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/preparar-runtime-local.yml']
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: local-runtime-preparation
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 60
+    steps:
+      - name: Preparar e validar runtime local
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto; nenhuma alteracao.' }
+          function Report([string]$state,[string]$description) {
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+            $body = @{ state=$state; context='windows/local-runtime'; description=$description; target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" } | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+          }
+          try {
+            Report 'pending' 'Validando recursos do host'
+            $os = Get-CimInstance Win32_OperatingSystem
+            $ram = [math]::Round($os.TotalVisibleMemorySize / 1MB,1)
+            $available = [math]::Round($os.FreePhysicalMemory / 1MB,1)
+            $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
+            $free = [math]::Round($disk.FreeSpace / 1GB,1)
+            Write-Host "RAM total GB=$ram; RAM livre GB=$available; disco livre GB=$free"
+            if ($ram -lt 12 -or $free -lt 16) { throw 'Recursos insuficientes para instalacao inicial segura de 8B.' }
+            $root = Join-Path $env:ProgramData 'LocalAIRuntime'
+            $bin = Join-Path $root 'bin'
+            $exe = Join-Path $bin 'ollama.exe'
+            $api = 'http://127.0.0.1:11434'
+            $model = 'llama3.1:8b'
+            function Get-Version {
+              try { (Invoke-RestMethod -Uri "$api/api/version" -TimeoutSec 5).version } catch { $null }
+            }
+            $version = Get-Version
+            if (-not $version) {
+              Report 'pending' 'Preparando Ollama local'
+              New-Item -ItemType Directory -Path $root,$bin,(Join-Path $root 'models') -Force | Out-Null
+              if (-not (Test-Path $exe)) {
+                $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/ollama/ollama/releases/latest' -TimeoutSec 30
+                $asset = $release.assets | Where-Object name -eq 'ollama-windows-amd64.zip' | Select-Object -First 1
+                if (-not $asset -or -not $asset.digest -or $asset.digest -notmatch '^sha256:[a-fA-F0-9]{64}$') { throw 'Asset oficial sem digest SHA256 verificavel.' }
+                $zip = Join-Path $root 'ollama-download.zip'
+                Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip -TimeoutSec 1200
+                $expected = $asset.digest.Substring(7).ToLowerInvariant()
+                if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Digest do pacote invalido.' }
+                Expand-Archive -LiteralPath $zip -DestinationPath $bin -Force
+                Remove-Item -LiteralPath $zip -Force
+              }
+              if (-not (Test-Path $exe)) { throw 'Executavel Ollama ausente.' }
+              $script = Join-Path $root 'serve.ps1'
+              @(
+                '$env:OLLAMA_HOST = "127.0.0.1:11434"'
+                '$env:OLLAMA_NO_CLOUD = "1"'
+                '$env:OLLAMA_CONTEXT_LENGTH = "8192"'
+                '$env:OLLAMA_NUM_PARALLEL = "1"'
+                '$env:OLLAMA_MAX_LOADED_MODELS = "1"'
+                ('$env:OLLAMA_MODELS = "' + (Join-Path $root 'models') + '"')
+                ('& "' + $exe + '" serve *>> "' + (Join-Path $root 'server.log') + '"')
+              ) | Set-Content -LiteralPath $script -Encoding UTF8
+              $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $script + '"')
+              $trigger = New-ScheduledTaskTrigger -AtStartup
+              $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+              Register-ScheduledTask -TaskName 'Local AI Runtime' -Action $action -Trigger $trigger -Settings $settings -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+              Start-ScheduledTask -TaskName 'Local AI Runtime'
+              for ($i=0; $i -lt 30 -and -not $version; $i++) { Start-Sleep -Seconds 2; $version=Get-Version }
+              if (-not $version) { throw 'API local nao respondeu.' }
+            }
+            Write-Host "Ollama API version=$version"
+            Report 'pending' 'Ollama respondeu; verificando modelo'
+            $tags = Invoke-RestMethod -Uri "$api/api/tags" -TimeoutSec 10
+            if (-not ($tags.models | Where-Object { $_.name -eq $model })) {
+              $pull = @{ model=$model; stream=$false } | ConvertTo-Json -Compress
+              $result = Invoke-RestMethod -Method Post -Uri "$api/api/pull" -Body $pull -ContentType 'application/json' -TimeoutSec 2100
+              if ($result.status -ne 'success') { throw 'Download do modelo nao confirmado.' }
+            }
+            Report 'pending' 'Modelo instalado; testando inferencia local'
+            $os = Get-CimInstance Win32_OperatingSystem
+            if (($os.FreePhysicalMemory / 1MB) -lt 6) { throw 'Modelo instalado; RAM livre insuficiente para teste neste momento.' }
+            $payload = @{ model=$model; instructions='Responda em portugues, com uma palavra.'; input='Diga pronto.'; max_output_tokens=32 } | ConvertTo-Json -Compress
+            $reply = Invoke-RestMethod -Method Post -Uri "$api/v1/responses" -Body $payload -ContentType 'application/json' -TimeoutSec 300
+            if (-not ($reply.output | Where-Object type -eq 'message')) { throw 'Inferencia sem mensagem valida.' }
+            Write-Host 'Teste de inferencia local aprovado.'
+            Report 'success' 'Ollama e Llama locais instalados; inferencia validada'
+          } catch {
+            Report 'failure' 'Preparacao interrompida; verificar logs'
+            throw
+          }
