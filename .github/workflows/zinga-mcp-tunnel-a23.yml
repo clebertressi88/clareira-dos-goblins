@@ -1,0 +1,101 @@
+name: Zinga MCP - tunnel client and boot readiness A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-tunnel-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 12
+    steps:
+      - name: Verify device and installed MCP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          test -f "$HOME/google-business-manager-mcp/current/dist/src/index.js"
+          test -x "$HOME/google-business-manager-mcp/start-if-ready.sh"
+      - name: Install verified Cloudflare ARM64 binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          mkdir -p "$root/bin" "$root/var"
+          tmp="$(mktemp "$root/bin/.cloudflared.XXXXXXXX")"
+          trap 'rm -f "$tmp"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 2 -o "$tmp" https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-arm64
+          printf '%s  %s\n' 04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281 "$tmp" | sha256sum -c -
+          chmod 700 "$tmp"
+          "$tmp" --version
+          mv -f "$tmp" "$root/bin/cloudflared"
+          "$root/bin/cloudflared" tunnel run --help | grep -- '--token-file' >/dev/null
+          echo 'Verified Cloudflare tunnel client installed; token-file supported.'
+      - name: Prepare a private tunnel launcher (no tunnel started)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          cat > "$root/start-tunnel.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          token="$root/.tunnel-token"
+          test -f "$token" && test ! -L "$token" && test -s "$token"
+          chmod 600 "$token"
+          curl -fsS --max-time 3 http://127.0.0.1:8787/health | grep -q '"writesEnabled":false'
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8787/mcp)"
+          test "$code" = 401
+          exec "$root/bin/cloudflared" tunnel --no-autoupdate --protocol http2 run --token-file "$token"
+          SH
+          chmod 700 "$root/start-tunnel.sh"
+          bash -n "$root/start-tunnel.sh"
+          echo 'Tunnel launcher ready; requires a private tunnel token and a verified read-only local MCP.'
+      - name: Inspect boot and prepare dedicated guarded supervisor
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          for cmd in flock nohup crontab systemctl proot-distro; do
+            if command -v "$cmd" >/dev/null; then echo "$cmd: available"; else echo "$cmd: unavailable"; fi
+          done
+          echo "PID 1: $(cat /proc/1/comm 2>/dev/null || echo unknown)"
+          for p in /data/data/com.termux/files/home/.termux/boot /data/data/com.termux/files/usr/bin/proot-distro; do
+            if [ -e "$p" ]; then
+              if [ -w "$p" ]; then echo "Termux path $(basename "$p"): visible and writable"; else echo "Termux path $(basename "$p"): visible, not writable"; fi
+            else echo "Termux path $(basename "$p"): not visible"; fi
+          done
+          cat > "$root/watch-local.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          command -v flock >/dev/null
+          exec 8>"$root/var/watch.lock"
+          flock -n 8 || exit 0
+          while true; do
+            "$root/start-if-ready.sh" 8>&- || true
+            sleep 120
+          done
+          SH
+          chmod 700 "$root/watch-local.sh"
+          bash -n "$root/watch-local.sh"
+          if command -v flock >/dev/null && command -v nohup >/dev/null; then
+            RUNNER_TRACKING_ID= nohup "$root/watch-local.sh" </dev/null >>"$root/var/watch.log" 2>&1 &
+            sleep 2
+            if flock -n "$root/var/watch.lock" true; then
+              echo 'Supervisor did not acquire its lock; persistence not verified.'
+            else
+              echo 'Guarded local supervisor running; reboot persistence still unverified.'
+            fi
+          fi
+          echo 'No DNS records or public routes created; no Google calls executed.'
