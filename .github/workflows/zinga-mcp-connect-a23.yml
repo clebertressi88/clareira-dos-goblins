@@ -1,0 +1,82 @@
+name: Zinga MCP - encrypted tunnel connectivity test A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-connect-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  connect:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 5
+    steps:
+      - name: Install device-encrypted tunnel credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          root="$HOME/google-business-manager-mcp"
+          export MCP_ROOT="$root"
+          node_bin="$(cat "$root/node-path")"
+          "$node_bin" --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {privateDecrypt,createDecipheriv,constants} from 'node:crypto';
+          const root=process.env.MCP_ROOT;
+          const key=root+'/var/tunnel-transfer-private.pem';
+          const dest=root+'/.tunnel-token';
+          const expected='65dff9d4-657f-49a5-a44f-ba6c8b67ca0a';
+          function validate(t) {
+            try {
+              if(!/^[A-Za-z0-9_+/=-]+$/.test(t))return false;
+              const p=JSON.parse(Buffer.from(t,'base64').toString('utf8'));
+              return p.t===expected&&typeof p.s==='string'&&p.s.length>=32;
+            } catch {return false;}
+          }
+          if(fs.existsSync(dest)){
+            if(!fs.lstatSync(dest).isFile()||fs.lstatSync(dest).isSymbolicLink()||!validate(fs.readFileSync(dest,'utf8').trim()))throw Error('Existing credential invalid or unrelated; refusing overwrite');
+            fs.chmodSync(dest,0o600);
+            console.log('Existing dedicated tunnel credential verified.');
+          }else{
+            const encrypted={"wrapped":"qSoGsN0ftbigKxWwS9CJZhutpzBOUE7Ja5zY4oBaZb4jIg6xYBXeMifjsJu10GnSKDUB5DJJVYvGPps5BaDPDQxf8xc14EmC4SOXUzmDBoX2gLCehhWdyzXp+cZ6nce0WwQ//IomnmPngbhLK7ATrZWQdGGFFYLNgn63uoQozwX+TeXzTsUbqCuBAyhr78dersNxPqsAsUZKHo/93zgnqutpcBNDytAedEbD4Q5x2a/SU5U47yy3X4VpIb584UEXCJ8UyS14hcofHPlsOcnMID+H2l1v5IES0TkY3MaUyjx8xwFqs75aH2dw2Da/7bBb+YuPeFZiUYpgLFv8MlQgKE6Vv+0sB2cejrvFHWTeptnHXhbeabZfrQWcb8iC2dkaQw/wKrpFAGZYiazpspsMf6ZB6Vi3vU7JKyRs+sziZJyqDIHZa3JtXR4Ucapr4+zlk43srEelRWEd90Cb0YnCMuUD+AQS9naGxc3py4Pl+eTW1TjmsJa9Kr8cr7by90lR","iv":"J+/bhlTfq/DdRfPO","ciphertext":"ziVqgRjbgn2A+8RgfapSTq+e+CggNkcahlIG9RORs8hp5X0aaJrxA5B7doMTL/LW6HN3LWnwTb6iZJXas+KVNPgJvQ834qvENemq9IHrGuwTdG7elOuE4qfFhk2rVjv01cOAwdQyrIsCdxlVB+v1XkiH5fUO0z4SgPSHDHMEgmmBck5/X18SvbIKKVLm/wir47NmBdzy4vrMbN0V1IbXnJqhaggjqJU5c1vKV/t2UU1BENQp5BzvhLFleC/AhGhl3FfgOIQ7o2M+35yGSqODUjTCk4IOMSLhhcRZAxGTYM6M+dAh7BLLiqcv6OAQ2dyRuw03ZvQVdmvaXpe0oCZO6A=="};
+            const dec=s=>Buffer.from(s,'base64');
+            const aes=privateDecrypt({key:fs.readFileSync(key),padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},dec(encrypted.wrapped));
+            const raw=dec(encrypted.ciphertext);
+            const cipher=createDecipheriv('aes-256-gcm',aes,dec(encrypted.iv));
+            cipher.setAuthTag(raw.subarray(-16));
+            const t=Buffer.concat([cipher.update(raw.subarray(0,-16)),cipher.final()]).toString('utf8');
+            if(!validate(t))throw Error('Credential identity mismatch');
+            fs.writeFileSync(dest,t+'\n',{mode:0o600,flag:'wx'});
+            aes.fill(0);
+            console.log('Dedicated tunnel credential decrypted on A23 and stored with mode 0600.');
+          }
+          if(fs.existsSync(key))fs.unlinkSync(key);
+          JS
+      - name: Test outbound tunnel only (default-deny, no public DNS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          if curl -s --max-time 1 http://127.0.0.1:19141/ready >/dev/null 2>&1; then echo 'Test port occupied; refusing to reuse'; exit 1; fi
+          log="$(mktemp "$root/var/tunnel-check.XXXXXXXX")"
+          "$root/bin/cloudflared" tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:19141 run --token-file "$root/.tunnel-token" >"$log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -f "$log"' EXIT
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 1 http://127.0.0.1:19141/ready >/dev/null 2>&1; then ok=1; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            echo 'Cloudflare readiness did not pass; no public access enabled.'
+            grep -Eo 'Registered tunnel connection|Unable to establish connection|connection refused|network is unreachable|i/o timeout|permission denied|error parsing token' "$log" | sort -u || true
+            exit 1
+          fi
+          echo 'Cloudflare tunnel readiness: OK (outbound A23 connection verified).'
+          echo 'Stopping test connection; no public route or Google API access enabled.'
