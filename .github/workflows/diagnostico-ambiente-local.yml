@@ -1,0 +1,43 @@
+name: Verificar ambiente local do jogador
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/diagnostico-ambiente-local.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  inspect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Verificar ambiente sem ler segredos
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          $root = 'C:\Zig-AI'
+          Write-Host "ROOT_EXISTS=$(Test-Path -LiteralPath $root)"
+          if (Test-Path -LiteralPath $root) {
+            foreach ($path in @('package.json','.env','node_modules','dist\index.js','data\memory.json','src\brain\ai.ts','src\config.ts','scripts\windows\run-zig.ps1','.git')) {
+              Write-Host "FILE $path = $(Test-Path -LiteralPath (Join-Path $root $path))"
+            }
+            if (Test-Path "$root\package.json") { Write-Host "VERSION=$((Get-Content "$root\package.json" -Raw | ConvertFrom-Json).version)" }
+          }
+          Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'Zig*' -or $_.TaskName -eq 'Local AI Runtime' } | ForEach-Object { Write-Host "TASK $($_.TaskName) $($_.State) LOGON=$($_.Principal.LogonType)" }
+          $user = (Get-CimInstance Win32_ComputerSystem).UserName
+          Write-Host "INTERACTIVE_USER_PRESENT=$([bool]$user)"
+          $procs = Get-Process -ErrorAction SilentlyContinue
+          foreach ($name in @('MinecraftLauncher','Minecraft.Windows','java','javaw','ollama','node')) { Write-Host "PROCESS $name count=$(@($procs | Where-Object ProcessName -eq $name).Count)" }
+          $launcher = @("$env:ProgramFiles\Minecraft Launcher\MinecraftLauncher.exe", "${env:ProgramFiles(x86)}\Minecraft Launcher\MinecraftLauncher.exe", "$env:ProgramFiles\Minecraft Launcher\Minecraft.exe", "${env:ProgramFiles(x86)}\Minecraft Launcher\Minecraft.exe") | Where-Object { Test-Path -LiteralPath $_ }
+          Write-Host "WIN32_LAUNCHER=$([bool]$launcher)"
+          $app = Get-AppxPackage -AllUsers -Name Microsoft.4297127D64EC6 -ErrorAction SilentlyContinue
+          Write-Host "STORE_LAUNCHER=$([bool]$app)"
+          foreach ($port in @(11434,3180,3181,25565)) { Write-Host "PORT $port listening=$([bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue))" }
+          $api=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 5
+          Write-Host "LOCAL_MODEL=$([bool]($api.models | Where-Object name -eq 'llama3.1:8b'))"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $body = @{ state='success'; context='windows/local-environment'; description='Ambiente consultado'; target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" } | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
