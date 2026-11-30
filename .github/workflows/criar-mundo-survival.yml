@@ -9,7 +9,7 @@ permissions:
 jobs:
   create:
     runs-on: [self-hosted, Windows, X64, clareira-goblins]
-    timeout-minutes: 12
+    timeout-minutes: 45
     steps:
       - name: Gerar mundo novo e iniciar jogador autonomo
         shell: powershell
@@ -64,10 +64,35 @@ jobs:
             if((Get-NetTCPConnection -LocalPort $port,$panel -State Listen -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName 'Zig Local Survival World','Zig Local Survival Player' -ErrorAction SilentlyContinue)) { throw 'Portas ou tarefas de teste ja existentes; nao sobrescrever.' }
             if((Test-Path $game) -or (Test-Path $bot)) { throw 'Pastas de teste ja existem; nao sobrescrever.' }
             if(-not (Test-Path "$source\data\memory.json") -or -not (Test-Path "$source\dist\index.js") -or -not (Test-Path "$source\node_modules")) { throw 'Instalacao original incompleta.' }
-            $api=Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 5
+            $endpoint='http://127.0.0.1:11434'
+            $api=Invoke-RestMethod "$endpoint/api/tags" -TimeoutSec 5
             if(-not ($api.models | Where-Object name -eq 'llama3.1:8b')) { throw 'Modelo local ausente.' }
+            $loaded=Invoke-RestMethod "$endpoint/api/ps" -TimeoutSec 5
+            if($loaded.models | Where-Object name -eq 'llama3.1:8b') {
+              $unload=@{model='llama3.1:8b';keep_alive=0;stream=$false} | ConvertTo-Json -Compress
+              Invoke-RestMethod -Method Post -Uri "$endpoint/api/generate" -Body $unload -ContentType 'application/json' -TimeoutSec 45 | Out-Null
+              Start-Sleep -Seconds 8
+            }
             $os=Get-CimInstance Win32_OperatingSystem
-            if(($os.FreePhysicalMemory/1MB) -lt 2.5) { throw 'Memoria livre insuficiente para iniciar mundo adicional.' }
+            $free=[math]::Round($os.FreePhysicalMemory/1MB,2)
+            Write-Host "FREE_RAM_AFTER_UNLOAD_GB=$free"
+            if($free -lt 4.0) { throw 'RAM livre abaixo de 4 GB mesmo apos liberar modelo; nenhum outro processo encerrado.' }
+            $model='llama3.2:3b'
+            Report 'pending' 'Preparando modelo Llama compacto para teste simultaneo'
+            if(-not ($api.models | Where-Object name -eq $model)) {
+              $pull=@{model=$model;stream=$false} | ConvertTo-Json -Compress
+              $pulled=Invoke-RestMethod -Method Post -Uri "$endpoint/api/pull" -Body $pull -ContentType 'application/json' -TimeoutSec 1500
+              if($pulled.status -ne 'success') { throw 'Download compacto nao confirmado.' }
+            }
+            $payload=@{model=$model;instructions='Call the report_ready function.';input='Report readiness now.';tools=@(@{type='function';name='report_ready';description='Report readiness';parameters=@{type='object';properties=@{};additionalProperties=$false};strict=$true});tool_choice='required';max_output_tokens=128} | ConvertTo-Json -Depth 10 -Compress
+            $reply=Invoke-RestMethod -Method Post -Uri "$endpoint/v1/responses" -Body $payload -ContentType 'application/json' -TimeoutSec 180
+            if(-not ($reply.output | Where-Object { $_.type -eq 'function_call' -and $_.name -eq 'report_ready' })) { throw 'Modelo compacto nao validou ferramentas.' }
+            Write-Host 'COMPACT_MODEL_TOOL_CALL_OK'
+            $unload=@{model=$model;keep_alive=0;stream=$false} | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri "$endpoint/api/generate" -Body $unload -ContentType 'application/json' -TimeoutSec 45 | Out-Null
+            Start-Sleep -Seconds 5
+            $os=Get-CimInstance Win32_OperatingSystem
+            if(($os.FreePhysicalMemory/1MB) -lt 4.0) { throw 'RAM insuficiente apos teste; mundo nao iniciado.' }
             $node=(Get-Command node.exe).Source
             New-Item -ItemType Directory -Path $game,$bot | Out-Null
             Copy-Item "$old\server.jar","$old\eula.txt" -Destination $game
@@ -92,14 +117,14 @@ jobs:
             $worldScript=Join-Path $game 'start-world.ps1'
             @(
               ('Set-Location "' + $game + '"')
-              ('& "' + $java + '" -Xms512M -Xmx2G -jar server.jar nogui *>> "' + "$game\server-console.log" + '"')
+              ('& "' + $java + '" -Xms384M -Xmx1280M -jar server.jar nogui *>> "' + "$game\server-console.log" + '"')
             ) | Set-Content $worldScript -Encoding UTF8
             foreach($name in @('dist','assets','package.json','.env')) {
               if(Test-Path "$source\$name") { Copy-Item "$source\$name" -Destination $bot -Recurse }
             }
             New-Item -ItemType Junction -Path "$bot\node_modules" -Target "$source\node_modules" | Out-Null
             New-Item -ItemType Directory -Path "$bot\data" | Out-Null
-            $values=[ordered]@{ MC_HOST='127.0.0.1'; MC_PORT="$port"; MC_AUTH='offline'; MC_USERNAME='Zig'; MC_VERSION='26.2'; MC_AUTO_DISCOVER_LAN='false'; AUTONOMY_ENABLED='true'; IDLE_LIFE_ENABLED='true'; IDLE_AFTER_MS='15000'; IDLE_LIFE_CHECK_MS='30000'; PANEL_ENABLED='true'; PANEL_HOST='127.0.0.1'; PANEL_PORT="$panel"; PANEL_VIEW_ENABLED='false'; AI_PROVIDER='ollama'; OLLAMA_MODEL='llama3.1:8b'; OPENAI_API_KEY='ollama'; OPENAI_BASE_URL='http://127.0.0.1:11434/v1/'; OPENAI_MODEL='llama3.1:8b' }
+            $values=[ordered]@{ MC_HOST='127.0.0.1'; MC_PORT="$port"; MC_AUTH='offline'; MC_USERNAME='Zig'; MC_VERSION='26.2'; MC_AUTO_DISCOVER_LAN='false'; AUTONOMY_ENABLED='true'; IDLE_LIFE_ENABLED='true'; IDLE_AFTER_MS='15000'; IDLE_LIFE_CHECK_MS='30000'; PANEL_ENABLED='true'; PANEL_HOST='127.0.0.1'; PANEL_PORT="$panel"; PANEL_VIEW_ENABLED='false'; AI_PROVIDER='ollama'; OLLAMA_MODEL=$model; OPENAI_API_KEY='ollama'; OPENAI_BASE_URL='http://127.0.0.1:11434/v1/'; OPENAI_MODEL=$model }
             $lines=[IO.File]::ReadAllLines("$bot\.env")
             $pattern='^\s*(?:export\s+)?(' + (($values.Keys | ForEach-Object {[regex]::Escape($_)}) -join '|') + ')\s*='
             $new=@($lines | Where-Object { $_ -notmatch $pattern })
