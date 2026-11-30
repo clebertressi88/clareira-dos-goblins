@@ -1,0 +1,44 @@
+name: Consultar atividade do jogador local
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/consultar-atividade-local.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  inspect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Consultar atividade recente sem expor configuracoes
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          $bot='C:\Zig-AI-Survival-Local'
+          $game='C:\Minecraft-Zig-Survival-Local'
+          foreach($task in @('Zig Local Survival World','Zig Local Survival Player')) {
+            $t=Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+            Write-Host "TASK $task STATE=$($t.State)"
+          }
+          $os=Get-CimInstance Win32_OperatingSystem
+          Write-Host "RAM_FREE_GB=$([math]::Round($os.FreePhysicalMemory/1MB,2))"
+          foreach($port in @(11434,25567,3182)) { Write-Host "PORT $port LISTENING=$([bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue))" }
+          $api=Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 5
+          foreach($m in $api.models) { Write-Host "MODEL_LOADED=$($m.name)" }
+          $worldLog="$game\logs\latest.log"
+          if(Test-Path $worldLog) {
+            Get-Content $worldLog -Tail 100 | Where-Object { $_ -match 'Zig (joined|left|was|died|fell|drowned|burned|has made|has reached|has completed)|lost connection|Can.t keep up' } | Select-Object -Last 15 | ForEach-Object { Write-Host "WORLD_EVENT $_" }
+          }
+          $playerLog="$bot\player-console.log"
+          if(Test-Path $playerLog) {
+            Write-Host "PLAYER_LOG_UPDATED=$((Get-Item $playerLog).LastWriteTime.ToString('s'))"
+            Get-Content $playerLog -Tail 250 | Where-Object { $_ -match '(?i)\[(life|autonomy|ai|bot|task|survival|planner|skill|mining|base|progression)\]|VERIFICADO|VERIFICACAO_FALHOU' -and $_ -notmatch '(?i)token|authorization|api.key|password|pair.code|https?://|bearer' } | Select-Object -Last 35 | ForEach-Object { Write-Host ("PLAYER_EVENT "+($_ -replace '[\x00-\x08\x0b-\x1f]','').Substring(0,[Math]::Min(300,($_ -replace '[\x00-\x08\x0b-\x1f]','').Length))) }
+          }
+          if(Test-Path "$bot\data") { Get-ChildItem "$bot\data" -File | Where-Object Name -match 'task|autonom|experience|life|progress|world|base' | ForEach-Object { Write-Host "DATA_UPDATED $($_.Name) $($_.LastWriteTime.ToString('s')) bytes=$($_.Length)" } }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/player-activity';description='Atividade consultada';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
