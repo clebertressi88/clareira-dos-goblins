@@ -1,0 +1,140 @@
+name: Criar mundo survival isolado
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/criar-mundo-survival.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  create:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 12
+    steps:
+      - name: Gerar mundo novo e iniciar jogador autonomo
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          function Report([string]$state,[string]$description) {
+            $headers=@{ Authorization="Bearer $env:GH_TOKEN"; Accept='application/vnd.github+json' }
+            $body=@{state=$state; context='windows/survival-world'; description=$description; target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+          }
+          $old='C:\Minecraft-Zig-Test'
+          $game='C:\Minecraft-Zig-Survival-Local'
+          $source='C:\Zig-AI'
+          $bot='C:\Zig-AI-Survival-Local'
+          try {
+            Report 'pending' 'Verificando servidor e Java'
+            if(-not (Test-Path "$old\server.jar") -or -not (Select-String -Path "$old\eula.txt" -Pattern '^eula=true\s*$' -ErrorAction SilentlyContinue)) { throw 'Servidor anterior ou aceite existente ausente.' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive=[IO.Compression.ZipFile]::OpenRead("$old\server.jar")
+            try {
+              $entry=$archive.GetEntry('META-INF/versions.list')
+              if(-not $entry) { throw 'Versao do servidor nao identificada.' }
+              $reader=New-Object IO.StreamReader($entry.Open())
+              try { $versions=$reader.ReadToEnd() } finally { $reader.Dispose() }
+              if($versions -notmatch '(?m)\b26\.2\b') { throw 'Servidor nao corresponde a versao Minecraft 26.2.' }
+              Write-Host 'SERVER_VERSION_26_2_OK'
+            } finally { $archive.Dispose() }
+            $candidates=@()
+            $candidates+=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | ForEach-Object { if($_.ExecutablePath) { Join-Path (Split-Path $_.ExecutablePath) 'java.exe' } })
+            $candidates+=@(Get-Command java.exe -ErrorAction SilentlyContinue | ForEach-Object Source)
+            $roots=@("$env:ProgramFiles\Java","$env:ProgramFiles\Eclipse Adoptium","$env:ProgramFiles\Microsoft","$env:ProgramFiles\BellSoft","C:\Java","$old")
+            foreach($profile in @(Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.LocalPath })) {
+              $roots+=@((Join-Path $profile.LocalPath 'AppData\Roaming\.minecraft\runtime'),(Join-Path $profile.LocalPath 'AppData\Roaming\.minecraft\java'),(Join-Path $profile.LocalPath 'AppData\Roaming\SKlauncher'),(Join-Path $profile.LocalPath 'AppData\Local\Programs\Eclipse Adoptium'),(Join-Path $profile.LocalPath 'AppData\Local\SKlauncher'),(Join-Path $profile.LocalPath 'AppData\Roaming\.sklauncher'))
+            }
+            foreach($dir in $roots | Select-Object -Unique) { if(Test-Path $dir) { $candidates+=@(Get-ChildItem $dir -Filter java.exe -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object FullName) } }
+            $java=$null
+            foreach($candidate in $candidates | Select-Object -Unique) {
+              if(-not (Test-Path $candidate)) { continue }
+              $release=Join-Path (Split-Path (Split-Path $candidate)) 'release'
+              if(Test-Path $release) {
+                $v=Get-Content $release | Where-Object { $_ -match '^JAVA_VERSION=' } | Select-Object -First 1
+                if($v -match 'JAVA_VERSION="(\d+)' -and [int]$Matches[1] -ge 25) { $java=$candidate; break }
+              }
+            }
+            if(-not $java) { throw 'Java 25+ nao localizado; instalar runtime antes de gerar o mundo.' }
+            Write-Host 'JAVA_25_OR_NEWER_OK'
+            $port=25567
+            $panel=3182
+            if((Get-NetTCPConnection -LocalPort $port,$panel -State Listen -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName 'Zig Local Survival World','Zig Local Survival Player' -ErrorAction SilentlyContinue)) { throw 'Portas ou tarefas de teste ja existentes; nao sobrescrever.' }
+            if((Test-Path $game) -or (Test-Path $bot)) { throw 'Pastas de teste ja existem; nao sobrescrever.' }
+            if(-not (Test-Path "$source\data\memory.json") -or -not (Test-Path "$source\dist\index.js") -or -not (Test-Path "$source\node_modules")) { throw 'Instalacao original incompleta.' }
+            $api=Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 5
+            if(-not ($api.models | Where-Object name -eq 'llama3.1:8b')) { throw 'Modelo local ausente.' }
+            $os=Get-CimInstance Win32_OperatingSystem
+            if(($os.FreePhysicalMemory/1MB) -lt 2.5) { throw 'Memoria livre insuficiente para iniciar mundo adicional.' }
+            $node=(Get-Command node.exe).Source
+            New-Item -ItemType Directory -Path $game,$bot | Out-Null
+            Copy-Item "$old\server.jar","$old\eula.txt" -Destination $game
+            @(
+              'server-ip=127.0.0.1'
+              "server-port=$port"
+              'online-mode=false'
+              'enable-query=false'
+              'enable-rcon=false'
+              'level-name=zig-survival-20261130'
+              'gamemode=survival'
+              'difficulty=normal'
+              'hardcore=false'
+              'force-gamemode=true'
+              'allow-flight=false'
+              'spawn-protection=0'
+              'view-distance=4'
+              'simulation-distance=4'
+              'max-players=3'
+              'motd=Zig Survival Local'
+            ) | Set-Content "$game\server.properties" -Encoding ASCII
+            $worldScript=Join-Path $game 'start-world.ps1'
+            @(
+              ('Set-Location "' + $game + '"')
+              ('& "' + $java + '" -Xms512M -Xmx2G -jar server.jar nogui *>> "' + "$game\server-console.log" + '"')
+            ) | Set-Content $worldScript -Encoding UTF8
+            foreach($name in @('dist','assets','package.json','.env')) {
+              if(Test-Path "$source\$name") { Copy-Item "$source\$name" -Destination $bot -Recurse }
+            }
+            New-Item -ItemType Junction -Path "$bot\node_modules" -Target "$source\node_modules" | Out-Null
+            New-Item -ItemType Directory -Path "$bot\data" | Out-Null
+            $values=[ordered]@{ MC_HOST='127.0.0.1'; MC_PORT="$port"; MC_AUTH='offline'; MC_USERNAME='Zig'; MC_VERSION='26.2'; MC_AUTO_DISCOVER_LAN='false'; AUTONOMY_ENABLED='true'; IDLE_LIFE_ENABLED='true'; IDLE_AFTER_MS='15000'; IDLE_LIFE_CHECK_MS='30000'; PANEL_ENABLED='true'; PANEL_HOST='127.0.0.1'; PANEL_PORT="$panel"; PANEL_VIEW_ENABLED='false'; AI_PROVIDER='ollama'; OLLAMA_MODEL='llama3.1:8b'; OPENAI_API_KEY='ollama'; OPENAI_BASE_URL='http://127.0.0.1:11434/v1/'; OPENAI_MODEL='llama3.1:8b' }
+            $lines=[IO.File]::ReadAllLines("$bot\.env")
+            $pattern='^\s*(?:export\s+)?(' + (($values.Keys | ForEach-Object {[regex]::Escape($_)}) -join '|') + ')\s*='
+            $new=@($lines | Where-Object { $_ -notmatch $pattern })
+            foreach($key in $values.Keys) { $new+= "$key=$($values[$key])" }
+            [IO.File]::WriteAllLines("$bot\.env",[string[]]$new,[Text.UTF8Encoding]::new($false))
+            $botScript=Join-Path $bot 'start-player.ps1'
+            $scriptLines=@(('Set-Location "'+$bot+'"'))
+            foreach($key in $values.Keys) { $scriptLines+= ('$env:'+$key+' = "'+$values[$key]+'"') }
+            $scriptLines+= ('& "'+$node+'" dist/index.js *>> "'+"$bot\player-console.log"+'"')
+            $scriptLines | Set-Content $botScript -Encoding UTF8
+            $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+            foreach($item in @(@{Name='Zig Local Survival World';Script=$worldScript},@{Name='Zig Local Survival Player';Script=$botScript})) {
+              $action=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$item.Script+'"')
+              Register-ScheduledTask -TaskName $item.Name -Action $action -Settings $settings -User 'SYSTEM' -RunLevel Highest | Out-Null
+            }
+            Report 'pending' 'Gerando mundo novo survival'
+            Start-ScheduledTask -TaskName 'Zig Local Survival World'
+            $ready=$false
+            for($i=0;$i -lt 90;$i++) {
+              Start-Sleep -Seconds 3
+              if((Test-Path "$game\logs\latest.log") -and (Select-String -Path "$game\logs\latest.log" -Pattern 'Done \(' -Quiet) -and (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { $ready=$true; break }
+            }
+            if(-not $ready) { throw 'Mundo ainda nao confirmou inicializacao; consultar logs locais.' }
+            Write-Host 'NEW_WORLD_READY'
+            Report 'pending' 'Mundo gerado; conectando jogador'
+            Start-ScheduledTask -TaskName 'Zig Local Survival Player'
+            $joined=$false
+            for($i=0;$i -lt 45;$i++) {
+              Start-Sleep -Seconds 3
+              if(Select-String -Path "$game\logs\latest.log" -Pattern 'Zig joined the game' -Quiet) { $joined=$true; break }
+            }
+            if(-not $joined) { throw 'Mundo criado, jogador ainda nao confirmou entrada.' }
+            Write-Host 'ZIG_JOINED_NEW_WORLD'
+            Report 'success' 'Mundo survival criado e Zig conectado'
+          } catch {
+            Report 'failure' 'Teste interrompido; verificar logs'
+            throw
+          }
