@@ -1,0 +1,116 @@
+name: Zinga MCP - local activation A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-activate-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  activate:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 10
+    steps:
+      - name: Verify exact device
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare private local service and check configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          test -f "$root/current/dist/src/index.js"
+          test -f "$root/.env"
+          test ! -L "$root/.env"
+          chmod 600 "$root/.env"
+          export MCP_ROOT="$root"
+          export MCP_NODE="$(command -v node)"
+          mkdir -p "$root/var"
+          chmod 700 "$root/var"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import { parseEnv } from 'node:util';
+          import { randomBytes } from 'node:crypto';
+          const file=process.env.MCP_ROOT+'/.env';
+          let contents=fs.readFileSync(file,'utf8');
+          const cfg=parseEnv(contents);
+          if (!cfg.MCP_BEARER_TOKEN || cfg.MCP_BEARER_TOKEN.trim().length<32) {
+            contents=contents.split(/\r?\n/).filter(l=>!/^\s*(?:export\s+)?MCP_BEARER_TOKEN\s*=/.test(l)).join('\n');
+            contents+='\nMCP_BEARER_TOKEN='+randomBytes(32).toString('hex')+'\n';
+            const tmp=file+'.activation-tmp';
+            fs.writeFileSync(tmp,contents,{mode:0o600,flag:'wx'});
+            fs.renameSync(tmp,file);
+          }
+          for (const name of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','GOOGLE_REFRESH_TOKEN','GOOGLE_ADS_REFRESH_TOKEN']) {
+            console.log(name+': '+(cfg[name]?.trim()?'configured':'missing'));
+          }
+          console.log('Local bearer authentication: configured');
+          JS
+          printf '%s\n' "$MCP_NODE" > "$root/node-path"
+          cat > "$root/start-local.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          node_bin="$(cat "$root/node-path")"
+          cd "$root/current"
+          export MCP_TRANSPORT=http MCP_HOST=127.0.0.1 MCP_PORT=8787 MCP_PATH=/mcp
+          export GBP_WRITE_ENABLED=false MCP_ALLOWED_HOSTS=localhost,127.0.0.1 MCP_ALLOWED_ORIGINS=
+          export AUDIT_LOG_PATH="$root/var/audit.jsonl"
+          exec "$node_bin" --env-file="$root/.env" dist/src/index.js
+          SH
+          chmod 700 "$root/start-local.sh"
+          if node --input-type=module -e 'import fs from "node:fs";import {parseEnv} from "node:util";const c=parseEnv(fs.readFileSync(process.env.MCP_ROOT+"/.env","utf8"));process.exit(["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI","GOOGLE_REFRESH_TOKEN"].every(k=>c[k]?.trim())?0:1)'; then
+            echo 'Google credentials present. Local start eligible.'
+            echo 'MCP_CONFIG_READY=1' >> "$GITHUB_ENV"
+          else
+            echo '::notice::Local launcher prepared. Google OAuth configuration still required.'
+            echo 'MCP_CONFIG_READY=0' >> "$GITHUB_ENV"
+          fi
+      - name: Start and verify loopback service
+        if: env.MCP_CONFIG_READY == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$HOME/google-business-manager-mcp"
+          if ! curl -fsS --max-time 2 http://127.0.0.1:8787/health >/dev/null 2>&1; then
+            if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+              mkdir -p "$HOME/.config/systemd/user"
+              cat > "$HOME/.config/systemd/user/zinga-mcp.service" <<'UNIT'
+          [Unit]
+          Description=Zinga MCP (local read-only)
+          [Service]
+          ExecStart=%h/google-business-manager-mcp/start-local.sh
+          Restart=on-failure
+          RestartSec=15
+          UMask=0077
+          [Install]
+          WantedBy=default.target
+          UNIT
+              systemctl --user daemon-reload
+              systemctl --user enable --now zinga-mcp.service
+              echo 'User systemd service enabled.'
+            else
+              RUNNER_TRACKING_ID= nohup "$root/start-local.sh" </dev/null >>"$root/var/service.log" 2>&1 &
+              echo "$!" > "$root/var/service.pid"
+              echo 'Local detached service requested; boot persistence not verified.'
+            fi
+          fi
+          for i in $(seq 1 15); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8787/health > "$root/var/health-check.json" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          node -e 'const fs=require("fs");const h=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(h.ok!==true||h.writesEnabled!==false)process.exit(1);console.log("Local health check: OK (read-only)");' "$root/var/health-check.json"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8787/mcp)"
+          test "$status" = 401
+          echo 'Unauthenticated MCP request correctly rejected.'
+          echo 'Google API access and remote HTTPS are not yet verified.'
