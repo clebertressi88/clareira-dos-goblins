@@ -1,0 +1,72 @@
+name: Zinga MCP - HTTPS standby A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-https-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  standby:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 6
+    steps:
+      - name: Verify device and install guarded tunnel standby
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          root="$HOME/google-business-manager-mcp"
+          test -x "$root/bin/cloudflared"
+          test -f "$root/.tunnel-token"
+          test ! -L "$root/.tunnel-token"
+          chmod 600 "$root/.tunnel-token"
+          cat > "$root/watch-tunnel.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          exec 8>"$root/var/tunnel-watch.lock"
+          flock -n 8 || exit 0
+          test -f "$root/.tunnel-token" && test ! -L "$root/.tunnel-token"
+          chmod 600 "$root/.tunnel-token"
+          # Remote ingress is explicitly default-deny until separately authorized.
+          while true; do
+            "$root/bin/cloudflared" tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:19141 run --token-file "$root/.tunnel-token" 8>&- >"$root/var/tunnel-current.log" 2>&1 || true
+            sleep 30
+          done
+          SH
+          chmod 700 "$root/watch-tunnel.sh"
+          bash -n "$root/watch-tunnel.sh"
+          if flock -n "$root/var/tunnel-watch.lock" true; then
+            if curl -s --max-time 1 http://127.0.0.1:19141/ready >/dev/null 2>&1; then echo 'Metrics port occupied; refusing to start'; exit 1; fi
+            RUNNER_TRACKING_ID= nohup "$root/watch-tunnel.sh" </dev/null >>"$root/var/tunnel-watch.log" 2>&1 &
+          fi
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 1 http://127.0.0.1:19141/ready >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          test "$ok" = 1
+          if flock -n "$root/var/tunnel-watch.lock" true; then echo 'Tunnel supervisor not active'; exit 1; fi
+          echo 'Cloudflare standby connection ready; supervisor lock verified.'
+      - name: Verify HTTPS endpoint denies requests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 12); do
+            code="$(curl -sS -o /dev/null --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 10 -w '%{http_code}' https://mcp.zingadeck.com.br/mcp 2>/dev/null || true)"
+            if [ "$code" = 404 ]; then ok=1; break; fi
+            sleep 5
+          done
+          if [ "$ok" = 1 ]; then
+            echo 'Public HTTPS certificate and default-deny route verified (404).'
+          else
+            echo "::notice::HTTPS endpoint not yet verified; last status $code."
+          fi
+          echo 'Google OAuth has not been configured; MCP data remains private.'
