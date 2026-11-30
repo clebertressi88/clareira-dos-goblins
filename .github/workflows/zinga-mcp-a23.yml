@@ -3,9 +3,9 @@ on:
   push:
     branches: [ops/zinga-mcp-a23]
     paths: ['.github/workflows/zinga-mcp-a23.yml']
-  workflow_dispatch:
 permissions:
   contents: read
+  id-token: write
   statuses: write
 concurrency:
   group: zinga-mcp-a23
@@ -24,38 +24,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Check private repository authorization
-        shell: bash
-        env:
-          ZINGA_MCP_READ_TOKEN: ${{ secrets.ZINGA_MCP_READ_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$ZINGA_MCP_READ_TOKEN" ]; then
-            echo '::error::Missing ZINGA_MCP_READ_TOKEN. Add a fine-grained read-only token for google-business-manager-mcp in Actions secrets, then rerun this job.'
-            exit 1
-          fi
-      - name: Checkout private MCP source at reviewed commit
-        uses: actions/checkout@v4
-        with:
-          repository: clebertressi88/google-business-manager-mcp
-          ref: 6014f6d4627cd042478e9674a291bac1542472d7
-          token: ${{ secrets.ZINGA_MCP_READ_TOKEN }}
-          persist-credentials: false
-          fetch-depth: 1
-          path: zinga-mcp-source
-      - name: Stage pinned MCP source
+      - name: Download protected source and stage
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/zinga-mcp-source"
-          test "$(git rev-parse HEAD)" = 6014f6d4627cd042478e9674a291bac1542472d7
-          GITHUB_WORKSPACE="$PWD" GITHUB_SHA=6014f6d4627cd042478e9674a291bac1542472d7 bash scripts/install-a23.sh
-      - name: Remove private checkout
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf -- "$GITHUB_WORKSPACE/zinga-mcp-source"
+          umask 077
+          work="$(mktemp -d "$HOME/.zinga-mcp-stage.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export STAGE_DIR="$work"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          tokenUrl.searchParams.set('audience', 'zinga-mcp-a23-stage-6014f6d');
+          const idr = await fetch(tokenUrl, {headers:{Authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+          if (!idr.ok) throw new Error('GitHub OIDC request failed: '+idr.status);
+          const {value} = await idr.json();
+          const res = await fetch('https://zinga-mcp-a23-transfer.clebertressi.workers.dev/source', {headers:{Authorization:'Bearer '+value},redirect:'error'});
+          if (!res.ok) throw new Error('Protected transfer failed: '+res.status);
+          const data = await res.json();
+          if (data.commit !== '6014f6d4627cd042478e9674a291bac1542472d7' || !Array.isArray(data.files) || data.files.length < 10) throw new Error('Unexpected release manifest');
+          for (const f of data.files) {
+            if (!/^(?:src\/|scripts\/|tests\/)[a-zA-Z0-9_./-]+$|^(?:package\.json|package-lock\.json|tsconfig\.json|\.env\.example)$/.test(f.path) || f.path.split('/').includes('..')) throw new Error('Invalid file path');
+            const b = Buffer.from(f.content,'utf8');
+            const hash = crypto.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
+            if (hash !== f.sha) throw new Error('Git blob hash mismatch');
+            const dest=path.join(process.env.STAGE_DIR,f.path);
+            fs.mkdirSync(path.dirname(dest),{recursive:true,mode:0o700});
+            fs.writeFileSync(dest,b,{mode:0o600,flag:'wx'});
+          }
+          console.log('Protected source transferred and blob integrity checked.');
+          JS
+          cd "$work"
+          GITHUB_WORKSPACE="$work" GITHUB_SHA=6014f6d4627cd042478e9674a291bac1542472d7 bash scripts/install-a23.sh
       - name: Verify staged release
         shell: bash
         run: |
@@ -69,11 +71,8 @@ jobs:
         with:
           script: |
             await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: context.sha,
+              owner: context.repo.owner, repo: context.repo.repo, sha: context.sha,
               state: process.env.STAGE_RESULT === 'success' ? 'success' : 'failure',
-              context: 'zinga-mcp-a23/stage',
-              description: 'A23 MCP staging result',
+              context: 'zinga-mcp-a23/stage', description: 'A23 MCP staging result',
               target_url: 'https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId
             })
