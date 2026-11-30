@@ -1,0 +1,111 @@
+name: Reativar teste local Windows
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/reativar-teste-local.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  activate:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 10
+    steps:
+      - name: Preparar configuracao e iniciar tarefas existentes
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          function Report([string]$state,[string]$description) {
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+            $body = @{ state=$state; context='windows/local-player-test'; description=$description; target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" } | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+          }
+          $root='C:\Zig-AI'
+          $envFile=Join-Path $root '.env'
+          $backup=$null
+          try {
+            Report 'pending' 'Validando SDK e ferramentas locais'
+            if (-not (Test-Path $envFile) -or -not (Test-Path "$root\data\memory.json")) { throw 'Instalacao ou memoria ausente.' }
+            $model='llama3.1:8b'
+            $api='http://127.0.0.1:11434'
+            $tags=Invoke-RestMethod -Uri "$api/api/tags" -TimeoutSec 5
+            if (-not ($tags.models | Where-Object name -eq $model)) { throw 'Modelo local ausente.' }
+            Push-Location $root
+            try {
+              $env:OPENAI_API_KEY='ollama'
+              $env:OPENAI_BASE_URL="$api/v1/"
+              $env:OPENAI_MODEL=$model
+              $js=@'
+          import OpenAI from 'openai';
+          const client = new OpenAI({ apiKey: 'ollama', timeout: 180000, maxRetries: 0 });
+          if (!client.baseURL.startsWith('http://127.0.0.1:11434/')) throw new Error('Unexpected base URL');
+          const result = await client.responses.create({
+            model: 'llama3.1:8b',
+            instructions: 'Call the provided function to report readiness. Do not reply in prose.',
+            input: 'Report readiness now.',
+            tools: [{type:'function',name:'report_ready',description:'Report ready',parameters:{type:'object',properties:{},additionalProperties:false},strict:true}],
+            tool_choice:'required'
+          });
+          if (!result.output.some(x=>x.type==='function_call' && x.name==='report_ready')) throw new Error('Tool call not validated');
+          console.log('LOCAL_SDK_TOOL_CALL_OK');
+          '@
+              $js | & node --input-type=module -
+              if ($LASTEXITCODE -ne 0) { throw 'SDK local nao validado.' }
+            } finally { Pop-Location }
+            Report 'pending' 'SDK local validado; preparando configuracao'
+            $memoryHash=(Get-FileHash "$root\data\memory.json" -Algorithm SHA256).Hash
+            $backup=Join-Path $root ('.env.before-local-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+            Copy-Item -LiteralPath $envFile -Destination $backup
+            $values=[ordered]@{ AI_PROVIDER='ollama'; OLLAMA_MODEL=$model; OPENAI_BASE_URL="$api/v1/"; OPENAI_API_KEY='ollama'; OPENAI_MODEL=$model }
+            $lines=[IO.File]::ReadAllLines($envFile)
+            $newLines=New-Object 'System.Collections.Generic.List[string]'
+            foreach ($line in $lines) {
+              if ($line -match '^\s*(?:export\s+)?(AI_PROVIDER|OLLAMA_MODEL|OPENAI_BASE_URL|OPENAI_API_KEY|OPENAI_MODEL)\s*=') { continue }
+              $newLines.Add($line)
+            }
+            foreach ($key in $values.Keys) { $newLines.Add("$key=$($values[$key])") }
+            [IO.File]::WriteAllLines($envFile,$newLines,[Text.UTF8Encoding]::new($false))
+            if ((Get-FileHash "$root\data\memory.json" -Algorithm SHA256).Hash -ne $memoryHash) { throw 'Memoria mudou durante preparacao; abortando reinicio.' }
+            Write-Host 'CONFIG_LOCAL_READY; MEMORY_UNCHANGED'
+            $zig=Get-ScheduledTask -TaskName 'Zig AI Companion'
+            $watch=Get-ScheduledTask -TaskName 'Zig AI Watchdog' -ErrorAction SilentlyContinue
+            if ($watch -and $watch.State -ne 'Disabled') { Disable-ScheduledTask -TaskName 'Zig AI Watchdog' | Out-Null; Stop-ScheduledTask -TaskName 'Zig AI Watchdog' -ErrorAction SilentlyContinue }
+            try {
+              Stop-ScheduledTask -TaskName 'Zig AI Companion' -ErrorAction SilentlyContinue
+              $listeners=@(Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue)
+              foreach ($listener in $listeners) {
+                $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+                if ($proc -and $proc.Name -eq 'node.exe' -and $proc.CommandLine -match '(?i)C:\\Zig-AI\\') {
+                  Stop-Process -Id $listener.OwningProcess -Force
+                } elseif ($proc) { throw 'Porta do painel ocupada por processo nao identificado com seguranca; nao encerrado.' }
+              }
+              Enable-ScheduledTask -TaskName 'Zig AI Companion' | Out-Null
+              Start-ScheduledTask -TaskName 'Zig AI Companion'
+              Write-Host 'ZIG_START_REQUESTED'
+            } finally {
+              if ($watch -and $watch.State -ne 'Disabled') { Enable-ScheduledTask -TaskName 'Zig AI Watchdog' | Out-Null }
+            }
+            $launch=Get-ScheduledTask -TaskName 'SKLauncher Interactive Temp' -ErrorAction SilentlyContinue
+            $java=@(Get-Process -Name java,javaw -ErrorAction SilentlyContinue)
+            if ($launch -and $java.Count -eq 0) {
+              if ($launch.State -eq 'Disabled') { Enable-ScheduledTask -TaskName $launch.TaskName | Out-Null }
+              Start-ScheduledTask -TaskName $launch.TaskName
+              Write-Host 'MINECRAFT_LAUNCH_REQUESTED'
+            } elseif ($java.Count -gt 0) { Write-Host 'JAVA_ALREADY_RUNNING' }
+            else { Write-Host 'SKLAUNCHER_TASK_NOT_FOUND' }
+            Start-Sleep -Seconds 15
+            Write-Host "ZIG_TASK_STATE=$((Get-ScheduledTask -TaskName 'Zig AI Companion').State)"
+            Write-Host "PANEL_LISTENING=$([bool](Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue))"
+            Write-Host "JAVA_COUNT=$(@(Get-Process -Name java,javaw -ErrorAction SilentlyContinue).Count)"
+            Report 'success' 'Configuracao local aplicada e inicializacao solicitada'
+          } catch {
+            if ($backup -and (Test-Path $backup)) {
+              # Keep the local-only configuration if it has been applied; never restore paid API automatically.
+              Write-Host 'Backup privado preservado no host.'
+            }
+            Report 'failure' 'Teste interrompido; consultar resultado'
+            throw
+          }
