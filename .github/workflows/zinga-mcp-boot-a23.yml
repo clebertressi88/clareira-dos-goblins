@@ -1,0 +1,75 @@
+name: Zinga MCP - Termux boot integration A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-boot-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  boot:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact device and prepare guarded boot hook
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          root="$HOME/google-business-manager-mcp"
+          test -x "$root/watch-local.sh"
+          termux=/data/data/com.termux/files
+          boot="$termux/home/.termux/boot"
+          proot="$termux/usr/bin/proot-distro"
+          if ! test -d "$boot" || ! test -w "$boot" || ! test -x "$proot"; then
+            echo '::notice::Termux boot directory or executable is unavailable; no hook installed.'
+            exit 0
+          fi
+          dist=""
+          for candidate in "$termux/usr/var/lib/proot-distro/installed-rootfs/"*; do
+            if test "$candidate/home/runnera23/google-business-manager-mcp/watch-local.sh" -ef "$root/watch-local.sh"; then
+              if [ -n "$dist" ]; then echo '::notice::Multiple rootfs matches; no hook installed.'; exit 0; fi
+              dist="$(basename "$candidate")"
+            fi
+          done
+          if ! [[ "$dist" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo '::notice::Unable to verify exact matching rootfs; no hook installed.'
+            exit 0
+          fi
+          target="$boot/40-zinga-mcp"
+          if [ -e "$target" ] && ! grep -Fxq '# managed: zinga-mcp-a23' "$target"; then
+            echo '::notice::Existing unmanaged hook preserved.'
+            exit 0
+          fi
+          tmp="$(mktemp "$boot/.zinga-mcp.XXXXXXXX")"
+          trap 'rm -f "$tmp"' EXIT
+          cat > "$tmp" <<'SH'
+          #!/data/data/com.termux/files/usr/bin/sh
+          # managed: zinga-mcp-a23
+          export PREFIX=/data/data/com.termux/files/usr
+          export HOME=/data/data/com.termux/files/home
+          export PATH="$PREFIX/bin:$PATH"
+          umask 077
+          mkdir -p "$HOME/.local/state/zinga-mcp"
+          nohup "$PREFIX/bin/proot-distro" login __DIST__ --user runnera23 -- /bin/bash -lc 'exec "$HOME/google-business-manager-mcp/watch-local.sh"' </dev/null >>"$HOME/.local/state/zinga-mcp/boot.log" 2>&1 &
+          SH
+          sed -i "s/__DIST__/$dist/" "$tmp"
+          sh -n "$tmp"
+          chmod 700 "$tmp"
+          mv "$tmp" "$target"
+          echo 'Dedicated Termux boot hook installed for verified rootfs.'
+          echo 'Existing boot scripts unchanged. Reboot persistence not tested.'
+          if flock -n "$root/var/watch.lock" true; then
+            echo 'Existing supervisor not holding lock; starting dedicated supervisor.'
+            RUNNER_TRACKING_ID= nohup "$root/watch-local.sh" </dev/null >>"$root/var/watch.log" 2>&1 &
+            sleep 2
+          fi
+          if flock -n "$root/var/watch.lock" true; then
+            echo '::notice::Supervisor lock not held; persistence unverified.'
+          else
+            echo 'Supervisor lock verified.'
+          fi
