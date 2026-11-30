@@ -1,0 +1,70 @@
+name: Zinga Deck MCP - Galaxy A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-a23.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 20
+    steps:
+      - name: Verify exact device
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Stage pinned MCP source
+        shell: bash
+        env:
+          ZINGA_MCP_READ_TOKEN: ${{ secrets.ZINGA_MCP_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/zinga-mcp-XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          if [ -n "$ZINGA_MCP_READ_TOKEN" ]; then
+            ask="$tmp/askpass.sh"
+            printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *) printf "%s\\n" "$ZINGA_MCP_READ_TOKEN";; esac' > "$ask"
+            chmod 700 "$ask"
+            GIT_ASKPASS="$ask" git -c credential.helper= clone --single-branch --branch feat/google-ads-a23 https://github.com/clebertressi88/google-business-manager-mcp.git "$tmp/source"
+            rm -f "$ask"
+          else
+            git clone --single-branch --branch feat/google-ads-a23 https://github.com/clebertressi88/google-business-manager-mcp.git "$tmp/source" || { echo 'Private repo access required. Configure ZINGA_MCP_READ_TOKEN with contents:read.'; exit 1; }
+          fi
+          unset ZINGA_MCP_READ_TOKEN
+          cd "$tmp/source"
+          git checkout --detach 6014f6d4627cd042478e9674a291bac1542472d7
+          GITHUB_WORKSPACE="$PWD" GITHUB_SHA=6014f6d4627cd042478e9674a291bac1542472d7 bash scripts/install-a23.sh
+      - name: Verify staged release
+        shell: bash
+        run: |
+          test -f "$HOME/google-business-manager-mcp/current/dist/src/index.js"
+          echo 'A23 staging verified. OAuth and secure endpoint still required.'
+      - name: Report result
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          STAGE_RESULT: ${{ job.status }}
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: process.env.STAGE_RESULT === 'success' ? 'success' : 'failure',
+              context: 'zinga-mcp-a23/stage',
+              description: 'A23 MCP staging result',
+              target_url: 'https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId
+            })
