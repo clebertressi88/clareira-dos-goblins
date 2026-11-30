@@ -1,0 +1,80 @@
+name: Ajustar volume Windows
+on:
+  push:
+    branches: [volume-windows-zero-20261130]
+    paths: ['.github/workflows/volume-windows.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  volume:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Zerar volume e verificar
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto; nenhuma alteracao.' }
+          function Report([string]$state,[string]$description) {
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+            $body = @{ state=$state; context='windows/audio-volume'; description=$description; target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" } | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+          }
+          try {
+            $code = @'
+          using System;
+          using System.Runtime.InteropServices;
+          [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
+          [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface IMMDeviceEnumerator {
+              [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr devices);
+              [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice device);
+          }
+          [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface IMMDevice {
+              [PreserveSig] int Activate(ref Guid id, int clsctx, IntPtr activation, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
+          }
+          [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          interface IAudioEndpointVolume {
+              [PreserveSig] int RegisterControlChangeNotify(IntPtr notify);
+              [PreserveSig] int UnregisterControlChangeNotify(IntPtr notify);
+              [PreserveSig] int GetChannelCount(out uint count);
+              [PreserveSig] int SetMasterVolumeLevel(float level, ref Guid context);
+              [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid context);
+              [PreserveSig] int GetMasterVolumeLevel(out float level);
+              [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+          }
+          public static class WindowsVolumeZero {
+              public static int Apply() {
+                  var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                  int verified = 0;
+                  for (int role = 0; role < 3; role++) {
+                      IMMDevice device;
+                      if (enumerator.GetDefaultAudioEndpoint(0, role, out device) < 0) continue;
+                      Guid id = typeof(IAudioEndpointVolume).GUID;
+                      object instance;
+                      Marshal.ThrowExceptionForHR(device.Activate(ref id, 23, IntPtr.Zero, out instance));
+                      var volume = (IAudioEndpointVolume)instance;
+                      Guid context = Guid.Empty;
+                      Marshal.ThrowExceptionForHR(volume.SetMasterVolumeLevelScalar(0f, ref context));
+                      float actual;
+                      Marshal.ThrowExceptionForHR(volume.GetMasterVolumeLevelScalar(out actual));
+                      if (actual > 0.001f) throw new Exception("Volume nao zerado.");
+                      verified++;
+                  }
+                  if (verified == 0) throw new Exception("Nenhuma saida de audio padrao acessivel.");
+                  return verified;
+              }
+          }
+          '@
+            Add-Type -TypeDefinition $code
+            $count = [WindowsVolumeZero]::Apply()
+            Write-Host "Volume 0% confirmado em $count funcoes de audio padrao."
+            Report 'success' 'Volume Windows 0% confirmado'
+          } catch {
+            Report 'failure' 'Volume nao confirmado; verificar logs'
+            throw
+          }
