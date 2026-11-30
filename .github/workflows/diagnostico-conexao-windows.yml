@@ -1,0 +1,25 @@
+name: Diagnostico de conexao Windows
+on:
+  push:
+    branches:
+      - diagnostico-conexao-windows-20261130
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  probe:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 2
+    steps:
+      - name: Verificar disponibilidade do host autorizado
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = $env:COMPUTERNAME -eq 'SERVIDOR-CLEBER'
+          $description = if ($target) { 'Host autorizado respondeu' } else { 'Runner respondeu; host diferente' }
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $body = @{ state = 'success'; context = 'windows/connection-probe'; description = $description; target_url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" } | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+          Write-Host $description
