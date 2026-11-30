@@ -24,29 +24,38 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Stage pinned MCP source
+      - name: Check private repository authorization
         shell: bash
         env:
           ZINGA_MCP_READ_TOKEN: ${{ secrets.ZINGA_MCP_READ_TOKEN }}
-          GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
-          umask 077
-          tmp="$(mktemp -d "$RUNNER_TEMP/zinga-mcp-XXXXXX")"
-          trap 'rm -rf "$tmp"' EXIT
-          if [ -n "$ZINGA_MCP_READ_TOKEN" ]; then
-            ask="$tmp/askpass.sh"
-            printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *) printf "%s\\n" "$ZINGA_MCP_READ_TOKEN";; esac' > "$ask"
-            chmod 700 "$ask"
-            GIT_ASKPASS="$ask" git -c credential.helper= clone --single-branch --branch feat/google-ads-a23 https://github.com/clebertressi88/google-business-manager-mcp.git "$tmp/source"
-            rm -f "$ask"
-          else
-            git clone --single-branch --branch feat/google-ads-a23 https://github.com/clebertressi88/google-business-manager-mcp.git "$tmp/source" || { echo 'Private repo access required. Configure ZINGA_MCP_READ_TOKEN with contents:read.'; exit 1; }
+          if [ -z "$ZINGA_MCP_READ_TOKEN" ]; then
+            echo '::error::Missing ZINGA_MCP_READ_TOKEN. Add a fine-grained read-only token for google-business-manager-mcp in Actions secrets, then rerun this job.'
+            exit 1
           fi
-          unset ZINGA_MCP_READ_TOKEN
-          cd "$tmp/source"
-          git checkout --detach 6014f6d4627cd042478e9674a291bac1542472d7
+      - name: Checkout private MCP source at reviewed commit
+        uses: actions/checkout@v4
+        with:
+          repository: clebertressi88/google-business-manager-mcp
+          ref: 6014f6d4627cd042478e9674a291bac1542472d7
+          token: ${{ secrets.ZINGA_MCP_READ_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: zinga-mcp-source
+      - name: Stage pinned MCP source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/zinga-mcp-source"
+          test "$(git rev-parse HEAD)" = 6014f6d4627cd042478e9674a291bac1542472d7
           GITHUB_WORKSPACE="$PWD" GITHUB_SHA=6014f6d4627cd042478e9674a291bac1542472d7 bash scripts/install-a23.sh
+      - name: Remove private checkout
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- "$GITHUB_WORKSPACE/zinga-mcp-source"
       - name: Verify staged release
         shell: bash
         run: |
