@@ -1,0 +1,117 @@
+name: Zinga MCP - boot repair and tunnel key A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-key-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 5
+    steps:
+      - name: Create device-bound encryption key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          root="$HOME/google-business-manager-mcp"
+          test -x "$root/bin/cloudflared"
+          test -x "$root/watch-local.sh"
+          node_bin="$(cat "$root/node-path")"
+          export MCP_ROOT="$root"
+          "$node_bin" --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {generateKeyPairSync,createPublicKey} from 'node:crypto';
+          const key=process.env.MCP_ROOT+'/var/tunnel-transfer-private.pem';
+          if (!fs.existsSync(key)) {
+            const pair=generateKeyPairSync('rsa',{modulusLength:3072,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+            fs.writeFileSync(key,pair.privateKey,{mode:0o600,flag:'wx'});
+          }
+          if (!fs.lstatSync(key).isFile() || fs.lstatSync(key).isSymbolicLink())throw Error('Unsafe key path');
+          fs.chmodSync(key,0o600);
+          const pub=createPublicKey(fs.readFileSync(key)).export({type:'spki',format:'der'}).toString('base64');
+          console.log('A23_PUBLIC_KEY_SPKI='+pub);
+          JS
+      - name: Identify exact Termux rootfs without inode comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          termux=/data/data/com.termux/files
+          boot="$termux/home/.termux/boot"
+          marker="$(mktemp "$root/var/boot-probe.XXXXXXXX")"
+          trap 'rm -f "$marker"' EXIT
+          head -c 32 /dev/urandom > "$marker"
+          expected="$(sha256sum "$marker" | cut -d ' ' -f 1)"
+          rel="${marker#$HOME/}"
+          dist=""
+          for base in "$termux/usr/var/lib/proot-distro/installed-rootfs" "$termux/home/.local/share/proot-distro/installed-rootfs" "$termux/usr/var/lib/proot-distro/rootfs"; do
+            [ -d "$base" ] || continue
+            echo "Candidate rootfs directory available: $(basename "$base")"
+            for candidate in "$base/"*; do
+              [ -d "$candidate" ] || continue
+              alias="$(basename "$candidate")"
+              [[ "$alias" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+              echo "Candidate distro: $alias"
+              probe="$candidate$HOME/$rel"
+              [ -f "$probe" ] || continue
+              actual="$(sha256sum "$probe" | cut -d ' ' -f 1)"
+              [ "$actual" = "$expected" ] || continue
+              if [ -n "$dist" ] && [ "$dist" != "$alias" ]; then echo 'Ambiguous rootfs'; exit 1; fi
+              dist="$alias"
+            done
+          done
+          if [ -z "$dist" ]; then
+            echo '::notice::Rootfs path not visible from runner; boot hook not changed.'
+            # Report only recognized aliases in existing boot scripts, never their contents.
+            if [ -d "$boot" ]; then
+              for f in "$boot/"*; do
+                [ -f "$f" ] || continue
+                grep -Eo 'proot-distro[[:space:]]+login[[:space:]]+[a-zA-Z0-9_-]+' "$f" 2>/dev/null | sort -u || true
+              done
+            fi
+            exit 0
+          fi
+          echo "Verified matching rootfs alias: $dist"
+          test -w "$boot"
+          test -x "$termux/usr/bin/proot-distro"
+          target="$boot/40-zinga-mcp"
+          if [ -e "$target" ] && ! grep -Fxq '# managed: zinga-mcp-a23' "$target"; then echo 'Existing unmanaged hook preserved'; exit 0; fi
+          tmp="$(mktemp "$boot/.zinga-mcp.XXXXXXXX")"
+          trap 'rm -f "$marker" "$tmp"' EXIT
+          cat > "$tmp" <<'SH'
+          #!/data/data/com.termux/files/usr/bin/sh
+          # managed: zinga-mcp-a23
+          export PREFIX=/data/data/com.termux/files/usr
+          export HOME=/data/data/com.termux/files/home
+          export PATH="$PREFIX/bin:$PATH"
+          umask 077
+          mkdir -p "$HOME/.local/state/zinga-mcp"
+          nohup "$PREFIX/bin/proot-distro" login __DIST__ --user runnera23 -- /bin/bash -lc 'exec "$HOME/google-business-manager-mcp/watch-local.sh"' </dev/null >>"$HOME/.local/state/zinga-mcp/boot.log" 2>&1 &
+          SH
+          sed -i "s/__DIST__/$dist/" "$tmp"
+          sh -n "$tmp"
+          chmod 700 "$tmp"
+          mv "$tmp" "$target"
+          echo 'Verified Termux boot hook installed; actual reboot not tested.'
+      - name: Verify running supervisor
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$HOME/google-business-manager-mcp"
+          if flock -n "$root/var/watch.lock" true; then
+            RUNNER_TRACKING_ID= nohup "$root/watch-local.sh" </dev/null >>"$root/var/watch.log" 2>&1 &
+            sleep 2
+          fi
+          if flock -n "$root/var/watch.lock" true; then
+            echo '::notice::Supervisor lock not held.'
+          else
+            echo 'Supervisor lock held.'
+          fi
