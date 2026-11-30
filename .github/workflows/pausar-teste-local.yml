@@ -1,0 +1,49 @@
+name: Pausar teste local por precaucao
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/pausar-teste-local.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  pause:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 5
+    steps:
+      - name: Reduzir carga exclusiva do teste
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          function Snapshot([string]$label) {
+            $os=Get-CimInstance Win32_OperatingSystem
+            $cpu=Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average
+            Write-Host "$label RAM_FREE_GB=$([math]::Round($os.FreePhysicalMemory/1MB,2)) CPU_PERCENT=$([math]::Round($cpu.Average,1))"
+          }
+          Snapshot 'BEFORE'
+          foreach($name in @('Zig Local Survival Player','Zig Local Survival World')) {
+            $t=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            if($t -and $t.State -eq 'Running') { Stop-ScheduledTask -TaskName $name -ErrorAction Continue }
+          }
+          Start-Sleep -Seconds 3
+          foreach($port in @(3182,25567)) {
+            $listeners=@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+            foreach($l in $listeners) {
+              $p=Get-CimInstance Win32_Process -Filter "ProcessId=$($l.OwningProcess)"
+              if($p -and $p.CommandLine -match '(?i)(Zig-AI-Survival-Local|Minecraft-Zig-Survival-Local)') { Stop-Process -Id $l.OwningProcess -ErrorAction Continue }
+            }
+          }
+          try {
+            $payload=@{model='llama3.2:3b';keep_alive=0;stream=$false} | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:11434/api/generate' -Body $payload -ContentType 'application/json' -TimeoutSec 30 | Out-Null
+          } catch { Write-Host 'MODEL_UNLOAD_NOT_CONFIRMED' }
+          Start-Sleep -Seconds 3
+          Snapshot 'AFTER'
+          foreach($port in @(3182,25567)) { Write-Host "TEST_PORT $port LISTENING=$([bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue))" }
+          foreach($name in @('Zig Local Survival Player','Zig Local Survival World')) { $t=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue; Write-Host "TEST_TASK $name STATE=$($t.State)" }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/test-paused';description='Pausa solicitada e carga consultada';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
