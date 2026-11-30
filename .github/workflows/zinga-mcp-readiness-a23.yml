@@ -1,0 +1,142 @@
+name: Zinga MCP - readiness and local smoke test A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-readiness-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  readiness:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact device
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate MCP protocol locally without Google credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          test -f "$root/current/dist/src/index.js"
+          test -x "$root/start-local.sh"
+          node_bin="$(command -v node)"
+          tmp="$(mktemp -d "$root/var/smoke.XXXXXXXX")"
+          pid=""
+          cleanup() { if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf -- "$tmp"; }
+          trap cleanup EXIT
+          cd "$root/current"
+          # Synthetic values only, separate port, no Google calls and no production .env loaded.
+          export SMOKE_TOKEN="$("$node_bin" -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')"
+          env -i PATH="$PATH" HOME="$HOME" GOOGLE_CLIENT_ID=smoke-test GOOGLE_CLIENT_SECRET=smoke-test GOOGLE_REDIRECT_URI=http://127.0.0.1:18787/callback GOOGLE_REFRESH_TOKEN=smoke-test MCP_TRANSPORT=http MCP_HOST=127.0.0.1 MCP_PORT=18787 MCP_PATH=/mcp MCP_BEARER_TOKEN="$SMOKE_TOKEN" MCP_ALLOWED_HOSTS=localhost,127.0.0.1 GBP_WRITE_ENABLED=false AUDIT_LOG_PATH="$tmp/audit.jsonl" "$node_bin" dist/src/index.js >"$tmp/server.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 1 http://127.0.0.1:18787/health >"$tmp/health.json" 2>/dev/null; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then echo 'Smoke process exited early'; exit 1; fi
+            sleep 1
+          done
+          kill -0 "$pid"
+          node -e 'const h=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(h.ok!==true||h.writesEnabled!==false)process.exit(1)' "$tmp/health.json"
+          node --input-type=module <<'JS'
+          const base='http://127.0.0.1:18787/mcp';
+          const headers={'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+process.env.SMOKE_TOKEN};
+          const unauth=await fetch(base);
+          if(unauth.status!==401)throw Error('Expected 401 for unauthorized MCP');
+          const initialize={jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'local-smoke',version:'1'}}};
+          async function rpc(body,extra={}){
+            const res=await fetch(base,{method:'POST',headers:{...headers,...extra},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+            if(!res.ok)throw Error('MCP HTTP '+res.status);
+            const raw=await res.text();
+            const data=raw.startsWith('{')?JSON.parse(raw):raw.split('\n').filter(x=>x.startsWith('data:')).map(x=>JSON.parse(x.slice(5).trim())).find(x=>x.id===body.id);
+            if(!data||data.error||!data.result)throw Error('Invalid MCP reply');
+            return {data:data.result,session:res.headers.get('mcp-session-id')};
+          }
+          const init=await rpc(initialize);
+          const extra={'MCP-Protocol-Version':init.data.protocolVersion};
+          if(init.session)extra['Mcp-Session-Id']=init.session;
+          const notif=await fetch(base,{method:'POST',headers:{...headers,...extra},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),signal:AbortSignal.timeout(10000)});
+          if(!notif.ok)throw Error('MCP initialization notification '+notif.status);
+          const listed=await rpc({jsonrpc:'2.0',id:2,method:'tools/list',params:{}},extra);
+          const tools=listed.data.tools.map(x=>x.name);
+          if(!tools.includes('list_business_accounts')||!tools.includes('google_ads_campaigns')||tools.some(x=>x.startsWith('apply_')))throw Error('Unexpected read-only tool list');
+          console.log('MCP initialize: OK');
+          console.log('Bearer authentication: OK');
+          console.log('Read-only tool discovery: OK; '+tools.length+' tools');
+          console.log('Google API not contacted (synthetic smoke test).');
+          JS
+      - name: Prepare guarded periodic start and report tunnel readiness
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          test -x "$root/start-local.sh"
+          chmod 600 "$root/.env"
+          cat > "$root/start-if-ready.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          root="$HOME/google-business-manager-mcp"
+          node_bin="$(cat "$root/node-path")"
+          export MCP_ROOT="$root"
+          if ! "$node_bin" --input-type=module -e 'import fs from "node:fs";import {parseEnv} from "node:util";const c=parseEnv(fs.readFileSync(process.env.MCP_ROOT+"/.env","utf8"));process.exit(["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI","GOOGLE_REFRESH_TOKEN","MCP_BEARER_TOKEN"].every(k=>c[k]?.trim())&&c.MCP_BEARER_TOKEN.trim().length>=32?0:1)'; then
+            exit 0
+          fi
+          command -v flock >/dev/null || exit 1
+          exec 9>"$root/var/start.lock"
+          flock -n 9 || exit 0
+          if curl -fsS --max-time 2 http://127.0.0.1:8787/health >/dev/null 2>&1; then exit 0; fi
+          if [ -f "$root/var/service.pid" ]; then
+            pid="$(cat "$root/var/service.pid")"
+            if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then exit 0; fi
+          fi
+          RUNNER_TRACKING_ID= nohup "$root/start-local.sh" </dev/null >>"$root/var/service.log" 2>&1 9>&- &
+          echo "$!" > "$root/var/service.pid"
+          SH
+          chmod 700 "$root/start-if-ready.sh"
+          bash -n "$root/start-if-ready.sh"
+          if command -v crontab >/dev/null && command -v flock >/dev/null && pgrep -x cron >/dev/null 2>&1; then
+            tmp="$(mktemp)"
+            trap 'rm -f "$tmp"' EXIT
+            (crontab -l 2>/dev/null || true) | grep -Fv '# zinga-mcp-a23-managed' > "$tmp" || true
+            printf '*/2 * * * * /bin/bash "%s/start-if-ready.sh" >/dev/null 2>&1 # zinga-mcp-a23-managed\n' "$root" >> "$tmp"
+            crontab "$tmp"
+            echo 'Guarded restart check registered with running cron.'
+          elif command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+            mkdir -p "$HOME/.config/systemd/user"
+            cat > "$HOME/.config/systemd/user/zinga-mcp-ready.service" <<'UNIT'
+          [Unit]
+          Description=Start Zinga MCP if OAuth is configured
+          [Service]
+          Type=oneshot
+          ExecStart=%h/google-business-manager-mcp/start-if-ready.sh
+          UNIT
+            cat > "$HOME/.config/systemd/user/zinga-mcp-ready.timer" <<'UNIT'
+          [Unit]
+          Description=Check Zinga MCP OAuth readiness
+          [Timer]
+          OnBootSec=90s
+          OnUnitActiveSec=120s
+          [Install]
+          WantedBy=timers.target
+          UNIT
+            systemctl --user daemon-reload
+            systemctl --user enable --now zinga-mcp-ready.timer
+            echo 'Guarded startup timer enabled.'
+          else
+            echo 'Startup script ready; no active cron or user systemd verified.'
+          fi
+          for cmd in cloudflared tailscale; do
+            if command -v "$cmd" >/dev/null; then echo "$cmd: installed"; else echo "$cmd: not found in runner environment"; fi
+          done
+          echo 'No public listener or DNS was enabled.'
