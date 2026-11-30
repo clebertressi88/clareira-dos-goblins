@@ -1,0 +1,52 @@
+name: Verificar mundo de teste local
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/verificar-mundo-local.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  inspect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 5
+    steps:
+      - name: Localizar runtime e abrir launcher existente
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto.' }
+          $root='C:\Zig-AI'
+          $test='C:\Minecraft-Zig-Test'
+          $cfg=[IO.File]::ReadAllLines("$root\.env")
+          foreach($line in $cfg) { if($line -match '^\s*(MC_VERSION|MC_AUTH|MC_PORT|MC_AUTO_DISCOVER_LAN|PANEL_PORT|IDLE_LIFE_ENABLED|AUTONOMY_ENABLED)\s*=\s*([a-zA-Z0-9._-]*)\s*$') { Write-Host "SETTING $($Matches[1])=$($Matches[2])" } }
+          if(Test-Path $test) {
+            Get-ChildItem $test -File -Filter '*.jar' | ForEach-Object { Write-Host "SERVER_JAR $($_.Name) bytes=$($_.Length)" }
+            Write-Host "EULA_ACCEPTED=$([bool](Test-Path "$test\eula.txt") -and [bool](Select-String -Path "$test\eula.txt" -Pattern '^eula=true\s*$' -ErrorAction SilentlyContinue))"
+          }
+          $java=Get-Command java.exe -ErrorAction SilentlyContinue
+          Write-Host "JAVA_IN_PATH=$([bool]$java)"
+          if($java) { & cmd.exe /d /c 'java -version 2>&1' | Select-Object -First 3 }
+          $launcher=Get-ScheduledTask -TaskName 'SKLauncher Interactive Temp' -ErrorAction SilentlyContinue
+          Write-Host "LAUNCH_TASK=$([bool]$launcher)"
+          if($launcher) {
+            if(-not (Get-Process -Name java,javaw -ErrorAction SilentlyContinue)) {
+              if($launcher.State -eq 'Disabled') { Enable-ScheduledTask -TaskName $launcher.TaskName | Out-Null }
+              Start-ScheduledTask -TaskName $launcher.TaskName
+              Write-Host 'LAUNCH_REQUESTED'
+            }
+          }
+          $listener=Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+          if($listener) {
+            $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+            Write-Host "PANEL_PROCESS_NAME=$($proc.Name)"
+            Write-Host "PANEL_PROCESS_ZIG_PATH=$([bool]($proc.CommandLine -match '(?i)Zig-AI'))"
+            Write-Host "PANEL_PROCESS_NODE_DIST=$([bool]($proc.CommandLine -match '(?i)dist[\\/]index\.js'))"
+          }
+          Start-Sleep -Seconds 5
+          Write-Host "JAVA_COUNT=$(@(Get-Process -Name java,javaw -ErrorAction SilentlyContinue).Count)"
+          $headers=@{ Authorization="Bearer $env:GH_TOKEN"; Accept='application/vnd.github+json' }
+          $body=@{state='success'; context='windows/world-inspection'; description='Ambiente de jogo consultado'; target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
