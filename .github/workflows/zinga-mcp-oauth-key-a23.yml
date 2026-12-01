@@ -1,0 +1,39 @@
+name: Zinga MCP - OAuth transfer public key A23
+on:
+  push:
+    branches: [ops/zinga-mcp-a23]
+    paths: ['.github/workflows/zinga-mcp-oauth-key-a23.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zinga-mcp-a23
+  cancel-in-progress: false
+jobs:
+  key:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 5
+    steps:
+      - name: Create dedicated OAuth encryption key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          test "$(uname -m)" = aarch64
+          root="$HOME/google-business-manager-mcp"
+          test -f "$root/.env"
+          export MCP_ROOT="$root"
+          node_bin="$(cat "$root/node-path")"
+          "$node_bin" --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {generateKeyPairSync,createPublicKey} from 'node:crypto';
+          const key=process.env.MCP_ROOT+'/var/oauth-transfer-private.pem';
+          if (!fs.existsSync(key)) {
+            const pair=generateKeyPairSync('rsa',{modulusLength:3072,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+            fs.writeFileSync(key,pair.privateKey,{mode:0o600,flag:'wx'});
+          }
+          if (!fs.lstatSync(key).isFile() || fs.lstatSync(key).isSymbolicLink())throw Error('Unsafe key path');
+          fs.chmodSync(key,0o600);
+          const pub=createPublicKey(fs.readFileSync(key)).export({format:'jwk'});
+          console.log('OAUTH_PUBLIC_JWK='+JSON.stringify({kty:pub.kty,n:pub.n,e:pub.e}));
+          JS
