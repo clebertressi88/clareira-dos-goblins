@@ -33,46 +33,34 @@ jobs:
           fi
           if [ "$port" = 8787 ]; then
             echo 'MCP_CONFIGURED_PORT=8787 (reserved; no network probe)'
-          python3 - <<'PY'
-          import os, pathlib, re, subprocess
-          root = pathlib.Path("/proc")
-          marker = re.compile(r"(?:google-business-manager-mcp|zinga-mcp)(?:/|$)")
-          pids = set()
-          for p in root.iterdir():
-              if not p.name.isdigit():
-                  continue
-              try:
-                  if p.stat().st_uid != os.getuid():
-                      continue
-                  if (p / "comm").read_text().strip() not in {"node", "nodejs", "bun"}:
-                      continue
-                  cwd = os.readlink(p / "cwd")
-                  if marker.search(cwd):
-                      pids.add(p.name)
-              except OSError:
-                  continue
-          print(f"MCP_JS_PROCESSES={len(pids)}")
-          if not pids:
-              print("MCP_LISTENERS=unconfirmed")
-              raise SystemExit
-          try:
-              p = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True, timeout=5)
-              if p.returncode:
-                  raise OSError()
-          except (OSError, subprocess.TimeoutExpired):
-              print("MCP_LISTENERS=unavailable")
-              raise SystemExit
-          ports = set()
-          for row in p.stdout.splitlines():
-              if not pids.intersection(re.findall(r"\bpid=(\d+)", row)):
-                  continue
-              cols = row.split()
-              if len(cols) > 3:
-                  port = cols[3].rsplit(":", 1)[-1]
-                  if port.isdigit():
-                      ports.add(port)
-          print("MCP_LISTENERS=" + (",".join(sorted(ports, key=int)) if ports else "not_visible"))
-          PY
+          pids=''
+          for d in /proc/[0-9]*; do
+            [ -r "$d/comm" ] || continue
+            IFS= read -r comm < "$d/comm" || continue
+            case "$comm" in node|nodejs|bun) ;; *) continue ;; esac
+            cwd=$(readlink "$d/cwd" 2>/dev/null) || continue
+            case "$cwd/" in
+              */google-business-manager-mcp/*|*/zinga-mcp/*) pids="$pids ${d##*/}" ;;
+            esac
+          done
+          set -- $pids
+          echo "MCP_JS_PROCESSES=$#"
+          if [ "$#" -eq 0 ]; then echo MCP_LISTENERS=unconfirmed; exit 0; fi
+          if command -v ss >/dev/null && rows=$(ss -ltnpH 2>/dev/null); then
+            ports=$(printf '%s\n' "$rows" | awk -v ids="$pids" '{n=split(ids,p," "); for(i=1;i<=n;i++) if(p[i]!="" && $0 ~ ("pid=" p[i] "[,)]")) {sub(/^.*:/,"",$4); if($4 ~ /^[0-9]+$/) print $4}}' | sort -un | paste -sd, -)
+            if [ -n "$ports" ]; then echo "MCP_LISTENERS=$ports"; exit 0; fi
+          fi
+          inodes=''
+          for p do
+            for fd in "/proc/$p/fd/"*; do
+              link=$(readlink "$fd" 2>/dev/null) || continue
+              case "$link" in socket:*) inode=${link#socket:}; inode=${inode#[}; inode=${inode%]}; inodes="$inodes $inode";; esac
+            done
+          done
+          if [ -z "$inodes" ] || [ ! -r /proc/net/tcp ]; then echo MCP_LISTENERS=unavailable; exit 0; fi
+          hex=$(awk -v ids="$inodes" 'BEGIN{n=split(ids,a," ");for(i=1;i<=n;i++) if(a[i]!="") k[a[i]]=1} $4=="0A" && ($10 in k){sub(/^.*:/,"",$2); if($2~/^[0-9A-Fa-f]+$/) print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null || true)
+          ports=$(for h in $hex; do printf '%d\n' "0x$h"; done | sort -un | paste -sd, -)
+          echo "MCP_LISTENERS=${ports:-not_visible}"
           exit 0
           fi
           if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1024 || 10#$port > 65535 )); then
