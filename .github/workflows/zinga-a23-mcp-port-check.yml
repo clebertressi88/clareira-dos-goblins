@@ -1,4 +1,4 @@
-name: Zinga A23 - repair local MCP startup
+name: Zinga A23 - check credential readiness
 on:
   push:
     branches: [diag/zinga-a23-mcp-port-20261208]
@@ -12,7 +12,7 @@ jobs:
     runs-on: [self-hosted, Linux, ARM64, a23]
     timeout-minutes: 3
     steps:
-      - name: Move only the Zinga MCP off the reserved port
+      - name: Report only presence of the required settings
         shell: bash
         run: |
           set -eu
@@ -22,62 +22,18 @@ jobs:
           fi
           root=/home/runnera23/google-business-manager-mcp
           test "$HOME" = /home/runnera23 || { echo HOME_MISMATCH; exit 2; }
-          test -s "$root/node-path" && test -s "$root/current/dist/src/index.js" || { echo APP_BUILD_OR_NODE_PATH_MISSING; exit 3; }
           IFS= read -r node < "$root/node-path" || true
-          test -x "$node" && test -x "$root/start-if-ready.sh" && test -x "$root/start-local.sh" || { echo APP_RUNTIME_MISSING; exit 3; }
-          command -v flock >/dev/null && command -v curl >/dev/null || { echo LOCAL_TOOL_MISSING; exit 3; }
-          export MCP_REPAIR_ROOT="$root"
+          test -x "$node" || { echo NODE_UNAVAILABLE; exit 3; }
+          export MCP_PROBE_ROOT="$root"
           "$node" --input-type=module <<'JS'
           import fs from 'node:fs';
           import path from 'node:path';
-          import net from 'node:net';
           import { parseEnv } from 'node:util';
-          import { spawnSync } from 'node:child_process';
-          const root=process.env.MCP_REPAIR_ROOT, port=18788;
-          function stop(s){ console.log(s); process.exit(4); }
-          const files=['.env','start-local.sh','start-if-ready.sh'];
-          const rows=files.map(name=>{const p=path.join(root,name), st=fs.lstatSync(p); if(!st.isFile()) stop('UNEXPECTED_MANAGED_FILE_TYPE');return {name,p,st,old:fs.readFileSync(p,'utf8')};});
-          const cfg=parseEnv(rows[0].old);
-          if(cfg.MCP_PORT!=='8787') stop('PORT_CONFIG_CHANGED_CHECK_REQUIRED');
-          if(cfg.MCP_TRANSPORT&&cfg.MCP_TRANSPORT!=='http') stop('TRANSPORT_NOT_HTTP');
-          const ready=['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','GOOGLE_REFRESH_TOKEN','MCP_BEARER_TOKEN'].every(k=>Boolean(cfg[k]?.trim())) && cfg.MCP_BEARER_TOKEN.trim().length>=32;
-          const server=net.createServer();
-          try {await new Promise((resolve,reject)=>server.once('error',reject).listen(port,'127.0.0.1',resolve)); await new Promise(resolve=>server.close(resolve));}
-          catch{stop('NEW_LOOPBACK_PORT_NOT_FREE');}
-          const one=(s,re,replacement)=>{if((s.match(re)||[]).length!==1)stop('UNRECOGNIZED_STARTUP_LAYOUT');return s.replace(re,replacement);};
-          rows[0].next=one(rows[0].old,/^[ \t]*(?:export[ \t]+)?MCP_PORT[ \t]*=[^\r\n]*$/gm,'MCP_PORT='+port);
-          rows[1].next=one(rows[1].old,/^(export MCP_TRANSPORT=http MCP_HOST=127\.0\.0\.1 MCP_PORT=)8787( MCP_PATH=\/mcp[ \t]*)$/gm,'$1'+port+'$2');
-          rows[2].next=one(rows[2].old,/http:\/\/127\.0\.0\.1:8787\/health/g,'http://127.0.0.1:'+port+'/health');
-          for(const row of rows.slice(1)) if(spawnSync('/bin/bash',['-n'],{input:row.next}).status!==0)stop('STARTUP_SCRIPT_VALIDATION_FAILED');
-          const backup=fs.mkdtempSync(path.join(root,'var','local-port-backup-'));
-          try{
-           for(const r of rows){fs.writeFileSync(path.join(backup,r.name),r.old,{mode:0o600,flag:'wx'});r.tmp=r.p+'.zinga-next-'+process.pid;fs.writeFileSync(r.tmp,r.next,{mode:r.name==='.env'?0o600:0o700,flag:'wx'});}
-           for(const r of rows) if(fs.readFileSync(r.p,'utf8')!==r.old) throw Error();
-           for(const r of rows){fs.renameSync(r.tmp,r.p);r.switched=true;}
-          }catch{
-           for(const r of rows){if(r.tmp&&fs.existsSync(r.tmp))fs.unlinkSync(r.tmp);if(r.switched){const p=r.p+'.zinga-restore-'+process.pid;fs.writeFileSync(p,r.old,{mode:r.st.mode&0o777,flag:'wx'});fs.renameSync(p,r.p);}}
-           stop('PORT_CHANGE_ABORTED');
-          }
-          console.log('MCP_CONFIGURED_PORT='+port);
-          console.log('STARTUP_FILES_UPDATED=2');
-          console.log('LOCAL_CREDENTIALS_READY='+(ready?'yes':'no'));
+          const root=process.env.MCP_PROBE_ROOT;
+          const c=parseEnv(fs.readFileSync(path.join(root,'.env'),'utf8'));
+          const keys=['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI','GOOGLE_REFRESH_TOKEN','MCP_BEARER_TOKEN','GOOGLE_ADS_REFRESH_TOKEN','GOOGLE_ADS_DEVELOPER_TOKEN','GOOGLE_ADS_CUSTOMER_ID'];
+          for(const k of keys) console.log(k+'_STATE='+(c[k]?.trim() ? (k==='MCP_BEARER_TOKEN'&&c[k].trim().length<32?'too_short':'present'):'missing'));
+          for(const [name,paths] of Object.entries({ADS_SERVICE_ACCOUNT:['secrets/google-ads.service-account.json'],OAUTH_IMPORT:['var/oauth-import.enc','secrets/oauth-import.enc','var/google-oauth-transfer.enc']}))console.log(name+'_FILE='+(paths.some(p=>fs.existsSync(path.join(root,p)))?'present':'not_found_in_known_paths'));
+          const d=fs.realpathSync(path.join(root,'current'));
+          console.log('ACTIVE_RELEASE='+path.basename(d).replace(/[^a-zA-Z0-9_-]/g,''));
           JS
-          "$root/start-if-ready.sh"
-          hdr=$(mktemp)
-          trap 'rm -f -- "$hdr"' EXIT
-          health=000
-          for n in 1 2 3 4 5 6 7 8; do
-            health=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:18788/health 2>/dev/null || true)
-            [ "$health" = 200 ] && break
-            sleep 2
-          done
-          echo "LOCAL_HEALTH_HTTP=$health"
-          auth=$(curl -sS -D "$hdr" --max-time 3 -o /dev/null -w '%{http_code}' -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zinga-local-check","version":"1"}}}' http://127.0.0.1:18788/mcp 2>/dev/null || true)
-          echo "LOCAL_MCP_WITHOUT_TOKEN_HTTP=$auth"
-          if grep -qiE '^WWW-Authenticate:[[:space:]]*Bearer([[:space:]]|$)' "$hdr"; then echo AUTH_BEARER_CHALLENGE=present; else echo AUTH_BEARER_CHALLENGE=absent; fi
-          if [ "$health" != 200 ] && [ -r "$root/var/service.log" ]; then
-            if grep -qiE 'EADDRINUSE|address already in use' "$root/var/service.log"; then echo SERVICE_LOG_PORT_CONFLICT_SEEN=yes; fi
-            if grep -qiE 'ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find module' "$root/var/service.log"; then echo SERVICE_LOG_BUILD_ERROR_SEEN=yes; fi
-            if grep -qiE 'ZodError|invalid configuration' "$root/var/service.log"; then echo SERVICE_LOG_CONFIG_ERROR_SEEN=yes; fi
-          fi
-          [ "$health" = 200 ] && [ "$auth" = 401 ] && grep -qiE '^WWW-Authenticate:[[:space:]]*Bearer([[:space:]]|$)' "$hdr"
