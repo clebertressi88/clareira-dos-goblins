@@ -1,0 +1,54 @@
+name: Zinga A23 - diagnose local MCP port
+on:
+  push:
+    branches: [diag/zinga-a23-mcp-port-20261208]
+    paths: ['.github/workflows/zinga-a23-mcp-port-check.yml']
+permissions: {}
+concurrency:
+  group: zinga-a23-local-port-probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: [self-hosted, Linux, ARM64, a23]
+    timeout-minutes: 3
+    steps:
+      - name: Check the local MCP without changing it
+        shell: bash
+        run: |
+          set -eu
+          if [ "${RUNNER_NAME:-}" != "Galaxy-A23-Runner" ]; then
+            echo 'Wrong runner; no inspection performed'
+            exit 2
+          fi
+          cfg="$HOME/google-business-manager-mcp/.env"
+          if [ ! -r "$cfg" ]; then cfg="/home/runnera23/google-business-manager-mcp/.env"; fi
+          if [ ! -r "$cfg" ]; then
+            echo 'MCP_PORT_NOT_CONFIRMED: local config is not readable'
+            exit 3
+          fi
+          port=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?MCP_PORT[[:space:]]*=[[:space:]]*"?(0|[1-9][0-9]{0,4})"?[[:space:]]*(#.*)?$/\2/p' "$cfg" | tail -n 1)
+          if [ -z "$port" ]; then
+            echo 'MCP_PORT_NOT_CONFIRMED: local config has no explicit port; no probing'
+            exit 3
+          fi
+          if [ "$port" = 8787 ]; then
+            echo 'The legacy port is reserved for Fusion Home; probe skipped'
+            exit 3
+          fi
+          if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1024 || 10#$port > 65535 )); then
+            echo 'Configured port outside permitted range; probe skipped'
+            exit 3
+          fi
+          base="http://127.0.0.1:$port"
+          echo "MCP_PORT=$port"
+          health=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$base/health" || true)
+          headers=$(mktemp)
+          trap 'rm -f -- "$headers"' EXIT
+          auth=$(curl -D "$headers" -s --max-time 5 -o /dev/null -w '%{http_code}' \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zinga-local-check","version":"1"}}}' \
+            "$base/mcp" || true)
+          echo "LOCAL_HEALTH_HTTP=$health"
+          echo "LOCAL_MCP_WITHOUT_TOKEN_HTTP=$auth"
+          if grep -qiE "^WWW-Authenticate:[[:space:]]*Bearer([[:space:]]|$)" "$headers"; then echo AUTH_BEARER_CHALLENGE=present; else echo AUTH_BEARER_CHALLENGE=absent; fi
+          [ "$health" = 200 ] && [ "$auth" = 401 ] && grep -qiE "^WWW-Authenticate:[[:space:]]*Bearer([[:space:]]|$)" "$headers"
