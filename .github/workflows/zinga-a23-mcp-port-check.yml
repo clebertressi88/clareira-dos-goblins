@@ -32,8 +32,48 @@ jobs:
             exit 3
           fi
           if [ "$port" = 8787 ]; then
-            echo 'The legacy port is reserved for Fusion Home; probe skipped'
-            exit 3
+            echo 'MCP_CONFIGURED_PORT=8787 (reserved; no network probe)'
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+          root = pathlib.Path("/proc")
+          marker = re.compile(r"(?:google-business-manager-mcp|zinga-mcp)(?:/|$)")
+          pids = set()
+          for p in root.iterdir():
+              if not p.name.isdigit():
+                  continue
+              try:
+                  if p.stat().st_uid != os.getuid():
+                      continue
+                  if (p / "comm").read_text().strip() not in {"node", "nodejs", "bun"}:
+                      continue
+                  cwd = os.readlink(p / "cwd")
+                  if marker.search(cwd):
+                      pids.add(p.name)
+              except OSError:
+                  continue
+          print(f"MCP_JS_PROCESSES={len(pids)}")
+          if not pids:
+              print("MCP_LISTENERS=unconfirmed")
+              raise SystemExit
+          try:
+              p = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True, timeout=5)
+              if p.returncode:
+                  raise OSError()
+          except (OSError, subprocess.TimeoutExpired):
+              print("MCP_LISTENERS=unavailable")
+              raise SystemExit
+          ports = set()
+          for row in p.stdout.splitlines():
+              if not pids.intersection(re.findall(r"\bpid=(\d+)", row)):
+                  continue
+              cols = row.split()
+              if len(cols) > 3:
+                  port = cols[3].rsplit(":", 1)[-1]
+                  if port.isdigit():
+                      ports.add(port)
+          print("MCP_LISTENERS=" + (",".join(sorted(ports, key=int)) if ports else "not_visible"))
+          PY
+          exit 0
           fi
           if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1024 || 10#$port > 65535 )); then
             echo 'Configured port outside permitted range; probe skipped'
