@@ -20,63 +20,21 @@ jobs:
             echo 'Wrong runner; no inspection performed'
             exit 2
           fi
-          cfg="$HOME/google-business-manager-mcp/.env"
-          if [ ! -r "$cfg" ]; then cfg="/home/runnera23/google-business-manager-mcp/.env"; fi
-          if [ ! -r "$cfg" ]; then
-            echo 'MCP_PORT_NOT_CONFIRMED: local config is not readable'
-            exit 3
-          fi
-          port=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?MCP_PORT[[:space:]]*=[[:space:]]*"?(0|[1-9][0-9]{0,4})"?[[:space:]]*(#.*)?$/\2/p' "$cfg" | tail -n 1)
-          if [ -z "$port" ]; then
-            echo 'MCP_PORT_NOT_CONFIRMED: local config has no explicit port; no probing'
-            exit 3
-          fi
-          if [ "$port" = 8787 ]; then
-            echo 'MCP_CONFIGURED_PORT=8787 (reserved; no network probe)'
-          pids=''
-          for d in /proc/[0-9]*; do
-            [ -r "$d/comm" ] || continue
-            IFS= read -r comm < "$d/comm" || continue
-            case "$comm" in node|nodejs|bun) ;; *) continue ;; esac
-            cwd=$(readlink "$d/cwd" 2>/dev/null) || continue
-            case "$cwd/" in
-              */google-business-manager-mcp/*|*/zinga-mcp/*) pids="$pids ${d##*/}" ;;
-            esac
+          root=/home/runnera23/google-business-manager-mcp
+          for s in start-local.sh start-if-ready.sh watch-local.sh; do
+            [ -r "$root/$s" ] || continue
+            echo "SCRIPT_PRESENT=$s"
+            if grep -qiE '8787' "$root/$s" && grep -qiE 'reserved|reservad|fusion' "$root/$s"; then echo "SCRIPT_RESERVED_PORT=$s"; fi
           done
-          set -- $pids
-          echo "MCP_JS_PROCESSES=$#"
-          if [ "$#" -eq 0 ]; then echo MCP_LISTENERS=unconfirmed; exit 0; fi
-          if command -v ss >/dev/null && rows=$(ss -ltnpH 2>/dev/null); then
-            ports=$(printf '%s\n' "$rows" | awk -v ids="$pids" '{n=split(ids,p," "); for(i=1;i<=n;i++) if(p[i]!="" && $0 ~ ("pid=" p[i] "[,)]")) {sub(/^.*:/,"",$4); if($4 ~ /^[0-9]+$/) print $4}}' | sort -un | paste -sd, -)
-            if [ -n "$ports" ]; then echo "MCP_LISTENERS=$ports"; exit 0; fi
+          if [ -e "$root/var/watch.lock" ] && command -v flock >/dev/null; then
+            if flock -sn "$root/var/watch.lock" true; then echo WATCH_LOCK=free; else echo WATCH_LOCK=held_or_inaccessible; fi
           fi
-          inodes=''
-          for p do
-            for fd in "/proc/$p/fd/"*; do
-              link=$(readlink "$fd" 2>/dev/null) || continue
-              case "$link" in socket:*) inode=${link#socket:}; inode=${inode#[}; inode=${inode%]}; inodes="$inodes $inode";; esac
+          for f in "$root"/var/*.log; do
+            [ -s "$f" ] && [ -r "$f" ] || continue
+            s=${f##*/}
+            case "$s" in *tunnel*|*oauth*) continue;; esac
+            printf 'LOG=%s LAST_WRITE_UNIX=%s\n' "$s" "$(stat -c %Y "$f")"
+            for pair in 'PORT_IN_USE:EADDRINUSE|address already in use' 'RESERVED_PORT:8787.{0,100}(reserv|fusion)|(reserv|fusion).{0,100}8787' 'MISSING_BUILD:Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND' 'MISSING_RUNTIME:node.{0,30}(not found|No such file)' 'CONFIG_MISSING:missing environment|missing .{0,40}configuration|not configured|required environment' 'WAITING_FOR_OAUTH:waiting.{0,50}OAuth|OAuth.{0,50}(missing|not ready|pending)' 'PERMISSION_DENIED:permission denied|EACCES'; do
+              if tail -n 150 "$f" | grep -Eqi "${pair#*:}"; then printf '%s=%s\n' "$s" "${pair%%:*}"; fi
             done
           done
-          if [ -z "$inodes" ] || [ ! -r /proc/net/tcp ]; then echo MCP_LISTENERS=unavailable; exit 0; fi
-          hex=$(awk -v ids="$inodes" 'BEGIN{n=split(ids,a," ");for(i=1;i<=n;i++) if(a[i]!="") k[a[i]]=1} $4=="0A" && ($10 in k){sub(/^.*:/,"",$2); if($2~/^[0-9A-Fa-f]+$/) print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null || true)
-          ports=$(for h in $hex; do printf '%d\n' "0x$h"; done | sort -un | paste -sd, -)
-          echo "MCP_LISTENERS=${ports:-not_visible}"
-          exit 0
-          fi
-          if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1024 || 10#$port > 65535 )); then
-            echo 'Configured port outside permitted range; probe skipped'
-            exit 3
-          fi
-          base="http://127.0.0.1:$port"
-          echo "MCP_PORT=$port"
-          health=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$base/health" || true)
-          headers=$(mktemp)
-          trap 'rm -f -- "$headers"' EXIT
-          auth=$(curl -D "$headers" -s --max-time 5 -o /dev/null -w '%{http_code}' \
-            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-            --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zinga-local-check","version":"1"}}}' \
-            "$base/mcp" || true)
-          echo "LOCAL_HEALTH_HTTP=$health"
-          echo "LOCAL_MCP_WITHOUT_TOKEN_HTTP=$auth"
-          if grep -qiE "^WWW-Authenticate:[[:space:]]*Bearer([[:space:]]|$)" "$headers"; then echo AUTH_BEARER_CHALLENGE=present; else echo AUTH_BEARER_CHALLENGE=absent; fi
-          [ "$health" = 200 ] && [ "$auth" = 401 ] && grep -qiE "^WWW-Authenticate:[[:space:]]*Bearer([[:space:]]|$)" "$headers"
