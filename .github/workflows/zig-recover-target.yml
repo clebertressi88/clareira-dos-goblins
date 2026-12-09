@@ -1,0 +1,71 @@
+name: Recuperar conexao Zig
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-recover-target.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  recover:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Verificar e iniciar Zig
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig-AI'
+          $name='Zig AI Companion'
+          $log="$root\zig-lan-recovery.log"
+          function Signals {
+            if(Test-Path $log){
+              $raw=(Get-Content $log -Tail 100) -join "`n"
+              foreach($p in @('EADDRINUSE','EACCES','EPERM','ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','SyntaxError','TypeError','ReferenceError','RangeError','ECONNRESET','ECONNREFUSED','ETIMEDOUT','Invalid session','Failed to verify username','Unsupported protocol','outdated','version','kicked','desconect','entrou no mundo','Conectando em','nenhum servidor Minecraft encontrado','Unhandled','ENOMEM','heap out of memory','Error:','NativeCommandError','disconnect')){if($raw -match [regex]::Escape($p)){Write-Host "SIGNAL=$p"}}
+              Write-Host "LOG_UPDATED=$((Get-Item $log).LastWriteTime.ToString('s'))"
+            }
+          }
+          Signals
+          $t=Get-ScheduledTask -TaskName $name
+          Write-Host "BEFORE_STATE=$($t.State) LAST_RESULT=$((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult)"
+          if($t.State -eq 'Running'){Stop-ScheduledTask -TaskName $name;Start-Sleep -Seconds 3}
+          $procs=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match '(?i)C:\\Zig-AI\\dist\\index\.js' })
+          foreach($p in $procs){Stop-Process -Id $p.ProcessId -ErrorAction SilentlyContinue}
+          if(Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue){throw 'Porta ocupada; nao encerrar processo desconhecido'}
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          if(!(Test-Path $node)){throw 'Node nao encontrado'}
+          $launcher="$root\start-zig-lan-recovery.ps1"
+          Copy-Item $launcher "$launcher.before-direct-$(Get-Date -Format yyyyMMddHHmmss)"
+          $script=@'
+          $ErrorActionPreference='Continue'
+          Set-Location 'C:\Zig-AI'
+          $env:MC_HOST='25.13.56.1'
+          $env:MC_PORT='64495'
+          $env:MC_AUTO_DISCOVER_LAN='true'
+          $env:MC_LAN_DISCOVERY_TIMEOUT_MS='8000'
+          $env:OPENAI_BASE_URL='http://127.0.0.1:11434/v1/'
+          $env:OPENAI_API_KEY='ollama'
+          $env:OPENAI_MODEL='zig-cpu:3b'
+          $env:OLLAMA_MODEL='zig-cpu:3b'
+          $env:AI_PROVIDER='ollama'
+          & '__NODE__' 'dist/index.js' *>> 'C:\Zig-AI\zig-lan-recovery.log'
+          exit $LASTEXITCODE
+          '@
+          $script.Replace('__NODE__',$node.Replace("'","''"))|Set-Content $launcher -Encoding UTF8
+          Enable-ScheduledTask -TaskName $name|Out-Null
+          Start-ScheduledTask -TaskName $name
+          $online=$false
+          for($i=0;$i -lt 15;$i++){
+            Start-Sleep -Seconds 2
+            try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 2;if($s.online){$online=$true;break}}catch{}
+          }
+          Write-Host "FINAL_ONLINE=$online"
+          Write-Host "TASK_STATE=$((Get-ScheduledTask -TaskName $name).State) LAST_RESULT=$((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult)"
+          Signals
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-direct-recovery';description="Conectado=$online";target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
