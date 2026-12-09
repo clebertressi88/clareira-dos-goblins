@@ -1,0 +1,40 @@
+name: Confirmar Zig pronto para jogar
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-pronto-jogar.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  verify:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 3
+    steps:
+      - name: Confirmar Zig e descoberta LAN
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $name='Zig AI Companion'
+          $task=Get-ScheduledTask -TaskName $name
+          if($task.State -eq 'Disabled'){Enable-ScheduledTask -TaskName $name|Out-Null}
+          if($task.State -ne 'Running'){Start-ScheduledTask -TaskName $name;Start-Sleep -Seconds 5}
+          $s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5
+          Write-Host "PANEL_OK BOT_ONLINE=$($s.online)"
+          Write-Host "TASK_STATE=$((Get-ScheduledTask -TaskName $name).State)"
+          $log='C:\Zig-AI\zig-lan-recovery.log'
+          if(Test-Path $log){
+            $raw=(Get-Content $log -Tail 150) -join "`n"
+            foreach($pattern in @('procurando servidor Minecraft LAN','nenhum servidor Minecraft encontrado','servidor Minecraft LAN encontrado','entrou no mundo','lan-broadcast','local-log','ECONNREFUSED','ENOTFOUND','Invalid session','Failed to verify username','Unsupported protocol','outdated','EADDRINUSE','EACCES')){if($raw -match [regex]::Escape($pattern)){Write-Host "LOG_SIGNAL=$pattern"}}
+          }
+          $listen=$false
+          for($i=0;$i -lt 12;$i++){if(Get-NetUDPEndpoint -LocalPort 4445 -ErrorAction SilentlyContinue){$listen=$true;break};Start-Sleep -Seconds 1}
+          Write-Host "LAN_UDP_LISTENING=$listen"
+          $s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5
+          Write-Host "FINAL_BOT_ONLINE=$($s.online)"
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-play-status';description='Painel e descoberta consultados';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
