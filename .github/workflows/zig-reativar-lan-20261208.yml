@@ -1,0 +1,74 @@
+name: Reativar Zig LAN com CPU
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-reativar-lan-20261208.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  activate:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 8
+    steps:
+      - name: Restaurar Zig original com protecao GPU
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto' }
+          $root='C:\Zig-AI'
+          $cfg=Join-Path $root '.env'
+          $task='Zig AI Companion'
+          if (!(Test-Path $cfg) -or !(Test-Path (Join-Path $root 'dist\index.js'))) { throw 'Instalacao original indisponivel' }
+          $t=Get-ScheduledTask -TaskName $task
+          if (@(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'RX 580' -and $_.ConfigManagerErrorCode -eq 0 }).Count -eq 0) { throw 'RX580 sem estado normal confirmado' }
+          $os=Get-CimInstance Win32_OperatingSystem
+          if ($os.FreePhysicalMemory -lt 3145728) { throw 'RAM livre insuficiente' }
+          $api='http://127.0.0.1:11434'
+          $models=Invoke-RestMethod "$api/api/tags" -TimeoutSec 10
+          if ('llama3.2:3b' -notin @($models.models.name)) { throw 'Modelo leve nao instalado' }
+          $cores=(Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
+          $threads=[int][math]::Max(1,[math]::Min(4,[math]::Floor($cores/2)))
+          $model='zig-cpu:3b'
+          $body=@{model=$model;from='llama3.2:3b';parameters=@{num_gpu=0;num_thread=$threads;num_ctx=4096};stream=$false} | ConvertTo-Json -Depth 5 -Compress
+          $created=Invoke-RestMethod -Method Post -Uri "$api/api/create" -ContentType 'application/json' -Body $body -TimeoutSec 90
+          $show=Invoke-RestMethod -Method Post -Uri "$api/api/show" -ContentType 'application/json' -Body (@{model=$model}|ConvertTo-Json) -TimeoutSec 10
+          if ($show.parameters -notmatch '(?m)^num_gpu\s+0\s*$') { throw 'Parametro CPU exclusivo nao confirmado' }
+          Write-Host 'CPU_MODEL_CONFIGURED'
+          $test=Invoke-RestMethod -Method Post -Uri "$api/api/generate" -ContentType 'application/json' -Body (@{model=$model;prompt='Say OK';stream=$false;options=@{num_predict=4};keep_alive='2m'}|ConvertTo-Json -Depth 4) -TimeoutSec 120
+          $ps=Invoke-RestMethod "$api/api/ps" -TimeoutSec 5
+          $loaded=@($ps.models | Where-Object { $_.name -eq $model })
+          if (!$test.done -or $loaded.Count -ne 1 -or $null -eq $loaded[0].size_vram -or $loaded[0].size_vram -ne 0) { throw 'Inferencia CPU nao confirmada' }
+          Write-Host 'CPU_INFERENCE_OK VRAM_BYTES=0'
+          $bak="$cfg.before-lan-$(Get-Date -Format yyyyMMddHHmmss)"
+          Copy-Item $cfg $bak
+          $mem=Join-Path $root 'data\memory.json'
+          if(Test-Path $mem) { Copy-Item $mem "$mem.before-lan-$(Get-Date -Format yyyyMMddHHmmss)" }
+          $settings=[ordered]@{MC_AUTO_DISCOVER_LAN='true';MC_LAN_DISCOVERY_TIMEOUT_MS='8000';AI_PROVIDER='ollama';OLLAMA_MODEL=$model;OPENAI_MODEL=$model;OPENAI_BASE_URL="$api/v1/";OPENAI_API_KEY='ollama'}
+          $lines=[System.Collections.Generic.List[string]]::new()
+          foreach($line in [IO.File]::ReadAllLines($cfg)) {
+            $m=[regex]::Match($line,'^\s*([A-Z_][A-Z0-9_]*)\s*=')
+            if(!$m.Success -or !$settings.Contains($m.Groups[1].Value)){ $lines.Add($line) }
+          }
+          foreach($key in $settings.Keys){ $lines.Add("$key=$($settings[$key])") }
+          [IO.File]::WriteAllLines($cfg,$lines,[Text.UTF8Encoding]::new($false))
+          Write-Host 'CONFIG_BACKED_UP LAN_ENABLED'
+          foreach($name in @('Zig Local Survival Player','Zig Local Survival World')) {
+            $old=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+            if($old -and $old.State -eq 'Running'){Stop-ScheduledTask -TaskName $name}
+          }
+          Enable-ScheduledTask -TaskName $task | Out-Null
+          Start-ScheduledTask -TaskName $task
+          for($i=0;$i -lt 15;$i++){
+            Start-Sleep -Seconds 2
+            try { $state=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 2; Write-Host "PANEL_OK BOT_ONLINE=$($state.online)"; break } catch {}
+          }
+          $stateTask=Get-ScheduledTask -TaskName $task
+          Write-Host "TASK_STATE=$($stateTask.State)"
+          Write-Host "LAN_UDP_LISTENING=$([bool](Get-NetUDPEndpoint -LocalPort 4445 -ErrorAction SilentlyContinue))"
+          if(!$state -or $stateTask.State -ne 'Running'){ throw 'Painel ou tarefa nao confirmado' }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-lan-enabled';description='Zig iniciado e painel verificado';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
