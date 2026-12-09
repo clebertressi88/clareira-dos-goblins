@@ -1,0 +1,61 @@
+name: Conectar Zig ao mundo indicado
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-conectar-mundo-20261208.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  connect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Configurar destino e verificar conexao
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig-AI'
+          $cfg=Join-Path $root '.env'
+          $name='Zig AI Companion'
+          if(!(Test-Path $cfg)){throw 'Configuracao ausente'}
+          $target='25.13.56.1'
+          $port=64495
+          $tcp=New-Object System.Net.Sockets.TcpClient
+          try {
+            $ar=$tcp.BeginConnect($target,$port,$null,$null)
+            if(!$ar.AsyncWaitHandle.WaitOne(5000)){Write-Host 'TARGET_TCP_REACHABLE=False'}else{$tcp.EndConnect($ar);Write-Host 'TARGET_TCP_REACHABLE=True'}
+          }catch{Write-Host 'TARGET_TCP_REACHABLE=False'}finally{$tcp.Dispose()}
+          $stamp=Get-Date -Format yyyyMMddHHmmss
+          Copy-Item $cfg "$cfg.before-target-$stamp"
+          $settings=[ordered]@{MC_HOST=$target;MC_PORT="$port";MC_AUTO_DISCOVER_LAN='true'}
+          $lines=[System.Collections.Generic.List[string]]::new()
+          foreach($line in [IO.File]::ReadAllLines($cfg)){
+            $m=[regex]::Match($line,'^\s*([A-Z_][A-Z0-9_]*)\s*=')
+            if(!$m.Success -or !$settings.Contains($m.Groups[1].Value)){$lines.Add($line)}
+          }
+          foreach($key in $settings.Keys){$lines.Add("$key=$($settings[$key])")}
+          [IO.File]::WriteAllLines($cfg,$lines,[Text.UTF8Encoding]::new($false))
+          Write-Host 'TARGET_CONFIGURED'
+          $t=Get-ScheduledTask -TaskName $name
+          if($t.State -eq 'Running'){Stop-ScheduledTask -TaskName $name;Start-Sleep -Seconds 3}
+          Enable-ScheduledTask -TaskName $name | Out-Null
+          Start-ScheduledTask -TaskName $name
+          $online=$false
+          for($i=0;$i -lt 12;$i++){
+            Start-Sleep -Seconds 2
+            try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 2;if($s.online){$online=$true;break}}catch{}
+          }
+          Write-Host "TASK_STATE=$((Get-ScheduledTask -TaskName $name).State)"
+          Write-Host "BOT_ONLINE=$online"
+          $log="$root\zig-lan-recovery.log"
+          if(Test-Path $log){
+            $raw=(Get-Content $log -Tail 60) -join "`n"
+            foreach($pattern in @('entrou no mundo','Invalid session','Failed to verify username','Unsupported protocol','outdated','ECONNREFUSED','ETIMEDOUT','nenhum servidor Minecraft encontrado','25.13.56.1:64495')){if($raw -match [regex]::Escape($pattern)){Write-Host "LOG_SIGNAL=$pattern"}}
+          }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-world-target';description="Destino configurado; conectado=$online";target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
