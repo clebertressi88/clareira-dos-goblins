@@ -1,0 +1,79 @@
+name: Zig conectar diretamente porta atual
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-direct-dec09-59734.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  connect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 5
+    steps:
+      - name: Atualizar destino direto e confirmar entrada
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig-AI'
+          $task='Zig AI Companion'
+          $cfg="$root\.env"
+          $launcher="$root\start-zig-lan-recovery.ps1"
+          $entry="$root\dist\index.js"
+          foreach($file in @($cfg,$launcher,$entry)){if(!(Test-Path $file)){throw 'Instalacao incompleta'}}
+          if([IO.File]::ReadAllText($entry) -notmatch 'negotiateWorldVersion'){throw 'Guard de versao ausente'}
+          $stamp=Get-Date -Format yyyyMMddHHmmss
+          $settings=[ordered]@{MC_HOST='25.13.56.1';MC_PORT='59734';MC_AUTO_DISCOVER_LAN='false'}
+          $lines=[System.Collections.Generic.List[string]]::new()
+          foreach($line in [IO.File]::ReadAllLines($cfg)){
+            $m=[regex]::Match($line,'^\s*([A-Z_][A-Z0-9_]*)\s*=')
+            if(!$m.Success -or !$settings.Contains($m.Groups[1].Value)){$lines.Add($line)}
+          }
+          foreach($key in $settings.Keys){$lines.Add("$key=$($settings[$key])")}
+          $script=[IO.File]::ReadAllText($launcher)
+          foreach($key in $settings.Keys){
+            $pattern='(?m)^\s*\$env:'+$key+'\s*=.*$'
+            $new='$env:'+$key+"='"+$settings[$key]+"'"
+            if([regex]::Matches($script,$pattern).Count -ne 1){throw 'Launcher inesperado; nenhuma alteracao'}
+            $script=[regex]::Replace($script,$pattern,{param($m) $new})
+          }
+          Copy-Item $cfg "$cfg.before-direct-$stamp"
+          Copy-Item $launcher "$launcher.before-direct-$stamp"
+          $t=Get-ScheduledTask -TaskName $task
+          if($t.State -eq 'Running'){Stop-ScheduledTask -TaskName $task;Start-Sleep -Seconds 3}
+          if(Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue){throw 'Painel antigo ainda ativo; nao substituir processo'}
+          [IO.File]::WriteAllLines($cfg,$lines,[Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText($launcher,$script,[Text.UTF8Encoding]::new($true))
+          Write-Host 'DIRECT_TARGET_CONFIGURED'
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          Set-Location $root
+          $probe=@'
+          import('./scripts/zig-world-compat.mjs').then(async m=>{
+            const v=await m.negotiateWorldVersion({host:'25.13.56.1',port:59734});
+            console.log('DIRECT_VERSION='+ (v||'unavailable'));
+          }).catch(()=>console.log('DIRECT_PROBE_FAILED'))
+          '@
+          & $node --input-type=module -e $probe
+          $log="$root\zig-lan-recovery.log"
+          $offset=0
+          if(Test-Path $log){$offset=@(Get-Content $log).Count}
+          Enable-ScheduledTask -TaskName $task|Out-Null
+          Start-ScheduledTask -TaskName $task
+          $online=$false
+          for($i=0;$i -lt 20;$i++){
+            Start-Sleep -Seconds 2
+            try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 2;if($s.online){$online=$true;break}}catch{}
+          }
+          Write-Host "TASK_STATE=$((Get-ScheduledTask -TaskName $task).State) BOT_ONLINE=$online"
+          if(Test-Path $log){
+            $raw=(Get-Content $log | Select-Object -Skip $offset) -join "`n"
+            foreach($m in [regex]::Matches($raw,'\[world-compat\] (?:VERIFIED_PROTOCOL=\d+ SELECTED_VERSION=[0-9.]+|UNSUPPORTED_OR_AMBIGUOUS_PROTOCOL=\d+|STATUS_UNAVAILABLE=[A-Za-z0-9_-]+)')){Write-Host $m.Value}
+            foreach($p in @('entrou no mundo','ECONNRESET','ECONNREFUSED','ETIMEDOUT','Invalid session','nenhum servidor Minecraft encontrado','kicked','25.13.56.1:59734')){if($raw -match [regex]::Escape($p)){Write-Host "SIGNAL=$p"}}
+          }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-direct-59734';description="Destino direto configurado; conectado=$online";target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
