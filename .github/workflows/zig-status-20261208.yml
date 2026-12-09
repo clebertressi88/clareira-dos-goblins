@@ -1,0 +1,35 @@
+name: Estado Zig LAN
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-status-20261208.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  status:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 3
+    steps:
+      - name: Consultar sem alterar
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto' }
+          Write-Host "CHECK_TIME=$((Get-Date).ToString('o'))"
+          Get-ScheduledTask | Where-Object TaskName -match 'Zig' | ForEach-Object { Write-Host "TASK $($_.TaskName) STATE=$($_.State)" }
+          foreach($port in @(3180,3182,11434)) { Write-Host "PORT $port LISTENING=$([bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue))" }
+          foreach($dir in @('C:\Zig-AI','C:\Zig-AI-Survival-Local')) {
+            $f=Join-Path $dir '.env'
+            if(Test-Path $f) {
+              Write-Host "CONFIG $dir"
+              Get-Content $f | Where-Object { $_ -match '^(MC_AUTO_DISCOVER_LAN|AI_PROVIDER|OPENAI_MODEL|OLLAMA_MODEL|MC_AUTO_CONNECT|AUTONOMY_ENABLED)=[a-zA-Z0-9_.:-]+$' } | ForEach-Object { Write-Host $_ }
+            }
+          }
+          Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "GPU_STATUS=$($_.Status) ERROR=$($_.ConfigManagerErrorCode)" }
+          try { $s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5; Write-Host "ORIGINAL_ONLINE=$($s.online)" } catch { Write-Host 'ORIGINAL_PANEL_UNAVAILABLE' }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-status-dec8';description='Consulta concluida';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"} | ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
