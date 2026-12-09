@@ -1,0 +1,67 @@
+name: Zig diagnostico de protocolo
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-protocolo-dec09.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  diagnose:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Consultar protocolo e estado do Zig
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig-AI'
+          Set-Location $root
+          $task='Zig AI Companion'
+          $t=Get-ScheduledTask -TaskName $task
+          Write-Host "TASK=$($t.State) RESULT=$((Get-ScheduledTaskInfo -TaskName $task).LastTaskResult)"
+          $os=Get-CimInstance Win32_OperatingSystem
+          Write-Host "RAM_FREE_GB=$([math]::Round($os.FreePhysicalMemory/1MB,2))"
+          Get-CimInstance Win32_VideoController | ForEach-Object {Write-Host "GPU_ERROR=$($_.ConfigManagerErrorCode)"}
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          $env:ZIG_DIAG_ROOT=$root
+          $code=@'
+          const mc = require('minecraft-protocol');
+          const fs = require('fs');
+          const env = require('dotenv').parse(fs.readFileSync('.env'));
+          console.log('CONFIG_VERSION='+(/^[0-9.]+$/.test(env.MC_VERSION||'')?env.MC_VERSION:'auto'));
+          console.log('CONFIG_AUTH='+ (env.MC_AUTH==='microsoft'?'microsoft':'offline'));
+          console.log('PROTOCOL_PACKAGE='+require('minecraft-protocol/package.json').version);
+          console.log('MINEFLAYER_PACKAGE='+require('mineflayer/package.json').version);
+          const host=env.MC_HOST, port=Number(env.MC_PORT);
+          const timeout=setTimeout(()=>{console.log('PING_TIMEOUT');process.exit(0)},12000);
+          mc.ping({host,port,closeTimeout:8000},(err,result)=>{
+            clearTimeout(timeout);
+            if(err){console.log('PING_ERROR_CODE='+String(err.code||err.name||'unknown').replace(/[^A-Za-z0-9_-]/g,''));return}
+            const v=result.version||{};
+            console.log('PING_OK PROTOCOL='+Number(v.protocol)+' GAME_VERSION='+String(v.name||'').replace(/[^A-Za-z0-9 ._-]/g,'').slice(0,60));
+            const data=require('minecraft-data');
+            let supported=false;
+            try{supported=!!data(Number(v.protocol))}catch{}
+            console.log('PROTOCOL_DATA_PRESENT='+supported);
+          });
+          '@
+          $code | Set-Content "$root\zig-diag-protocol.cjs" -Encoding UTF8
+          try{& $node "$root\zig-diag-protocol.cjs"}finally{Remove-Item "$root\zig-diag-protocol.cjs" -ErrorAction SilentlyContinue}
+          $log="$root\zig-lan-recovery.log"
+          if(Test-Path $log){
+            $raw=(Get-Content $log -Tail 300) -join "`n"
+            foreach($p in @('ECONNRESET','ECONNREFUSED','ETIMEDOUT','Invalid session','Failed to verify username','Unsupported protocol','Unsupported version','unsupported','outdated','version mismatch','not supported','not authenticated','whitelist','kicked','disconnect','entrou no mundo','Error:','NativeCommandError','PartialReadError','Chunk size','packet','RangeError','TypeError','EADDRINUSE','ENOTFOUND','nenhum servidor Minecraft encontrado')){if($raw -match [regex]::Escape($p)){Write-Host "LOG_SIGNAL=$p"}}
+            foreach($m in [regex]::Matches($raw,'(?i)(?:protocol version|protocol|version|versao|versão)\s*[:= ]+\s*([0-9]+(?:\.[0-9]+){0,3})')){Write-Host "LOG_VERSION=$($m.Groups[1].Value)"}
+            Write-Host "LOG_UPDATED=$((Get-Item $log).LastWriteTime.ToString('s'))"
+          }
+          if($t.State -ne 'Running'){Enable-ScheduledTask -TaskName $task|Out-Null;Start-ScheduledTask -TaskName $task;Start-Sleep -Seconds 4}
+          try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5;Write-Host "PANEL_OK ONLINE=$($s.online)"}catch{Write-Host 'PANEL_UNAVAILABLE'}
+          Write-Host "FINAL_TASK=$((Get-ScheduledTask -TaskName $task).State)"
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-protocol';description='Diagnostico de protocolo concluido';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
