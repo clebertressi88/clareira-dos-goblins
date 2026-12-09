@@ -1,0 +1,206 @@
+name: Instalar deteccao automatica de versao Zig
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-auto-version-dec09.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  install:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 5
+    steps:
+      - name: Validar e aplicar compatibilidade ao Zig
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig-AI'
+          $name='Zig AI Companion'
+          $entry="$root\dist\index.js"
+          $dest="$root\scripts\zig-world-compat.mjs"
+          if(!(Test-Path $entry)){throw 'Zig ausente'}
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          New-Item -ItemType Directory -Force "$root\scripts"|Out-Null
+          $module=@'
+          import net from 'node:net'
+          import { createRequire } from 'node:module'
+          import assert from 'node:assert/strict'
+          
+          const require = createRequire(import.meta.url)
+          const MAX_PACKET = 1024 * 1024
+          function vi(n) {
+            const bytes = []
+            n >>>= 0
+            do { let b = n & 127; n >>>= 7; if (n) b |= 128; bytes.push(b) } while (n)
+            return Buffer.from(bytes)
+          }
+          function readVi(buf, offset = 0) {
+            let value = 0
+            for (let i = 0; i < 5; i++) {
+              if (offset + i >= buf.length) return null
+              const b = buf[offset + i]
+              value |= (b & 127) << (7 * i)
+              if (!(b & 128)) return { value, next: offset + i + 1 }
+            }
+            throw new Error('invalid-varint')
+          }
+          const packet = payload => Buffer.concat([vi(payload.length), payload])
+          
+          export function queryWorldVersion(host, port, timeoutMs = 5000) {
+            return new Promise((resolve, reject) => {
+              const socket = new net.Socket()
+              let buffer = Buffer.alloc(0), settled = false
+              const timer = setTimeout(() => finish(new Error('status-timeout')), timeoutMs)
+              function finish(error, result) {
+                if (settled) return
+                settled = true
+                clearTimeout(timer)
+                socket.destroy()
+                if (error) reject(error); else resolve(result)
+              }
+              socket.on('error', error => finish(error))
+              socket.on('end', () => finish(new Error('status-closed')))
+              socket.on('connect', () => {
+                const address = Buffer.from(host, 'utf8')
+                const p = Buffer.alloc(2); p.writeUInt16BE(port)
+                const handshake = Buffer.concat([vi(0), vi(-1), vi(address.length), address, p, vi(1)])
+                socket.write(Buffer.concat([packet(handshake), packet(vi(0))]))
+              })
+              socket.on('data', chunk => {
+                try {
+                  if (buffer.length + chunk.length > MAX_PACKET + 5) throw new Error('status-too-large')
+                  buffer = Buffer.concat([buffer, chunk])
+                  const length = readVi(buffer)
+                  if (!length) return
+                  if (length.value < 1 || length.value > MAX_PACKET) throw new Error('invalid-packet-length')
+                  if (buffer.length < length.next + length.value) return
+                  const payload = buffer.subarray(length.next, length.next + length.value)
+                  const id = readVi(payload)
+                  if (!id || id.value !== 0) throw new Error('invalid-status-id')
+                  const size = readVi(payload, id.next)
+                  if (!size || size.value < 1 || size.next + size.value !== payload.length) throw new Error('invalid-status-size')
+                  const status = JSON.parse(payload.subarray(size.next).toString('utf8'))
+                  if (!Number.isInteger(status.version?.protocol) || status.version.protocol < 0 ||
+                      typeof status.version.name !== 'string') throw new Error('invalid-version')
+                  finish(null, { protocol: status.version.protocol, name: status.version.name.slice(0, 200) })
+                } catch (error) { finish(error) }
+              })
+              if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof host !== 'string' || !host || Buffer.byteLength(host) > 255) {
+                finish(new Error('invalid-address')); return
+              }
+              try { socket.connect(port, host) } catch (error) { finish(error) }
+            })
+          }
+          
+          export function chooseVersion(status, versions, hasData) {
+            const candidates = [...new Set(versions.filter(v =>
+              v.version === status.protocol && /^\d+\.\d+(?:\.\d+)?$/.test(v.minecraftVersion)
+              && hasData(v.minecraftVersion, status.protocol)
+            ).map(v => v.minecraftVersion))]
+            const advertised = status.name.match(/(?<![\d.])\d+\.\d+(?:\.\d+)?(?![\d.])/g) || []
+            const exact = candidates.filter(v => advertised.includes(v))
+            if (exact.length === 1) return exact[0]
+            if (exact.length === 0 && candidates.length === 1) return candidates[0]
+            return null
+          }
+          
+          function installedData() {
+            const mineflayerRequire = createRequire(require.resolve('mineflayer'))
+            const data = mineflayerRequire('minecraft-data')
+            return {
+              versions: data.versions.pc,
+              hasData: (name, protocol) => {
+                try { const v = data(name)?.version; return !!v && v.version === protocol } catch { return false }
+              }
+            }
+          }
+          
+          export async function negotiateWorldVersion(target) {
+            try {
+              const status = await queryWorldVersion(target.host, target.port)
+              const { versions, hasData } = installedData()
+              const selected = chooseVersion(status, versions, hasData)
+              if (!selected) {
+                console.warn('[world-compat] UNSUPPORTED_OR_AMBIGUOUS_PROTOCOL=' + status.protocol)
+                return null
+              }
+              console.log('[world-compat] VERIFIED_PROTOCOL=' + status.protocol + ' SELECTED_VERSION=' + selected)
+              return selected
+            } catch (error) {
+              const code = String(error?.code || error?.message || 'unknown')
+              console.warn('[world-compat] STATUS_UNAVAILABLE=' + (/^[A-Za-z0-9_-]{1,60}$/.test(code) ? code : 'invalid-status'))
+              return null
+            }
+          }
+          
+          async function selfTest() {
+            const versions = [{version: 999, minecraftVersion:'26.2'}, {version: 999, minecraftVersion:'26.2.1'}, {version: 998, minecraftVersion:'1.21.1'}]
+            const yes = () => true
+            assert.equal(chooseVersion({protocol:999,name:'Minecraft 26.2.1'},versions,yes),'26.2.1')
+            assert.equal(chooseVersion({protocol:999,name:'Unknown'},versions,yes),null)
+            assert.equal(chooseVersion({protocol:998,name:'Server'},versions,yes),'1.21.1')
+            assert.equal(chooseVersion({protocol:997,name:'Minecraft 26.2'},versions,yes),null)
+            assert.equal(chooseVersion({protocol:998,name:'1.21.1'},versions,()=>false),null)
+            const server = net.createServer(socket => {
+              socket.once('data', () => {
+                const json = Buffer.from(JSON.stringify({version:{name:'Minecraft 26.2.1',protocol:999}}))
+                const response = packet(Buffer.concat([vi(0),vi(json.length),json]))
+                socket.write(response.subarray(0,2))
+                socket.end(response.subarray(2))
+              })
+            })
+            await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
+            try {
+              assert.deepEqual(await queryWorldVersion('127.0.0.1',server.address().port),{protocol:999,name:'Minecraft 26.2.1'})
+            } finally { await new Promise(resolve=>server.close(resolve)) }
+            const data = installedData()
+            assert.ok(Array.isArray(data.versions) && data.versions.some(v=>data.hasData(v.minecraftVersion,v.version)))
+            console.log('WORLD_COMPAT_SELFTEST_OK')
+          }
+          if (process.argv.includes('--self-test')) await selfTest()
+          '@
+          $stamp=Get-Date -Format yyyyMMddHHmmss
+          if(Test-Path $dest){Copy-Item $dest "$dest.before-$stamp"}
+          [IO.File]::WriteAllText($dest,$module,[Text.UTF8Encoding]::new($false))
+          & $node $dest --self-test
+          if($LASTEXITCODE -ne 0){throw 'Autoteste falhou; nao modificar inicializacao'}
+          $src=[IO.File]::ReadAllText($entry)
+          $fixed='(?m)^([ \t]*)if\s*\(config\.minecraft\.version\)\s*\r?\n?\s*options\.version\s*=\s*config\.minecraft\.version;?'
+          $marker='(?m)^([ \t]*)currentTarget\s*=\s*target;?'
+          if($src -notmatch 'negotiateWorldVersion'){
+            if([regex]::Matches($src,$fixed).Count -ne 1 -or [regex]::Matches($src,$marker).Count -ne 1){throw 'Estrutura inesperada, alteracao cancelada'}
+            $src=[regex]::Replace($src,$fixed,'$1options.version = compatibleVersion;')
+            $src=[regex]::Replace($src,$marker,{param($m) $m.Groups[1].Value+'const compatibleVersion = await negotiateWorldVersion(target);'+"`n"+$m.Groups[1].Value+'if (!compatibleVersion) { scheduleReconnect(); return; }'+"`n"+$m.Value})
+            $src="import { negotiateWorldVersion } from '../scripts/zig-world-compat.mjs';`n"+$src
+          }
+          $stage="$root\dist\index.zig-compat-stage.js"
+          [IO.File]::WriteAllText($stage,$src,[Text.UTF8Encoding]::new($false))
+          & $node --check $stage
+          if($LASTEXITCODE -ne 0){throw 'Sintaxe invalida; nao aplicar'}
+          Copy-Item $entry "$entry.before-compat-$stamp"
+          $t=Get-ScheduledTask -TaskName $name
+          if($t.State -eq 'Running'){Stop-ScheduledTask -TaskName $name;Start-Sleep -Seconds 3}
+          if(Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue){throw 'Painel ainda ocupado; nao substituir processo'}
+          Copy-Item $stage $entry -Force
+          Remove-Item $stage
+          Write-Host 'VERSION_GUARD_INSTALLED'
+          Enable-ScheduledTask -TaskName $name|Out-Null
+          Start-ScheduledTask -TaskName $name
+          $panel=$false
+          for($i=0;$i -lt 10;$i++){Start-Sleep -Seconds 2;try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 2;$panel=$true;break}catch{}}
+          Write-Host "PANEL_OK=$panel BOT_ONLINE=$($s.online)"
+          Write-Host "TASK_STATE=$((Get-ScheduledTask -TaskName $name).State)"
+          if(!$panel){throw 'Painel nao confirmado; backup preservado'}
+          $log="$root\zig-lan-recovery.log"
+          if(Test-Path $log){
+            $raw=(Get-Content $log -Tail 100) -join "`n"
+            foreach($m in [regex]::Matches($raw,'\[world-compat\] (?:VERIFIED_PROTOCOL=\d+ SELECTED_VERSION=[0-9.]+|UNSUPPORTED_OR_AMBIGUOUS_PROTOCOL=\d+|STATUS_UNAVAILABLE=[A-Za-z0-9_-]+)')){Write-Host $m.Value}
+          }
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-auto-version';description='Verificacao de versao instalada e painel confirmado';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
