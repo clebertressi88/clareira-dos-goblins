@@ -1,0 +1,69 @@
+name: Reparar inicio Zig
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-reparar-inicio-20261208.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  repair:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 5
+    steps:
+      - name: Reparar somente tarefa Zig original
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER') { throw 'Host incorreto' }
+          $root='C:\Zig-AI'
+          $name='Zig AI Companion'
+          $t=Get-ScheduledTask -TaskName $name
+          $info=Get-ScheduledTaskInfo -TaskName $name
+          Write-Host "PREVIOUS_RESULT=$($info.LastTaskResult)"
+          if (!(Test-Path "$root\dist\index.js") -or !(Test-Path "$root\.env")) { throw 'Instalacao incompleta' }
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node=@('C:\Program Files\nodejs\node.exe','C:\Program Files (x86)\nodejs\node.exe')|Where-Object {Test-Path $_}|Select-Object -First 1}
+          if(!$node){throw 'Node indisponivel'}
+          if(Get-NetTCPConnection -LocalPort 3180 -State Listen -ErrorAction SilentlyContinue){throw 'Porta ocupada; nao substituir processo'}
+          $stamp=Get-Date -Format yyyyMMddHHmmss
+          Export-ScheduledTask -TaskName $name | Set-Content "$root\task-before-$stamp.xml" -Encoding Unicode
+          $launcher="$root\start-zig-lan-recovery.ps1"
+          $script=@'
+          $ErrorActionPreference='Stop'
+          Set-Location 'C:\Zig-AI'
+          $env:MC_AUTO_DISCOVER_LAN='true'
+          $env:MC_LAN_DISCOVERY_TIMEOUT_MS='8000'
+          $env:OPENAI_BASE_URL='http://127.0.0.1:11434/v1/'
+          $env:OPENAI_API_KEY='ollama'
+          $env:OPENAI_MODEL='zig-cpu:3b'
+          $env:OLLAMA_MODEL='zig-cpu:3b'
+          $env:AI_PROVIDER='ollama'
+          & '__NODE__' 'dist/index.js' *>> 'C:\Zig-AI\zig-lan-recovery.log'
+          exit $LASTEXITCODE
+          '@
+          $script.Replace('__NODE__',$node.Replace("'","''")) | Set-Content $launcher -Encoding UTF8
+          $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -File `"$launcher`"" -WorkingDirectory $root
+          Set-ScheduledTask -TaskName $name -Action $action | Out-Null
+          Enable-ScheduledTask -TaskName $name | Out-Null
+          Start-ScheduledTask -TaskName $name
+          $ok=$false
+          for($i=0;$i -lt 15;$i++){
+            Start-Sleep -Seconds 2
+            try {$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 2; Write-Host "PANEL_OK BOT_ONLINE=$($s.online)"; $ok=$true; break}catch{}
+          }
+          $t=Get-ScheduledTask -TaskName $name
+          Write-Host "TASK_STATE=$($t.State)"
+          Write-Host "LAST_RESULT=$((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult)"
+          $log="$root\zig-lan-recovery.log"
+          if(Test-Path $log){
+            $raw=Get-Content $log -Tail 100 -Raw
+            foreach($pattern in @('ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','EADDRINUSE','EACCES','EPERM','SyntaxError','TypeError','ReferenceError','procurando servidor Minecraft LAN','nenhum servidor Minecraft encontrado','entrou no mundo','lan-broadcast','ECONNREFUSED','ENOTFOUND')) {if($raw -match [regex]::Escape($pattern)){Write-Host "LOG_SIGNAL=$pattern"}}
+          }
+          Write-Host "LAN_UDP_LISTENING=$([bool](Get-NetUDPEndpoint -LocalPort 4445 -ErrorAction SilentlyContinue))"
+          if(!$ok -or $t.State -ne 'Running'){throw 'Inicializacao ainda falhou'}
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $body=@{state='success';context='windows/zig-start-repaired';description='Tarefa e painel confirmados';target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}|ConvertTo-Json -Compress
+          Invoke-RestMethod -Method Post -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -Headers $headers -ContentType 'application/json' -Body $body|Out-Null
