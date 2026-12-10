@@ -1,0 +1,145 @@
+name: Zig 2 manter sessao no mapa
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig2-session-fix.yml']
+permissions:
+  contents: read
+jobs:
+  connect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Atualizar Zig2 e manter conectado
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig2'
+          if(!(Test-Path "$root\packets.json")){throw 'Tabela de protocolo ausente'}
+          $code=@'
+          import net from 'node:net'
+          import fs from 'node:fs'
+          import crypto from 'node:crypto'
+          import zlib from 'node:zlib'
+          
+          const host=process.env.MC_HOST||'127.0.0.1'
+          const port=Number(process.env.MC_PORT||25567)
+          const username=process.env.MC_USERNAME||'Zig2'
+          const report=JSON.parse(fs.readFileSync(process.env.MC_PACKETS||'packets.json','utf8'))
+          const testSeconds=Number(process.env.ZIG_TEST_SECONDS||0)
+          if(!/^[a-zA-Z0-9_]{1,16}$/.test(username)||!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid configuration')
+          const MAX=8*1024*1024
+          function vi(value){let n=value>>>0;const bytes=[];do{let b=n&127;n>>>=7;if(n)b|=128;bytes.push(b)}while(n);return Buffer.from(bytes)}
+          function readVi(b,offset=0){let value=0;for(let i=0;i<5;i++){if(offset+i>=b.length)return null;const x=b[offset+i];value|=(x&127)<<(7*i);if(!(x&128))return {value,next:offset+i+1}}throw Error('Invalid VarInt')}
+          const str=s=>{const b=Buffer.from(s);return Buffer.concat([vi(b.length),b])}
+          const concat=(...b)=>Buffer.concat(b)
+          function frame(b){return concat(vi(b.length),b)}
+          function uid(name){const b=crypto.createHash('md5').update('OfflinePlayer:'+name).digest();b[6]=(b[6]&15)|48;b[8]=(b[8]&63)|128;return b}
+          const maps={}
+          for(const [state,dirs] of Object.entries(report)){maps[state]={};for(const [dir,packets] of Object.entries(dirs)){maps[state][dir]=Object.fromEntries(Object.entries(packets).map(([name,data])=>[name.replace(/^minecraft:/,''),typeof data==='number'?data:data.protocol_id]))}}
+          function map(state,dir){const d=maps[state]?.[dir];if(!d)throw Error('No packet report '+state+'/'+dir);return d}
+          function packetId(state,name){const d=map(state,'serverbound');if(!Number.isInteger(d[name]))throw Error('Unknown outgoing '+state+'/'+name);return d[name]}
+          function packetName(state,id){return Object.keys(map(state,'clientbound')).find(n=>map(state,'clientbound')[n]===id)||'unknown_'+id}
+          function handshake(next,protocol){const p=Buffer.alloc(2);p.writeUInt16BE(port);return frame(concat(vi(0),vi(protocol),str(host),p,vi(next)))}
+          async function status(){return new Promise((resolve,reject)=>{const s=net.createConnection({host,port});let b=Buffer.alloc(0);const t=setTimeout(()=>{s.destroy();reject(Error('STATUS_TIMEOUT'))},5000);s.on('error',e=>{clearTimeout(t);reject(e)});s.on('connect',()=>s.write(concat(handshake(1,-1),frame(vi(0)))));s.on('data',chunk=>{try{b=concat(b,chunk);const len=readVi(b);if(!len)return;if(len.value>MAX||len.value<1)throw Error('Bad status length');if(b.length<len.next+len.value)return;const p=b.subarray(len.next,len.next+len.value), id=readVi(p), size=readVi(p,id.next);if(id.value!==0||!size||size.next+size.value!==p.length)throw Error('Bad status');const v=JSON.parse(p.subarray(size.next).toString()).version;clearTimeout(t);s.destroy();resolve(v)}catch(e){clearTimeout(t);s.destroy();reject(e)}});s.on('end',()=>{clearTimeout(t);reject(Error('STATUS_CLOSED'))})})}
+          const version=await status()
+          console.log('ZIG2_STATUS',JSON.stringify(version))
+          if(version.protocol!==778)throw Error('This minimal build supports only protocol 778')
+          let state='login', threshold=-1, pending=-1, buf=Buffer.alloc(0), spawned=false, playLogin=false, done=false, loaded=false, tick=null
+          const socket=net.createConnection({host,port})
+          let deadline=setTimeout(()=>fail(Error('LOGIN_TIMEOUT')),45000)
+          function fail(e){if(done)return;done=true;clearTimeout(deadline);clearInterval(tick);console.error('ZIG2_FAIL',e.message);socket.destroy();process.exitCode=1}
+          function write(name,payload=Buffer.alloc(0)){const p=concat(vi(packetId(state,name)),payload);let data=p;if(threshold>=0){data=p.length>=threshold?concat(vi(p.length),zlib.deflateSync(p)):concat(vi(0),p)}socket.write(frame(data));if(state!=='play')console.log('ZIG2_SEND',state,name)}
+          function configStart(){state='configuration';write('client_information',concat(str('pt_br'),Buffer.from([4]),vi(0),Buffer.from([1,127]),vi(1),Buffer.from([0,1]),vi(0)));write('custom_payload',concat(str('minecraft:brand'),str('Zig2')));}
+          function receive(raw){let p=raw;if(threshold>=0){const size=readVi(p);if(!size||size.value<0||size.value>MAX)throw Error('Invalid compressed length');p=size.value===0?p.subarray(size.next):zlib.inflateSync(p.subarray(size.next),{maxOutputLength:MAX});if(size.value&&p.length!==size.value)throw Error('Compressed length mismatch')}const id=readVi(p);if(!id)throw Error('Missing packet ID');const name=packetName(state,id.value), body=p.subarray(id.next);if(state!=='play'||['login','player_position','keep_alive','disconnect','level_chunk_with_light','chunk_batch_finished','ping'].includes(name))console.log('ZIG2_RECV',state,name,body.length)
+          if(name==='disconnect'||name==='login_disconnect'){const reason=(body.toString('utf8').match(/[\p{L}\p{N} .:_/()\-]{4,}/gu)||[]).join(' ').slice(0,350);throw Error('Server disconnected in '+state+' REASON='+reason)}
+          if(state==='login'){
+           if(name==='key'||name==='hello'||name==='encryption_begin')throw Error('Server requires authenticated/encrypted login; offline prototype cannot join')
+           if(name==='setup_compression'||name==='login_compression'||name==='compress'){pending=readVi(body)?.value;return}
+           if(name==='login_finished'||name==='success'){
+            if(body.length<17)throw Error('Unexpected login result')
+            const flags=body.at(-1)
+            if(flags&1)throw Error('Encrypted login unsupported')
+            console.log('ZIG2_LOGIN_FLAGS',flags,'PENDING_THRESHOLD',pending)
+            write('login_acknowledged')
+            if(flags&2){if(!Number.isInteger(pending)||pending<0)throw Error('Missing compression threshold');threshold=pending}
+            console.log('ZIG2_LOGIN_OK');configStart();return
+           }
+           if(name==='cookie_request'){write('cookie_response',concat(body,Buffer.from([0])));return}
+           if(name==='custom_query'){const query=readVi(body);write('custom_query_answer',concat(vi(query.value),Buffer.from([0])));return}
+           if(name==='apply_options')throw Error('Separate connection option negotiation unsupported')
+          }
+          if(state==='configuration'){
+           if(name==='select_known_packs'){write('select_known_packs',vi(0));return}
+           if(name==='finish_configuration'){write('finish_configuration');state='play';console.log('ZIG2_CONFIGURATION_OK');return}
+           if(name==='cookie_request'){write('cookie_response',concat(body,Buffer.from([0])));return}
+           if(name==='keep_alive'){write('keep_alive',body);return}
+           if(name==='ping'){write('pong',body);return}
+           if(name==='resource_pack_push'||name==='code_of_conduct')throw Error('Server requires extra user approval')
+          }
+          if(state==='play'){
+           if(name==='login'){playLogin=true;console.log('ZIG2_PLAY_LOGIN_OK')}
+           if(name==='keep_alive'){write('keep_alive',body);return}
+           if(name==='ping'){write('pong',body);return}
+           if(name==='chunk_batch_finished'){const f=Buffer.alloc(4);f.writeFloatBE(8);write('chunk_batch_received',f);if(spawned&&!loaded){loaded=true;write('player_loaded');console.log('ZIG2_PLAYER_LOADED')}return}
+           if(name==='player_position'){
+            const teleport=readVi(body);if(!teleport)throw Error('Invalid teleport')
+            write('accept_teleportation',vi(teleport.value))
+            if(!spawned&&playLogin){spawned=true;clearTimeout(deadline);console.log('ZIG2_ENTERED_MAP');write('player_loaded');loaded=true;console.log('ZIG2_PLAYER_LOADED');tick=setInterval(()=>{if(!done&&state==='play'){try{write('client_tick_end')}catch(e){fail(e)}}},50);if(testSeconds>0)deadline=setTimeout(()=>{done=true;clearInterval(tick);console.log('ZIG2_STABLE_OK');socket.end();},testSeconds*1000)}
+           }
+           if(name==='start_configuration'){write('configuration_acknowledged');configStart()}
+          }
+          }
+          socket.on('connect',()=>{socket.write(handshake(2,778));write('hello',concat(str(username),uid(username)))})
+          socket.on('data',chunk=>{if(done)return;try{buf=concat(buf,chunk);while(buf.length){const len=readVi(buf);if(!len)break;if(len.value<1||len.value>MAX)throw Error('Invalid frame');if(buf.length<len.next+len.value)break;const body=buf.subarray(len.next,len.next+len.value);buf=buf.subarray(len.next+len.value);receive(body);if(done)break}}catch(e){fail(e)}})
+          socket.on('error',fail);socket.on('close',()=>{if(!done)fail(Error('Socket closed during '+state))})
+          process.on('SIGINT',()=>{done=true;clearTimeout(deadline);clearInterval(tick);socket.end()})
+          '@
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          $stage="$root\connect-stage.mjs"
+          [IO.File]::WriteAllText($stage,$code,[Text.UTF8Encoding]::new($false))
+          & $node --check $stage
+          if($LASTEXITCODE -ne 0){throw 'Sintaxe invalida'}
+          $name='Zig2 Minimal Player'
+          $t=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+          if($t -and $t.State -eq 'Running'){Stop-ScheduledTask -TaskName $name;Start-Sleep -Seconds 2}
+          Copy-Item "$root\connect.mjs" "$root\connect.before-$(Get-Date -Format yyyyMMddHHmmss).mjs"
+          Copy-Item $stage "$root\connect.mjs" -Force
+          $launcher=@'
+          $ErrorActionPreference='Continue'
+          Set-Location 'C:\Zig2'
+          $cfg=@{}
+          foreach($line in Get-Content 'C:\Zig-AI\.env'){
+            if($line -match '^\s*(MC_HOST|MC_PORT)\s*=\s*(.*?)\s*$'){$cfg[$Matches[1]]=$Matches[2].Trim('"').Trim("'")}
+          }
+          $env:MC_HOST=$cfg.MC_HOST
+          $env:MC_PORT=$cfg.MC_PORT
+          $env:MC_USERNAME='Zig2'
+          $env:MC_PACKETS='C:\Zig2\packets.json'
+          $env:ZIG_TEST_SECONDS='0'
+          & '__NODE__' 'C:\Zig2\connect.mjs' *>> 'C:\Zig2\session.log'
+          exit $LASTEXITCODE
+          '@
+          [IO.File]::WriteAllText("$root\start.ps1",$launcher.Replace('__NODE__',$node.Replace("'","''")),[Text.UTF8Encoding]::new($true))
+          $action=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Zig2\start.ps1' -WorkingDirectory $root
+          $principal=(Get-ScheduledTask -TaskName 'Zig AI Companion').Principal
+          $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+          Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force|Out-Null
+          $log="$root\session.log"
+          $offset=0
+          if(Test-Path $log){$offset=@(Get-Content $log).Count}
+          Start-ScheduledTask -TaskName $name
+          Start-Sleep -Seconds 25
+          $state=(Get-ScheduledTask -TaskName $name).State
+          Write-Host "ZIG2_TASK_STATE=$state"
+          if(Test-Path $log){
+            $lines=@(Get-Content $log|Select-Object -Skip $offset)
+            foreach($line in $lines){if($line -match 'ZIG2_(STATUS|LOGIN_OK|CONFIGURATION_OK|PLAY_LOGIN_OK|ENTERED_MAP|PLAYER_LOADED|FAIL|RECV play disconnect|RECV play keep_alive)'){Write-Host ($line.Substring(0,[Math]::Min(450,$line.Length)))}}
+            $entered=($lines -match 'ZIG2_ENTERED_MAP').Count -gt 0
+            $failed=($lines -match 'ZIG2_FAIL').Count -gt 0
+            Write-Host "ZIG2_ENTERED=$entered ZIG2_FAILED=$failed"
+            if($entered -and !$failed -and $state -eq 'Running'){Write-Host 'ZIG2_PERSISTENT_SESSION_OK';exit 0}
+          }
+          throw 'Sessao persistente ainda nao confirmada'
