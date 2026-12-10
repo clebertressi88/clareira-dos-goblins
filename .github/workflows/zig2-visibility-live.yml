@@ -1,0 +1,433 @@
+name: Zig 2 verificar visibilidade
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig2-visibility-live.yml']
+permissions:
+  contents: read
+jobs:
+  connect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Atualizar Zig2 e manter conectado
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig2'
+          if(!(Test-Path "$root\packets.json")){throw 'Tabela de protocolo ausente'}
+          $code=@'
+          import net from 'node:net'
+          import fs from 'node:fs'
+          import crypto from 'node:crypto'
+          import zlib from 'node:zlib'
+          import {brain} from './brain.mjs'
+          import {terrain} from './terrain.mjs'
+          
+          const host=process.env.MC_HOST||'127.0.0.1'
+          const port=Number(process.env.MC_PORT||25567)
+          const username=process.env.MC_USERNAME||'Zig2'
+          const report=JSON.parse(fs.readFileSync(process.env.MC_PACKETS||'packets.json','utf8'))
+          const testSeconds=Number(process.env.ZIG_TEST_SECONDS||0)
+          if(!/^[a-zA-Z0-9_]{1,16}$/.test(username)||!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid configuration')
+          const MAX=8*1024*1024
+          function vi(value){let n=value>>>0;const bytes=[];do{let b=n&127;n>>>=7;if(n)b|=128;bytes.push(b)}while(n);return Buffer.from(bytes)}
+          function readVi(b,offset=0){let value=0;for(let i=0;i<5;i++){if(offset+i>=b.length)return null;const x=b[offset+i];value|=(x&127)<<(7*i);if(!(x&128))return {value,next:offset+i+1}}throw Error('Invalid VarInt')}
+          const str=s=>{const b=Buffer.from(s);return Buffer.concat([vi(b.length),b])}
+          const concat=(...b)=>Buffer.concat(b)
+          function frame(b){return concat(vi(b.length),b)}
+          function uid(name){const b=crypto.createHash('md5').update('OfflinePlayer:'+name).digest();b[6]=(b[6]&15)|48;b[8]=(b[8]&63)|128;return b}
+          const maps={}
+          for(const [state,dirs] of Object.entries(report)){maps[state]={};for(const [dir,packets] of Object.entries(dirs)){maps[state][dir]=Object.fromEntries(Object.entries(packets).map(([name,data])=>[name.replace(/^minecraft:/,''),typeof data==='number'?data:data.protocol_id]))}}
+          function map(state,dir){const d=maps[state]?.[dir];if(!d)throw Error('No packet report '+state+'/'+dir);return d}
+          function packetId(state,name){const d=map(state,'serverbound');if(!Number.isInteger(d[name]))throw Error('Unknown outgoing '+state+'/'+name);return d[name]}
+          function packetName(state,id){return Object.keys(map(state,'clientbound')).find(n=>map(state,'clientbound')[n]===id)||'unknown_'+id}
+          function handshake(next,protocol){const p=Buffer.alloc(2);p.writeUInt16BE(port);return frame(concat(vi(0),vi(protocol),str(host),p,vi(next)))}
+          async function status(){return new Promise((resolve,reject)=>{const s=net.createConnection({host,port});let b=Buffer.alloc(0);const t=setTimeout(()=>{s.destroy();reject(Error('STATUS_TIMEOUT'))},5000);s.on('error',e=>{clearTimeout(t);reject(e)});s.on('connect',()=>s.write(concat(handshake(1,-1),frame(vi(0)))));s.on('data',chunk=>{try{b=concat(b,chunk);const len=readVi(b);if(!len)return;if(len.value>MAX||len.value<1)throw Error('Bad status length');if(b.length<len.next+len.value)return;const p=b.subarray(len.next,len.next+len.value), id=readVi(p), size=readVi(p,id.next);if(id.value!==0||!size||size.next+size.value!==p.length)throw Error('Bad status');const v=JSON.parse(p.subarray(size.next).toString()).version;clearTimeout(t);s.destroy();resolve(v)}catch(e){clearTimeout(t);s.destroy();reject(e)}});s.on('end',()=>{clearTimeout(t);reject(Error('STATUS_CLOSED'))})})}
+          const version=await status()
+          console.log('ZIG2_STATUS',JSON.stringify(version))
+          if(version.protocol!==778)throw Error('This minimal build supports only protocol 778')
+          let state='login', threshold=-1, pending=-1, buf=Buffer.alloc(0), spawned=false, playLogin=false, done=false, loaded=false, tick=null, position={x:0,y:0,z:0,yaw:0,pitch:0}
+          const socket=net.createConnection({host,port})
+          let deadline=setTimeout(()=>fail(Error('LOGIN_TIMEOUT')),45000)
+          function fail(e){if(done)return;done=true;agent.stop();clearTimeout(deadline);clearInterval(tick);console.error('ZIG2_FAIL',e.message);socket.destroy();process.exitCode=1}
+          function write(name,payload=Buffer.alloc(0)){const p=concat(vi(packetId(state,name)),payload);let data=p;if(threshold>=0){data=p.length>=threshold?concat(vi(p.length),zlib.deflateSync(p)):concat(vi(0),p)}socket.write(frame(data));if(state!=='play')console.log('ZIG2_SEND',state,name)}
+          let chunks=0, health=null, signedChatSeen=false
+          let ownEntity=null, gameMode=null, invisible=null, invisibilityEffect=null
+          const modeNames=['survival','creative','adventure','spectator']
+          function visibilityLogin(body){
+           try{
+            ownEntity=body.readInt32BE(0);let offset=5
+            const v=()=>{const n=readVi(body,offset);if(!n||n.value<0)throw Error('Invalid login field');offset=n.next;return n.value}
+            const string=()=>{const len=v();if(offset+len>body.length)throw Error('Truncated login');const value=body.subarray(offset,offset+len).toString();offset+=len;return value}
+            const count=v();if(count>64)throw Error('Dimension list')
+            for(let i=0;i<count;i++)string()
+            v();v();v();offset+=3;v();string();offset+=8
+            gameMode=modeNames[body.readUInt8(offset)]||'unknown'
+            console.log('ZIG2_VISIBILITY_LOGIN','entity='+ownEntity,'mode='+gameMode)
+           }catch(e){console.log('ZIG2_VISIBILITY_PARSE_ERROR',e.message)}
+          }
+          function visibilityPacket(name,body){
+           try{
+            if(name==='game_event'&&body.length>=5&&body[0]===3){gameMode=modeNames[body.readFloatBE(1)]||'unknown';console.log('ZIG2_VISIBILITY_MODE',gameMode)}
+            if(name==='player_abilities'&&body.length>=1)console.log('ZIG2_VISIBILITY_ABILITIES',body[0])
+            if(name==='set_entity_data'){
+             const id=readVi(body);if(!id||id.value!==ownEntity||body[id.next]!==0)return
+             const type=readVi(body,id.next+1);if(type?.value!==0||type.next>=body.length)return
+             invisible=!!(body[type.next]&32);console.log('ZIG2_VISIBILITY_FLAGS','invisible='+invisible,'flags='+body[type.next])
+            }
+            if(name==='update_mob_effect'||name==='remove_mob_effect'){
+             const id=readVi(body);if(!id||id.value!==ownEntity)return
+             const effect=readVi(body,id.next);if(effect?.value===13){invisibilityEffect=name==='update_mob_effect';console.log('ZIG2_VISIBILITY_EFFECT',invisibilityEffect)}
+            }
+           }catch(e){console.log('ZIG2_VISIBILITY_PARSE_ERROR',e.message)}
+          }
+          function saveVisibility(){
+           try{fs.writeFileSync(new URL('./visibility-state.json',import.meta.url),JSON.stringify({at:new Date().toISOString(),online:spawned&&!done,gameMode,invisible,invisibilityEffect,position,health,terrain:land.observe(position)},null,2))}catch(e){console.log('ZIG2_VISIBILITY_SAVE_ERROR',e.message)}
+          }
+          
+          const seenSignatures=Array(20).fill(null);let seenOffset=0, seenPending=0
+          function chatAck(){let bits=0,hash=1;for(let i=0;i<20;i++){const sig=seenSignatures[(seenOffset+i)%20];if(!sig)continue;bits|=1<<i;let h=1;for(const v of sig)h=(Math.imul(31,h)+v)|0;hash=(Math.imul(31,hash)+h)|0}return Buffer.from([bits&255,(bits>>>8)&255,(bits>>>16)&255,(hash&255)||1])}
+          const chatEnabled=process.env.ZIG_CHAT==='1'
+          function sendChat(text){
+           if(!chatEnabled||done||state!=='play'||!spawned)return false
+           const msg=String(text).replace(/[\r\n\x00-\x1f]/g,' ').trim().slice(0,180)
+           if(!msg||msg.startsWith('/'))return false
+           const time=Buffer.alloc(16);time.writeBigInt64BE(BigInt(Date.now()))
+           write('chat',concat(str(msg),time,Buffer.from([0]),vi(seenPending),chatAck()));seenPending=0
+           console.log('ZIG2_CHAT_SENT');return true
+          }
+          const land=terrain()
+          let motion=null, lastMove=0, paused=false, walkSteps=0, food=null
+          const moveEnabled=process.env.ZIG_MOVE==='1', autoEnabled=process.env.ZIG_AUTO==='1'
+          function look(yaw,pitch){
+           if(!moveEnabled||done||state!=='play'||!spawned||!Number.isFinite(yaw)||!Number.isFinite(pitch))return false
+           const b=Buffer.alloc(9);b.writeFloatBE(yaw,0);b.writeFloatBE(pitch,4);b[8]=land.safe(position.x,position.y,position.z)?1:0
+           write('move_player_rot',b);position={...position,yaw,pitch};console.log('ZIG2_LOOK_OK');return true
+          }
+          function stopWalk(){motion=null}
+          function walk(yaw,meters=1){
+           if(gameMode==='spectator')return false
+           if(!moveEnabled||paused||!spawned||done||state!=='play'||!Number.isFinite(yaw)||!land.safe(position.x,position.y,position.z))return false
+           const angle=yaw*Math.PI/180,dx=-Math.sin(angle),dz=Math.cos(angle)
+           const distance=Math.min(2,Math.max(.2,Number(meters)||1))
+           for(let d=.1;d<=distance+.1;d+=.1)if(!land.safe(position.x+dx*d,position.y,position.z+dz*d))return false
+           if(!look(yaw,0))return false
+           motion={dx,dz,left:distance};console.log('ZIG2_WALK_START',distance);return true
+          }
+          function advance(){
+           if(!motion||paused||!moveEnabled||health===0||!spawned||state!=='play')return
+           const step=Math.min(.1,motion.left),x=position.x+motion.dx*step,z=position.z+motion.dz*step,y=position.y
+           if(!land.safe(x,y,z)){stopWalk();console.log('ZIG2_WALK_BLOCKED');return}
+           const b=Buffer.alloc(25);b.writeDoubleBE(x,0);b.writeDoubleBE(y,8);b.writeDoubleBE(z,16);b[24]=1
+           write('move_player_pos',b);position={...position,x,z};motion.left-=step;walkSteps++
+           if(motion.left<.001){stopWalk();console.log('ZIG2_WALK_DONE',walkSteps);lastMove=Date.now()}
+          }
+          function explore(){
+           if(!moveEnabled||paused||motion||Date.now()-lastMove<8000||health===null||health<14)return false
+           lastMove=Date.now()
+           for(const angle of [position.yaw,position.yaw+90,position.yaw-90,position.yaw+180]){
+            const yaw=((angle+540)%360)-180
+            if(walk(yaw,1))return true
+           }return false
+          }
+          const agent=brain({observe:()=>({connected:spawned&&!done,position:{...position},health,food,chunks,terrain:land.observe(position),walking:!!motion,capabilities:['observe','reason','reply',...(moveEnabled?['look','walk_on_verified_flat_ground']:[])] }),say:sendChat,look,walk:()=>explore(),stop:()=>{paused=true;stopWalk();return true}})
+          function handleCommand(msg){
+           const q=msg.toLowerCase().replace(/[^\p{L}\p{N} ]/gu,' ').trim()
+           if(/\b(pare|parar|fica parado|stop)\b/.test(q)){paused=true;stopWalk();sendChat('Parei de andar.');return true}
+           if(/\b(ande|andar|caminhe|explore|mova|mover|se mova)\b/.test(q)){paused=false;lastMove=0;const ok=explore();sendChat(ok?'Vou caminhar um pouco.':'Nao encontrei piso plano e seguro para caminhar.');return true}
+           return false
+          }
+          function handlePlayerChat(body){
+           try{
+           const global=readVi(body);if(!global)return
+           let offset=global.next
+           if(body.length<offset+16)return
+           const sender=body.subarray(offset,offset+16);offset+=16
+           const idx=readVi(body,offset);if(!idx)return
+           offset=idx.next
+           const hasSig=body[offset++];if(hasSig!==0&&hasSig!==1)return
+           if(hasSig){if(body.length<offset+256)return;signedChatSeen=true;seenSignatures[seenOffset]=Buffer.from(body.subarray(offset,offset+256));seenOffset=(seenOffset+1)%20;seenPending++;offset+=256;if(seenPending>64){write('chat_ack',vi(seenPending));seenPending=0}}
+           const len=readVi(body,offset);if(!len||len.value<0||len.value>1024||len.next+len.value>body.length)return
+           if(sender.equals(uid(username)))return
+           const msg=body.subarray(len.next,len.next+len.value).toString('utf8')
+           if(/\bzig2?\b/i.test(msg)){console.log('ZIG2_AI_CHAT_REQUEST');if(!handleCommand(msg))void agent.think(msg,'player')}
+           }catch(e){console.log('ZIG2_CHAT_PARSE_ERROR',e.message)}
+          }
+          function configStart(){state='configuration';write('client_information',concat(str('pt_br'),Buffer.from([4]),vi(0),Buffer.from([1,127]),vi(1),Buffer.from([0,1]),vi(0)));write('custom_payload',concat(str('minecraft:brand'),str('Zig2')));}
+          function receive(raw){let p=raw;if(threshold>=0){const size=readVi(p);if(!size||size.value<0||size.value>MAX)throw Error('Invalid compressed length');p=size.value===0?p.subarray(size.next):zlib.inflateSync(p.subarray(size.next),{maxOutputLength:MAX});if(size.value&&p.length!==size.value)throw Error('Compressed length mismatch')}const id=readVi(p);if(!id)throw Error('Missing packet ID');const name=packetName(state,id.value), body=p.subarray(id.next);if(state!=='play'||['login','player_position','keep_alive','disconnect','level_chunk_with_light','chunk_batch_finished','ping'].includes(name))console.log('ZIG2_RECV',state,name,body.length)
+          if(name==='disconnect'||name==='login_disconnect'){const reason=(body.toString('utf8').match(/[\p{L}\p{N} .:_/()\-]{4,}/gu)||[]).join(' ').slice(0,350);throw Error('Server disconnected in '+state+' REASON='+reason)}
+          if(state==='login'){
+           if(name==='key'||name==='hello'||name==='encryption_begin')throw Error('Server requires authenticated/encrypted login; offline prototype cannot join')
+           if(name==='setup_compression'||name==='login_compression'||name==='compress'){pending=readVi(body)?.value;return}
+           if(name==='login_finished'||name==='success'){
+            if(body.length<17)throw Error('Unexpected login result')
+            const flags=body.at(-1)
+            if(flags&1)throw Error('Encrypted login unsupported')
+            console.log('ZIG2_LOGIN_FLAGS',flags,'PENDING_THRESHOLD',pending)
+            write('login_acknowledged')
+            if(flags&2){if(!Number.isInteger(pending)||pending<0)throw Error('Missing compression threshold');threshold=pending}
+            console.log('ZIG2_LOGIN_OK');configStart();return
+           }
+           if(name==='cookie_request'){write('cookie_response',concat(body,Buffer.from([0])));return}
+           if(name==='custom_query'){const query=readVi(body);write('custom_query_answer',concat(vi(query.value),Buffer.from([0])));return}
+           if(name==='apply_options')throw Error('Separate connection option negotiation unsupported')
+          }
+          if(state==='configuration'){
+           if(name==='registry_data'){land.registry(body);return}
+           if(name==='select_known_packs'){write('select_known_packs',vi(0));return}
+           if(name==='finish_configuration'){write('finish_configuration');state='play';console.log('ZIG2_CONFIGURATION_OK');return}
+           if(name==='cookie_request'){write('cookie_response',concat(body,Buffer.from([0])));return}
+           if(name==='keep_alive'){write('keep_alive',body);return}
+           if(name==='ping'){write('pong',body);return}
+           if(name==='resource_pack_push'||name==='code_of_conduct')throw Error('Server requires extra user approval')
+          }
+          if(state==='play'){
+           visibilityPacket(name,body)
+           if(name==='player_chat'){console.log('ZIG2_CHAT_RECEIVED',body.length);handlePlayerChat(body);return}
+           if(name==='level_chunk_with_light'){chunks++;land.add(body)}
+           if(name==='block_update')land.invalidate(body)
+           if(name==='section_blocks_update'||name==='forget_level_chunk')land.invalidate(body,true)
+           if(name==='respawn'){stopWalk();land.reset()}
+           if(name==='set_health'&&body.length>=4){health=body.readFloatBE(0);food=readVi(body,4)?.value??null;if(health<14)stopWalk()}
+           if(name==='login'){visibilityLogin(body);land.login(body);playLogin=true;console.log('ZIG2_PLAY_LOGIN_OK')}
+           if(name==='keep_alive'){write('keep_alive',body);return}
+           if(name==='ping'){write('pong',body);return}
+           if(name==='chunk_batch_finished'){const f=Buffer.alloc(4);f.writeFloatBE(8);write('chunk_batch_received',f);if(spawned&&!loaded){loaded=true;write('player_loaded');console.log('ZIG2_PLAYER_LOADED')}return}
+           if(name==='player_position'){
+            const teleport=readVi(body);if(!teleport)throw Error('Invalid teleport')
+            const o=teleport.next
+            if(body.length!==o+60)throw Error('Unexpected position packet size '+body.length)
+            const flags=body.readInt32BE(o+56)
+            const next={x:body.readDoubleBE(o),y:body.readDoubleBE(o+8),z:body.readDoubleBE(o+16),yaw:body.readFloatBE(o+48),pitch:body.readFloatBE(o+52)}
+            for(const [i,key] of ['x','y','z','yaw','pitch'].entries()){if(flags&(1<<i))next[key]+=position[key];if(!Number.isFinite(next[key]))throw Error('Invalid position')}
+            stopWalk();position=next
+            const confirmation=Buffer.alloc(32)
+            confirmation.writeDoubleBE(position.x,0);confirmation.writeDoubleBE(position.y,8);confirmation.writeDoubleBE(position.z,16)
+            confirmation.writeFloatBE(position.yaw,24);confirmation.writeFloatBE(position.pitch,28)
+            write('accept_teleportation',concat(vi(teleport.value),confirmation))
+            console.log('ZIG2_TELEPORT_CONFIRMED');console.log('ZIG2_VISIBILITY_POSITION',JSON.stringify(position));saveVisibility()
+            if(!spawned&&playLogin){spawned=true;clearTimeout(deadline);console.log('ZIG2_ENTERED_MAP');if(process.env.ZIG_MOVE_TEST==='1')setTimeout(()=>{lastMove=0;console.log('ZIG2_MOVE_TEST',explore())},8000);if(process.env.ZIG_CHAT_TEST==='1')setTimeout(()=>sendChat('Zig2 teste de chat'),3000);if(process.env.ZIG_CHAT_READY==='1')setTimeout(()=>sendChat('Zig2 online. Escreva Zig2 e sua pergunta no chat.'),5000);write('player_loaded');loaded=true;console.log('ZIG2_PLAYER_LOADED');setTimeout(saveVisibility,15000).unref();tick=setInterval(()=>{if(!done&&state==='play'){try{advance();if(autoEnabled&&!motion&&gameMode!=='spectator')explore();write('client_tick_end')}catch(e){fail(e)}}},50);if(testSeconds>0)deadline=setTimeout(()=>{done=true;agent.stop();clearInterval(tick);console.log('ZIG2_STABLE_OK');socket.end();},testSeconds*1000)}
+           }
+           if(name==='start_configuration'){write('configuration_acknowledged');configStart()}
+          }
+          }
+          socket.on('connect',()=>{socket.write(handshake(2,778));write('hello',concat(str(username),uid(username)))})
+          socket.on('data',chunk=>{if(done)return;try{buf=concat(buf,chunk);while(buf.length){const len=readVi(buf);if(!len)break;if(len.value<1||len.value>MAX)throw Error('Invalid frame');if(buf.length<len.next+len.value)break;const body=buf.subarray(len.next,len.next+len.value);buf=buf.subarray(len.next+len.value);receive(body);if(done)break}}catch(e){fail(e)}})
+          socket.on('error',fail);socket.on('close',()=>{if(!done)fail(Error('Socket closed during '+state))})
+          process.on('SIGINT',()=>{done=true;agent.stop();clearTimeout(deadline);clearInterval(tick);socket.end()})
+          '@
+          $brain=@'
+          import fs from 'node:fs'
+          import path from 'node:path'
+          const enabled=process.env.ZIG_AI==='1'
+          const root=process.env.ZIG_AI_DIR||process.cwd()
+          const model='zig-cpu:3b'
+          const stateFile=path.join(root,'brain-state.json')
+          const memoryFile=path.join(root,'brain-memory.json')
+          let busy=false, last=0, memory=[]
+          try{const x=JSON.parse(fs.readFileSync(memoryFile,'utf8'));if(Array.isArray(x))memory=x.slice(-12)}catch{}
+          function save(file,obj){try{const temp=file+'.tmp';fs.writeFileSync(temp,JSON.stringify(obj,null,2));fs.renameSync(temp,file)}catch(e){console.log('ZIG2_AI_SAVE_ERROR',e.message)}}
+          export function brain({observe,say,look}){
+           if(!enabled)return {think:()=>{},stop:()=>{}}
+           let stopped=false, queued=null
+           async function think(prompt,source='local'){
+            if(stopped)return
+            if(busy||Date.now()-last<15000){if(source==='player')queued={prompt,source};return}
+            busy=true;last=Date.now()
+            const context=observe()
+            try{
+             const response=await fetch('http://127.0.0.1:11434/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,stream:false,format:'json',options:{num_ctx:2048,num_predict:96,temperature:0.2,num_gpu:0},messages:[{role:'system',content:'Voce e Zig2, companheiro de Minecraft. Responda em portugues brasileiro. Use apenas JSON {"reply":"texto curto","action":"idle|look","yaw":0,"pitch":0}. Nao invente blocos, inimigos ou inventario. Voce so conhece o estado informado. Acao look apenas se solicitada explicitamente pelo jogador. Nunca execute comandos de servidor.'},{role:'user',content:JSON.stringify({observation:context,recent:memory.slice(-3),request:String(prompt).slice(0,300)})}]}),signal:AbortSignal.timeout(90000)})
+             if(!response.ok)throw Error('Ollama HTTP '+response.status)
+             const result=await response.json(), output=JSON.parse(result.message.content)
+             const reply=typeof output.reply==='string'?output.reply.replace(/[\u0000-\u001f]/g,' ').trim().slice(0,180):''
+             let action='idle'
+             if(source==='player'&&output.action==='look'&&/olh[ae]|vir[ae]|gira/i.test(prompt)&&Number.isFinite(output.yaw)&&Number.isFinite(output.pitch)){if(look(Math.max(-180,Math.min(180,output.yaw)),Math.max(-90,Math.min(90,output.pitch))))action='look'}
+             if(stopped)return
+             const record={at:new Date().toISOString(),source,request:String(prompt).slice(0,300),reply,action,observation:context}
+             memory.push(record);memory=memory.slice(-12);save(memoryFile,memory);save(stateFile,{online:true,model,last:record})
+             console.log('ZIG2_AI_OK',action,reply)
+             if(source==='player'&&reply){const sent=say(reply);console.log('ZIG2_AI_REPLY_SENT',!!sent)}
+            }catch(e){console.log('ZIG2_AI_ERROR',e.message);save(stateFile,{online:false,model,error:e.message})}
+            finally{busy=false}
+           }
+           const timer=setInterval(()=>{if(queued&&!busy&&Date.now()-last>=15000){const q=queued;queued=null;void think(q.prompt,q.source);return}const file=path.join(root,'brain-request.json');if(busy||Date.now()-last<15000||!fs.existsSync(file))return;try{const v=JSON.parse(fs.readFileSync(file,'utf8'));fs.unlinkSync(file);if(typeof v.prompt==='string')void think(v.prompt,'local')}catch(e){console.log('ZIG2_AI_REQUEST_ERROR',e.message)}},1500)
+           console.log('ZIG2_AI_ENABLED',model)
+           return {think,stop:()=>{stopped=true;clearInterval(timer)}}
+          }
+          '@
+          $terrain=@'
+          import fs from 'node:fs'
+          const ranges=JSON.parse(fs.readFileSync(new URL('./blocks-778.json',import.meta.url),'utf8'))
+          const states=[]
+          for(const [lo,hi,name,ground] of ranges)for(let i=lo;i<=hi;i++)states[i]={name,ground:!!ground}
+          const air=new Set(['air','cave_air','void_air'])
+          class Reader{
+           constructor(b){this.b=b;this.o=0}
+           take(n){if(!Number.isSafeInteger(n)||n<0||this.o+n>this.b.length)throw Error('Truncated terrain');const v=this.b.subarray(this.o,this.o+n);this.o+=n;return v}
+           u8(){return this.take(1)[0]}
+           i16(){return this.take(2).readInt16BE(0)}
+           u16(){return this.take(2).readUInt16BE(0)}
+           nbtString(){return this.take(this.u16()).toString('utf8')}
+           i32(){return this.take(4).readInt32BE(0)}
+           vi(){let n=0;for(let i=0;i<5;i++){const v=this.u8();n|=(v&127)<<(7*i);if(!(v&128)){if(n<0)throw Error('Negative terrain length');return n}}throw Error('Bad VarInt')}
+           string(){return this.take(this.vi()).toString('utf8')}
+          }
+          // Anonymous network NBT: decode only dimension metadata, with bounded lengths.
+          function nbtPayload(r,type,depth=0){
+           if(depth>32)throw Error('NBT nesting limit')
+           const count=()=>{const n=r.i32();if(n<0||n>1000000)throw Error('NBT length');return n}
+           switch(type){
+           case 1:return r.take(1).readInt8(0)
+           case 2:return r.i16()
+           case 3:return r.i32()
+           case 4:r.take(8);return null
+           case 5:r.take(4);return null
+           case 6:r.take(8);return null
+           case 7:r.take(count());return null
+           case 8:return r.nbtString()
+           case 9:{const t=r.u8(),n=count();if(n>100000||(!t&&n))throw Error('NBT list');for(let i=0;i<n;i++)nbtPayload(r,t,depth+1);return null}
+           case 10:{const out=Object.create(null);for(let i=0;i<4096;i++){const t=r.u8();if(!t)return out;const key=r.nbtString();out[key]=nbtPayload(r,t,depth+1)}throw Error('NBT compound limit')}
+           case 11:r.take(count()*4);return null
+           case 12:r.take(count()*8);return null
+           default:throw Error('Unknown NBT type '+type)
+           }
+          }
+          function palette(r,n,localMax,maxBits){
+           const bits=r.u8()
+           if(bits>maxBits)throw Error('Palette width')
+           if(bits===0){const v=r.vi();return ()=>v}
+           let list=null
+           if(bits<=localMax){const len=r.vi();if(len<1||len>2**bits)throw Error('Palette length');list=Array.from({length:len},()=>r.vi())}
+           const per=Math.floor(64/bits),size=Math.ceil(n/per)
+           const data=r.take(size*8)
+           const mask=(1n<<BigInt(bits))-1n
+           return index=>{const word=data.readBigUInt64BE(Math.floor(index/per)*8);const id=Number((word>>BigInt((index%per)*bits))&mask);return list?list[id]:id}
+          }
+          export function terrain(){
+           let dimension=null, world=null, failures=0, minY=null, height=null
+           let dimensions=[]
+           const chunks=new Map()
+           function reset(){chunks.clear();dimension=null;world=null;minY=null;height=null;failures=0}
+           function registry(body){try{
+           const r=new Reader(body),name=r.string()
+           if(name!=='minecraft:dimension_type')return
+           const n=r.vi();if(n>256)throw Error('Too many dimensions')
+           const result=[]
+           for(let i=0;i<n;i++){
+            const key=r.string(),present=r.u8()
+            if(present!==0&&present!==1)throw Error('Registry option')
+            const v=present?nbtPayload(r,r.u8()):null
+            const min=v?.min_y,h=v?.height
+            if(Number.isInteger(min)&&Number.isInteger(h)&&min%16===0&&h%16===0&&h>=16&&h<=4096&&min>=-4096&&min+h<=4096){result.push({key,min,height:h});console.log('ZIG2_DIMENSION_TYPE',i,key,min,h)}
+            else result.push(null)
+           }
+           if(r.o!==r.b.length)throw Error('Dimension registry trailing bytes')
+           dimensions=result
+           }catch(e){dimensions=[];console.log('ZIG2_DIMENSION_ERROR',e.message)}}
+           function login(body){reset();try{const r=new Reader(body);r.take(5);const n=r.vi();if(n>64)throw Error('world count');for(let i=0;i<n;i++)r.string();r.vi();r.vi();r.vi();r.take(3);dimension=r.vi();world=r.string();const type=dimensions[dimension];if(world!=='minecraft:overworld'||!type){console.log('ZIG2_DIMENSION_UNSUPPORTED',dimension,world);world=null;return}minY=type.min;height=type.height;console.log('ZIG2_WORLD',world,'MIN_Y',minY,'HEIGHT',height,'DIMENSION_ID',dimension)}catch(e){console.log('ZIG2_WORLD_UNKNOWN');world=null}}
+           function add(body){if(!world)return;try{
+           const r=new Reader(body),x=r.i32(),z=r.i32()
+           // Heightmaps in 26.4 are a count of registry id / long array pairs.
+           const count=r.vi();if(count>16)throw Error('Heightmap count')
+           for(let i=0;i<count;i++){r.vi();const n=r.vi();if(n>128)throw Error('Heightmap length');r.take(n*8)}
+           const data=new Reader(r.take(r.vi())),sections=[]
+           for(let i=0;i<height/16;i++){
+            const solid=data.i16(),fluid=data.i16()
+            if(solid<0||solid>4096||fluid<0||fluid>4096)throw Error('Section count')
+            const blocks=palette(data,4096,8,16)
+            palette(data,64,3,8)
+            sections.push(blocks)
+           }
+           if(data.o!==data.b.length)throw Error('Section count mismatch: dimension='+dimension+' minY='+minY+' height='+height+' sections='+sections.length+' consumed='+data.o+' total='+data.b.length+' trailing='+data.b.subarray(data.o,data.o+16).toString('hex'))
+           chunks.set(x+','+z,sections)
+           if(chunks.size===1)console.log('ZIG2_TERRAIN_OK')
+           if(chunks.size>144)chunks.delete(chunks.keys().next().value)
+           }catch(e){if(failures++<3)console.log('ZIG2_TERRAIN_UNSUPPORTED',e.message)}}
+           function block(x,y,z){
+            if(!world||minY===null||height===null||y<minY||y>=minY+height)return null
+            x=Math.floor(x);y=Math.floor(y);z=Math.floor(z)
+            const col=chunks.get(Math.floor(x/16)+','+Math.floor(z/16))
+            if(!col)return null
+            const id=col[Math.floor((y-minY)/16)](((y&15)<<8)|((z&15)<<4)|(x&15))
+            return states[id]||null
+           }
+           function invalidate(body,whole=false){
+            try{if(whole){chunks.clear();return}
+             const pos=body.readBigUInt64BE(0);const x=Number(BigInt.asIntN(26,pos>>38n)),z=Number(BigInt.asIntN(26,(pos>>12n)&0x3ffffffn));chunks.delete(Math.floor(x/16)+','+Math.floor(z/16))
+            }catch{chunks.clear()}
+           }
+           function safe(x,y,z){
+            if(Math.abs(y-Math.round(y))>0.04)return false
+            const fy=Math.round(y)
+            for(const dx of [-.31,.31])for(const dz of [-.31,.31]){
+             if(!block(x+dx,fy-1,z+dz)?.ground||!air.has(block(x+dx,fy,z+dz)?.name)||!air.has(block(x+dx,fy+1,z+dz)?.name))return false
+            }return true
+           }
+           function observe(p){return {world,minY,height,loadedChunks:chunks.size,below:block(p.x,p.y-1,p.z)?.name??null,feet:block(p.x,p.y,p.z)?.name??null,head:block(p.x,p.y+1,p.z)?.name??null,safeGround:safe(p.x,p.y,p.z)}}
+           return {registry,login,add,block,safe,invalidate,reset,observe}
+          }
+          '@
+          $blocks=@'
+          [[0,0,"air",0],[1,1,"stone",1],[2,2,"granite",1],[3,3,"polished_granite",0],[4,4,"diorite",1],[5,5,"polished_diorite",0],[6,6,"andesite",1],[7,7,"polished_andesite",0],[8,9,"grass_block",1],[10,10,"dirt",1],[11,11,"coarse_dirt",1],[12,13,"podzol",1],[14,14,"cobblestone",1],[15,15,"oak_planks",1],[16,16,"spruce_planks",1],[17,17,"birch_planks",1],[18,18,"jungle_planks",1],[19,19,"acacia_planks",1],[20,20,"cherry_planks",1],[21,21,"dark_oak_planks",1],[22,24,"pale_oak_wood",0],[25,25,"pale_oak_planks",1],[26,26,"mangrove_planks",1],[27,27,"poplar_planks",0],[28,28,"bamboo_planks",0],[29,29,"bamboo_mosaic",0],[30,31,"oak_sapling",0],[32,33,"spruce_sapling",0],[34,35,"birch_sapling",0],[36,37,"jungle_sapling",0],[38,39,"acacia_sapling",0],[40,41,"cherry_sapling",0],[42,43,"dark_oak_sapling",0],[44,45,"pale_oak_sapling",0],[46,85,"mangrove_propagule",0],[86,87,"poplar_sapling",0],[88,88,"bedrock",1],[89,104,"water",0],[105,120,"lava",0],[121,121,"sand",1],[122,125,"suspicious_sand",0],[126,126,"red_sand",1],[127,127,"gravel",1],[128,131,"suspicious_gravel",0],[132,132,"gold_ore",0],[133,133,"deepslate_gold_ore",0],[134,134,"iron_ore",0],[135,135,"deepslate_iron_ore",0],[136,136,"coal_ore",0],[137,137,"deepslate_coal_ore",0],[138,138,"nether_gold_ore",0],[139,141,"oak_log",0],[142,144,"spruce_log",0],[145,147,"birch_log",0],[148,150,"jungle_log",0],[151,153,"acacia_log",0],[154,156,"cherry_log",0],[157,159,"dark_oak_log",0],[160,162,"pale_oak_log",0],[163,165,"mangrove_log",0],[166,168,"poplar_log",0],[169,170,"mangrove_roots",0],[171,173,"muddy_mangrove_roots",0],[174,176,"bamboo_block",0],[177,179,"stripped_spruce_log",0],[180,182,"stripped_birch_log",0],[183,185,"stripped_jungle_log",0],[186,188,"stripped_acacia_log",0],[189,191,"stripped_cherry_log",0],[192,194,"stripped_dark_oak_log",0],[195,197,"stripped_pale_oak_log",0],[198,200,"stripped_oak_log",0],[201,203,"stripped_mangrove_log",0],[204,206,"stripped_poplar_log",0],[207,209,"stripped_bamboo_block",0],[210,212,"oak_wood",0],[213,215,"spruce_wood",0],[216,218,"birch_wood",0],[219,221,"jungle_wood",0],[222,224,"acacia_wood",0],[225,227,"cherry_wood",0],[228,230,"dark_oak_wood",0],[231,233,"mangrove_wood",0],[234,236,"poplar_wood",0],[237,239,"stripped_oak_wood",0],[240,242,"stripped_spruce_wood",0],[243,245,"stripped_birch_wood",0],[246,248,"stripped_jungle_wood",0],[249,251,"stripped_acacia_wood",0],[252,254,"stripped_cherry_wood",0],[255,257,"stripped_dark_oak_wood",0],[258,260,"stripped_pale_oak_wood",0],[261,263,"stripped_mangrove_wood",0],[264,266,"stripped_poplar_wood",0],[267,294,"oak_leaves",0],[295,322,"spruce_leaves",0],[323,350,"birch_leaves",0],[351,378,"jungle_leaves",0],[379,406,"acacia_leaves",0],[407,434,"cherry_leaves",0],[435,462,"dark_oak_leaves",0],[463,490,"pale_oak_leaves",0],[491,518,"mangrove_leaves",0],[519,546,"red_poplar_leaves",0],[547,574,"orange_poplar_leaves",0],[575,602,"yellow_poplar_leaves",0],[603,630,"azalea_leaves",0],[631,658,"flowering_azalea_leaves",0],[659,659,"sponge",0],[660,660,"wet_sponge",0],[661,661,"glass",0],[662,662,"lapis_ore",0],[663,663,"deepslate_lapis_ore",0],[664,664,"lapis_block",0],[665,676,"dispenser",0],[677,677,"sandstone",1],[678,678,"chiseled_sandstone",0],[679,679,"cut_sandstone",0],[680,2029,"note_block",0],[2030,2045,"white_bed",0],[2046,2061,"orange_bed",0],[2062,2077,"magenta_bed",0],[2078,2093,"light_blue_bed",0],[2094,2109,"yellow_bed",0],[2110,2125,"lime_bed",0],[2126,2141,"pink_bed",0],[2142,2157,"gray_bed",0],[2158,2173,"light_gray_bed",0],[2174,2189,"cyan_bed",0],[2190,2205,"purple_bed",0],[2206,2221,"blue_bed",0],[2222,2237,"brown_bed",0],[2238,2253,"green_bed",0],[2254,2269,"red_bed",0],[2270,2285,"black_bed",0],[2286,2301,"straw_bed",0],[2302,2325,"powered_rail",0],[2326,2349,"detector_rail",0],[2350,2361,"sticky_piston",0],[2362,2362,"cobweb",0],[2363,2363,"short_grass",0],[2364,2364,"fern",0],[2365,2365,"dead_bush",0],[2366,2366,"bush",0],[2367,2367,"red_shrub",0],[2368,2368,"short_dry_grass",0],[2369,2369,"tall_dry_grass",0],[2370,2370,"seagrass",0],[2371,2372,"tall_seagrass",0],[2373,2384,"piston",0],[2385,2408,"piston_head",0],[2409,2409,"white_wool",0],[2410,2410,"orange_wool",0],[2411,2411,"magenta_wool",0],[2412,2412,"light_blue_wool",0],[2413,2413,"yellow_wool",0],[2414,2414,"lime_wool",0],[2415,2415,"pink_wool",0],[2416,2416,"gray_wool",0],[2417,2417,"light_gray_wool",0],[2418,2418,"cyan_wool",0],[2419,2419,"purple_wool",0],[2420,2420,"blue_wool",0],[2421,2421,"brown_wool",0],[2422,2422,"green_wool",0],[2423,2423,"red_wool",0],[2424,2424,"black_wool",0],[2425,2504,"white_wool_stairs",0],[2505,2584,"orange_wool_stairs",0],[2585,2664,"magenta_wool_stairs",0],[2665,2744,"light_blue_wool_stairs",0],[2745,2824,"yellow_wool_stairs",0],[2825,2904,"lime_wool_stairs",0],[2905,2984,"pink_wool_stairs",0],[2985,3064,"gray_wool_stairs",0],[3065,3144,"light_gray_wool_stairs",0],[3145,3224,"cyan_wool_stairs",0],[3225,3304,"purple_wool_stairs",0],[3305,3384,"blue_wool_stairs",0],[3385,3464,"brown_wool_stairs",0],[3465,3544,"green_wool_stairs",0],[3545,3624,"red_wool_stairs",0],[3625,3704,"black_wool_stairs",0],[3705,3710,"white_wool_slab",0],[3711,3716,"orange_wool_slab",0],[3717,3722,"magenta_wool_slab",0],[3723,3728,"light_blue_wool_slab",0],[3729,3734,"yellow_wool_slab",0],[3735,3740,"lime_wool_slab",0],[3741,3746,"pink_wool_slab",0],[3747,3752,"gray_wool_slab",0],[3753,3758,"light_gray_wool_slab",0],[3759,3764,"cyan_wool_slab",0],[3765,3770,"purple_wool_slab",0],[3771,3776,"blue_wool_slab",0],[3777,3782,"brown_wool_slab",0],[3783,3788,"green_wool_slab",0],[3789,3794,"red_wool_slab",0],[3795,3800,"black_wool_slab",0],[3801,3812,"moving_piston",0],[3813,3813,"dandelion",0],[3814,3814,"golden_dandelion",0],[3815,3815,"torchflower",0],[3816,3816,"poppy",0],[3817,3817,"blue_orchid",0],[3818,3818,"allium",0],[3819,3819,"azure_bluet",0],[3820,3820,"red_tulip",0],[3821,3821,"orange_tulip",0],[3822,3822,"white_tulip",0],[3823,3823,"pink_tulip",0],[3824,3824,"oxeye_daisy",0],[3825,3825,"cornflower",0],[3826,3826,"wither_rose",0],[3827,3827,"lily_of_the_valley",0],[3828,3828,"brown_mushroom",0],[3829,3829,"red_mushroom",0],[3830,3830,"gold_block",0],[3831,3831,"iron_block",0],[3832,3832,"bricks",0],[3833,3834,"tnt",0],[3835,3835,"bookshelf",0],[3836,4091,"chiseled_bookshelf",0],[4092,4155,"acacia_shelf",0],[4156,4219,"bamboo_shelf",0],[4220,4283,"birch_shelf",0],[4284,4347,"cherry_shelf",0],[4348,4411,"crimson_shelf",0],[4412,4475,"dark_oak_shelf",0],[4476,4539,"jungle_shelf",0],[4540,4603,"mangrove_shelf",0],[4604,4667,"oak_shelf",0],[4668,4731,"pale_oak_shelf",0],[4732,4795,"poplar_shelf",0],[4796,4859,"spruce_shelf",0],[4860,4923,"warped_shelf",0],[4924,4924,"mossy_cobblestone",1],[4925,4925,"obsidian",0],[4926,4926,"torch",0],[4927,4930,"wall_torch",0],[4931,5442,"fire",0],[5443,5443,"soul_fire",0],[5444,5444,"spawner",0],[5445,5462,"creaking_heart",0],[5463,5542,"oak_stairs",0],[5543,5566,"chest",0],[5567,6862,"redstone_wire",0],[6863,6863,"diamond_ore",0],[6864,6864,"deepslate_diamond_ore",0],[6865,6865,"diamond_block",0],[6866,6866,"crafting_table",0],[6867,6874,"wheat",0],[6875,6882,"farmland",0],[6883,6890,"furnace",0],[6891,6922,"oak_sign",0],[6923,6954,"spruce_sign",0],[6955,6986,"birch_sign",0],[6987,7018,"acacia_sign",0],[7019,7050,"cherry_sign",0],[7051,7082,"jungle_sign",0],[7083,7114,"dark_oak_sign",0],[7115,7146,"pale_oak_sign",0],[7147,7178,"mangrove_sign",0],[7179,7210,"poplar_sign",0],[7211,7242,"bamboo_sign",0],[7243,7306,"oak_door",0],[7307,7314,"ladder",0],[7315,7334,"rail",0],[7335,7414,"cobblestone_stairs",0],[7415,7422,"oak_wall_sign",0],[7423,7430,"spruce_wall_sign",0],[7431,7438,"birch_wall_sign",0],[7439,7446,"acacia_wall_sign",0],[7447,7454,"cherry_wall_sign",0],[7455,7462,"jungle_wall_sign",0],[7463,7470,"dark_oak_wall_sign",0],[7471,7478,"pale_oak_wall_sign",0],[7479,7486,"mangrove_wall_sign",0],[7487,7494,"poplar_wall_sign",0],[7495,7502,"bamboo_wall_sign",0],[7503,7566,"oak_hanging_sign",0],[7567,7630,"spruce_hanging_sign",0],[7631,7694,"birch_hanging_sign",0],[7695,7758,"acacia_hanging_sign",0],[7759,7822,"cherry_hanging_sign",0],[7823,7886,"jungle_hanging_sign",0],[7887,7950,"dark_oak_hanging_sign",0],[7951,8014,"pale_oak_hanging_sign",0],[8015,8078,"crimson_hanging_sign",0],[8079,8142,"warped_hanging_sign",0],[8143,8206,"mangrove_hanging_sign",0],[8207,8270,"poplar_hanging_sign",0],[8271,8334,"bamboo_hanging_sign",0],[8335,8342,"oak_wall_hanging_sign",0],[8343,8350,"spruce_wall_hanging_sign",0],[8351,8358,"birch_wall_hanging_sign",0],[8359,8366,"acacia_wall_hanging_sign",0],[8367,8374,"cherry_wall_hanging_sign",0],[8375,8382,"jungle_wall_hanging_sign",0],[8383,8390,"dark_oak_wall_hanging_sign",0],[8391,8398,"pale_oak_wall_hanging_sign",0],[8399,8406,"mangrove_wall_hanging_sign",0],[8407,8414,"poplar_wall_hanging_sign",0],[8415,8422,"crimson_wall_hanging_sign",0],[8423,8430,"warped_wall_hanging_sign",0],[8431,8438,"bamboo_wall_hanging_sign",0],[8439,8462,"lever",0],[8463,8464,"stone_pressure_plate",0],[8465,8528,"iron_door",0],[8529,8530,"oak_pressure_plate",0],[8531,8532,"spruce_pressure_plate",0],[8533,8534,"birch_pressure_plate",0],[8535,8536,"jungle_pressure_plate",0],[8537,8538,"acacia_pressure_plate",0],[8539,8540,"cherry_pressure_plate",0],[8541,8542,"dark_oak_pressure_plate",0],[8543,8544,"pale_oak_pressure_plate",0],[8545,8546,"mangrove_pressure_plate",0],[8547,8548,"poplar_pressure_plate",0],[8549,8550,"bamboo_pressure_plate",0],[8551,8552,"redstone_ore",0],[8553,8554,"deepslate_redstone_ore",0],[8555,8556,"redstone_torch",0],[8557,8564,"redstone_wall_torch",0],[8565,8588,"stone_button",0],[8589,8596,"snow",0],[8597,8597,"ice",0],[8598,8598,"snow_block",1],[8599,8599,"snow_bricks",0],[8600,8605,"snow_brick_slab",0],[8606,8685,"snow_brick_stairs",0],[8686,9009,"snow_brick_wall",0],[9010,9025,"cactus",0],[9026,9026,"cactus_flower",0],[9027,9027,"clay",1],[9028,9043,"sugar_cane",0],[9044,9047,"jukebox",0],[9048,9079,"oak_fence",0],[9080,9080,"netherrack",0],[9081,9081,"soul_sand",0],[9082,9082,"soul_soil",0],[9083,9085,"basalt",0],[9086,9088,"polished_basalt",0],[9089,9089,"soul_torch",0],[9090,9093,"soul_wall_torch",0],[9094,9094,"copper_torch",0],[9095,9098,"copper_wall_torch",0],[9099,9099,"glowstone",0],[9100,9101,"nether_portal",0],[9102,9105,"carved_pumpkin",0],[9106,9109,"jack_o_lantern",0],[9110,9116,"cake",0],[9117,9180,"repeater",0],[9181,9181,"white_stained_glass",0],[9182,9182,"orange_stained_glass",0],[9183,9183,"magenta_stained_glass",0],[9184,9184,"light_blue_stained_glass",0],[9185,9185,"yellow_stained_glass",0],[9186,9186,"lime_stained_glass",0],[9187,9187,"pink_stained_glass",0],[9188,9188,"gray_stained_glass",0],[9189,9189,"light_gray_stained_glass",0],[9190,9190,"cyan_stained_glass",0],[9191,9191,"purple_stained_glass",0],[9192,9192,"blue_stained_glass",0],[9193,9193,"brown_stained_glass",0],[9194,9194,"green_stained_glass",0],[9195,9195,"red_stained_glass",0],[9196,9196,"black_stained_glass",0],[9197,9260,"oak_trapdoor",0],[9261,9324,"spruce_trapdoor",0],[9325,9388,"birch_trapdoor",0],[9389,9452,"jungle_trapdoor",0],[9453,9516,"acacia_trapdoor",0],[9517,9580,"cherry_trapdoor",0],[9581,9644,"dark_oak_trapdoor",0],[9645,9708,"pale_oak_trapdoor",0],[9709,9772,"mangrove_trapdoor",0],[9773,9836,"poplar_trapdoor",0],[9837,9900,"bamboo_trapdoor",0],[9901,9901,"stone_bricks",0],[9902,9902,"mossy_stone_bricks",0],[9903,9903,"cracked_stone_bricks",0],[9904,9904,"chiseled_stone_bricks",0],[9905,9905,"packed_mud",0],[9906,9906,"mud_bricks",0],[9907,9907,"infested_stone",0],[9908,9908,"infested_cobblestone",0],[9909,9909,"infested_stone_bricks",0],[9910,9910,"infested_mossy_stone_bricks",0],[9911,9911,"infested_cracked_stone_bricks",0],[9912,9912,"infested_chiseled_stone_bricks",0],[9913,9976,"brown_mushroom_block",0],[9977,10040,"red_mushroom_block",0],[10041,10104,"mushroom_stem",0],[10105,10136,"iron_bars",0],[10137,10168,"copper_bars",0],[10169,10200,"exposed_copper_bars",0],[10201,10232,"weathered_copper_bars",0],[10233,10264,"oxidized_copper_bars",0],[10265,10296,"waxed_copper_bars",0],[10297,10328,"waxed_exposed_copper_bars",0],[10329,10360,"waxed_weathered_copper_bars",0],[10361,10392,"waxed_oxidized_copper_bars",0],[10393,10398,"iron_chain",0],[10399,10404,"copper_chain",0],[10405,10410,"exposed_copper_chain",0],[10411,10416,"weathered_copper_chain",0],[10417,10422,"oxidized_copper_chain",0],[10423,10428,"waxed_copper_chain",0],[10429,10434,"waxed_exposed_copper_chain",0],[10435,10440,"waxed_weathered_copper_chain",0],[10441,10446,"waxed_oxidized_copper_chain",0],[10447,10478,"glass_pane",0],[10479,10479,"pumpkin",0],[10480,10480,"melon",0],[10481,10484,"attached_pumpkin_stem",0],[10485,10488,"attached_melon_stem",0],[10489,10496,"pumpkin_stem",0],[10497,10504,"melon_stem",0],[10505,10536,"vine",0],[10537,10664,"glow_lichen",0],[10665,10792,"resin_clump",0],[10793,10824,"oak_fence_gate",0],[10825,10904,"brick_stairs",0],[10905,10984,"stone_brick_stairs",0],[10985,11064,"mud_brick_stairs",0],[11065,11066,"mycelium",1],[11067,11067,"lily_pad",0],[11068,11068,"resin_block",0],[11069,11069,"resin_bricks",0],[11070,11149,"resin_brick_stairs",0],[11150,11155,"resin_brick_slab",0],[11156,11479,"resin_brick_wall",0],[11480,11480,"chiseled_resin_bricks",0],[11481,11481,"nether_bricks",0],[11482,11513,"nether_brick_fence",0],[11514,11593,"nether_brick_stairs",0],[11594,11597,"nether_wart",0],[11598,11598,"enchanting_table",0],[11599,11606,"brewing_stand",0],[11607,11607,"cauldron",0],[11608,11610,"water_cauldron",0],[11611,11611,"lava_cauldron",0],[11612,11614,"powder_snow_cauldron",0],[11615,11615,"end_portal",0],[11616,11623,"end_portal_frame",0],[11624,11624,"end_stone",0],[11625,11625,"dragon_egg",0],[11626,11627,"redstone_lamp",0],[11628,11639,"cocoa",0],[11640,11647,"shelf_mushroom",0],[11648,11727,"sandstone_stairs",0],[11728,11728,"emerald_ore",0],[11729,11729,"deepslate_emerald_ore",0],[11730,11737,"ender_chest",0],[11738,11753,"tripwire_hook",0],[11754,11881,"tripwire",0],[11882,11882,"emerald_block",0],[11883,11962,"spruce_stairs",0],[11963,12042,"birch_stairs",0],[12043,12122,"jungle_stairs",0],[12123,12134,"command_block",0],[12135,12135,"beacon",0],[12136,12459,"cobblestone_wall",0],[12460,12783,"mossy_cobblestone_wall",0],[12784,12784,"flower_pot",0],[12785,12785,"potted_torchflower",0],[12786,12786,"potted_oak_sapling",0],[12787,12787,"potted_spruce_sapling",0],[12788,12788,"potted_birch_sapling",0],[12789,12789,"potted_jungle_sapling",0],[12790,12790,"potted_acacia_sapling",0],[12791,12791,"potted_cherry_sapling",0],[12792,12792,"potted_dark_oak_sapling",0],[12793,12793,"potted_pale_oak_sapling",0],[12794,12794,"potted_poplar_sapling",0],[12795,12795,"potted_mangrove_propagule",0],[12796,12796,"potted_fern",0],[12797,12797,"potted_dandelion",0],[12798,12798,"potted_golden_dandelion",0],[12799,12799,"potted_poppy",0],[12800,12800,"potted_blue_orchid",0],[12801,12801,"potted_allium",0],[12802,12802,"potted_azure_bluet",0],[12803,12803,"potted_red_tulip",0],[12804,12804,"potted_orange_tulip",0],[12805,12805,"potted_white_tulip",0],[12806,12806,"potted_pink_tulip",0],[12807,12807,"potted_oxeye_daisy",0],[12808,12808,"potted_cornflower",0],[12809,12809,"potted_lily_of_the_valley",0],[12810,12810,"potted_wither_rose",0],[12811,12811,"potted_red_mushroom",0],[12812,12812,"potted_brown_mushroom",0],[12813,12813,"potted_dead_bush",0],[12814,12814,"potted_cactus",0],[12815,12822,"carrots",0],[12823,12830,"potatoes",0],[12831,12854,"oak_button",0],[12855,12878,"spruce_button",0],[12879,12902,"birch_button",0],[12903,12926,"jungle_button",0],[12927,12950,"acacia_button",0],[12951,12974,"cherry_button",0],[12975,12998,"dark_oak_button",0],[12999,13022,"pale_oak_button",0],[13023,13046,"mangrove_button",0],[13047,13070,"poplar_button",0],[13071,13094,"bamboo_button",0],[13095,13126,"skeleton_skull",0],[13127,13134,"skeleton_wall_skull",0],[13135,13166,"wither_skeleton_skull",0],[13167,13174,"wither_skeleton_wall_skull",0],[13175,13206,"zombie_head",0],[13207,13214,"zombie_wall_head",0],[13215,13246,"player_head",0],[13247,13254,"player_wall_head",0],[13255,13286,"creeper_head",0],[13287,13294,"creeper_wall_head",0],[13295,13326,"dragon_head",0],[13327,13334,"dragon_wall_head",0],[13335,13366,"piglin_head",0],[13367,13374,"piglin_wall_head",0],[13375,13378,"anvil",0],[13379,13382,"chipped_anvil",0],[13383,13386,"damaged_anvil",0],[13387,13410,"trapped_chest",0],[13411,13426,"light_weighted_pressure_plate",0],[13427,13442,"heavy_weighted_pressure_plate",0],[13443,13458,"comparator",0],[13459,13490,"daylight_detector",0],[13491,13491,"redstone_block",0],[13492,13492,"nether_quartz_ore",0],[13493,13502,"hopper",0],[13503,13503,"quartz_block",0],[13504,13504,"chiseled_quartz_block",0],[13505,13507,"quartz_pillar",0],[13508,13587,"quartz_stairs",0],[13588,13611,"activator_rail",0],[13612,13623,"dropper",0],[13624,13624,"white_terracotta",0],[13625,13625,"orange_terracotta",0],[13626,13626,"magenta_terracotta",0],[13627,13627,"light_blue_terracotta",0],[13628,13628,"yellow_terracotta",0],[13629,13629,"lime_terracotta",0],[13630,13630,"pink_terracotta",0],[13631,13631,"gray_terracotta",0],[13632,13632,"light_gray_terracotta",0],[13633,13633,"cyan_terracotta",0],[13634,13634,"purple_terracotta",0],[13635,13635,"blue_terracotta",0],[13636,13636,"brown_terracotta",0],[13637,13637,"green_terracotta",0],[13638,13638,"red_terracotta",0],[13639,13639,"black_terracotta",0],[13640,13671,"white_stained_glass_pane",0],[13672,13703,"orange_stained_glass_pane",0],[13704,13735,"magenta_stained_glass_pane",0],[13736,13767,"light_blue_stained_glass_pane",0],[13768,13799,"yellow_stained_glass_pane",0],[13800,13831,"lime_stained_glass_pane",0],[13832,13863,"pink_stained_glass_pane",0],[13864,13895,"gray_stained_glass_pane",0],[13896,13927,"light_gray_stained_glass_pane",0],[13928,13959,"cyan_stained_glass_pane",0],[13960,13991,"purple_stained_glass_pane",0],[13992,14023,"blue_stained_glass_pane",0],[14024,14055,"brown_stained_glass_pane",0],[14056,14087,"green_stained_glass_pane",0],[14088,14119,"red_stained_glass_pane",0],[14120,14151,"black_stained_glass_pane",0],[14152,14231,"acacia_stairs",0],[14232,14311,"cherry_stairs",0],[14312,14391,"dark_oak_stairs",0],[14392,14471,"pale_oak_stairs",0],[14472,14551,"mangrove_stairs",0],[14552,14631,"poplar_stairs",0],[14632,14711,"bamboo_stairs",0],[14712,14791,"bamboo_mosaic_stairs",0],[14792,14792,"slime_block",0],[14793,14794,"barrier",0],[14795,14826,"light",0],[14827,14890,"iron_trapdoor",0],[14891,14891,"prismarine",0],[14892,14892,"prismarine_bricks",0],[14893,14893,"dark_prismarine",0],[14894,14973,"prismarine_stairs",0],[14974,15053,"prismarine_brick_stairs",0],[15054,15133,"dark_prismarine_stairs",0],[15134,15139,"prismarine_slab",0],[15140,15145,"prismarine_brick_slab",0],[15146,15151,"dark_prismarine_slab",0],[15152,15152,"sea_lantern",0],[15153,15155,"hay_block",0],[15156,15156,"white_carpet",0],[15157,15157,"orange_carpet",0],[15158,15158,"magenta_carpet",0],[15159,15159,"light_blue_carpet",0],[15160,15160,"yellow_carpet",0],[15161,15161,"lime_carpet",0],[15162,15162,"pink_carpet",0],[15163,15163,"gray_carpet",0],[15164,15164,"light_gray_carpet",0],[15165,15165,"cyan_carpet",0],[15166,15166,"purple_carpet",0],[15167,15167,"blue_carpet",0],[15168,15168,"brown_carpet",0],[15169,15169,"green_carpet",0],[15170,15170,"red_carpet",0],[15171,15171,"black_carpet",0],[15172,15172,"terracotta",1],[15173,15173,"coal_block",0],[15174,15174,"packed_ice",0],[15175,15175,"packed_ice_bricks",0],[15176,15181,"packed_ice_brick_slab",0],[15182,15261,"packed_ice_brick_stairs",0],[15262,15585,"packed_ice_brick_wall",0],[15586,15586,"chiseled_packed_ice",0],[15587,15588,"sunflower",0],[15589,15590,"lilac",0],[15591,15592,"rose_bush",0],[15593,15594,"peony",0],[15595,15596,"tall_grass",0],[15597,15598,"large_fern",0],[15599,15614,"white_banner",0],[15615,15630,"orange_banner",0],[15631,15646,"magenta_banner",0],[15647,15662,"light_blue_banner",0],[15663,15678,"yellow_banner",0],[15679,15694,"lime_banner",0],[15695,15710,"pink_banner",0],[15711,15726,"gray_banner",0],[15727,15742,"light_gray_banner",0],[15743,15758,"cyan_banner",0],[15759,15774,"purple_banner",0],[15775,15790,"blue_banner",0],[15791,15806,"brown_banner",0],[15807,15822,"green_banner",0],[15823,15838,"red_banner",0],[15839,15854,"black_banner",0],[15855,15858,"white_wall_banner",0],[15859,15862,"orange_wall_banner",0],[15863,15866,"magenta_wall_banner",0],[15867,15870,"light_blue_wall_banner",0],[15871,15874,"yellow_wall_banner",0],[15875,15878,"lime_wall_banner",0],[15879,15882,"pink_wall_banner",0],[15883,15886,"gray_wall_banner",0],[15887,15890,"light_gray_wall_banner",0],[15891,15894,"cyan_wall_banner",0],[15895,15898,"purple_wall_banner",0],[15899,15902,"blue_wall_banner",0],[15903,15906,"brown_wall_banner",0],[15907,15910,"green_wall_banner",0],[15911,15914,"red_wall_banner",0],[15915,15918,"black_wall_banner",0],[15919,15919,"red_sandstone",1],[15920,15920,"chiseled_red_sandstone",0],[15921,15921,"cut_red_sandstone",0],[15922,16001,"red_sandstone_stairs",0],[16002,16007,"oak_slab",0],[16008,16013,"spruce_slab",0],[16014,16019,"birch_slab",0],[16020,16025,"jungle_slab",0],[16026,16031,"acacia_slab",0],[16032,16037,"cherry_slab",0],[16038,16043,"dark_oak_slab",0],[16044,16049,"pale_oak_slab",0],[16050,16055,"mangrove_slab",0],[16056,16061,"poplar_slab",0],[16062,16067,"bamboo_slab",0],[16068,16073,"bamboo_mosaic_slab",0],[16074,16079,"stone_slab",0],[16080,16085,"sandstone_slab",0],[16086,16091,"cut_sandstone_slab",0],[16092,16097,"petrified_oak_slab",0],[16098,16103,"cobblestone_slab",0],[16104,16109,"brick_slab",0],[16110,16115,"stone_brick_slab",0],[16116,16121,"mud_brick_slab",0],[16122,16127,"nether_brick_slab",0],[16128,16133,"quartz_slab",0],[16134,16139,"red_sandstone_slab",0],[16140,16145,"cut_red_sandstone_slab",0],[16146,16146,"smooth_stone",0],[16147,16152,"smooth_stone_slab",0],[16153,16153,"smooth_sandstone",0],[16154,16154,"smooth_quartz",0],[16155,16155,"smooth_red_sandstone",0],[16156,16187,"spruce_fence_gate",0],[16188,16219,"birch_fence_gate",0],[16220,16251,"jungle_fence_gate",0],[16252,16283,"acacia_fence_gate",0],[16284,16315,"cherry_fence_gate",0],[16316,16347,"dark_oak_fence_gate",0],[16348,16379,"pale_oak_fence_gate",0],[16380,16411,"mangrove_fence_gate",0],[16412,16443,"poplar_fence_gate",0],[16444,16475,"bamboo_fence_gate",0],[16476,16507,"spruce_fence",0],[16508,16539,"birch_fence",0],[16540,16571,"jungle_fence",0],[16572,16603,"acacia_fence",0],[16604,16635,"cherry_fence",0],[16636,16667,"dark_oak_fence",0],[16668,16699,"pale_oak_fence",0],[16700,16731,"mangrove_fence",0],[16732,16763,"poplar_fence",0],[16764,16795,"bamboo_fence",0],[16796,16859,"spruce_door",0],[16860,16923,"birch_door",0],[16924,16987,"jungle_door",0],[16988,17051,"acacia_door",0],[17052,17115,"cherry_door",0],[17116,17179,"dark_oak_door",0],[17180,17243,"pale_oak_door",0],[17244,17307,"mangrove_door",0],[17308,17371,"poplar_door",0],[17372,17435,"bamboo_door",0],[17436,17441,"end_rod",0],[17442,17505,"chorus_plant",0],[17506,17511,"chorus_flower",0],[17512,17512,"purpur_block",0],[17513,17518,"purpur_slab",0],[17519,17521,"purpur_pillar",0],[17522,17601,"purpur_stairs",0],[17602,17602,"end_stone_bricks",0],[17603,17604,"torchflower_crop",0],[17605,17614,"pitcher_crop",0],[17615,17616,"pitcher_plant",0],[17617,17620,"beetroots",0],[17621,17621,"dirt_path",0],[17622,17622,"end_gateway",0],[17623,17634,"repeating_command_block",0],[17635,17646,"chain_command_block",0],[17647,17650,"frosted_ice",0],[17651,17654,"brittle_ice",0],[17655,17655,"magma_block",0],[17656,17656,"nether_wart_block",0],[17657,17657,"red_nether_bricks",0],[17658,17660,"bone_block",0],[17661,17661,"structure_void",0],[17662,17673,"observer",0],[17674,17679,"shulker_box",0],[17680,17685,"white_shulker_box",0],[17686,17691,"orange_shulker_box",0],[17692,17697,"magenta_shulker_box",0],[17698,17703,"light_blue_shulker_box",0],[17704,17709,"yellow_shulker_box",0],[17710,17715,"lime_shulker_box",0],[17716,17721,"pink_shulker_box",0],[17722,17727,"gray_shulker_box",0],[17728,17733,"light_gray_shulker_box",0],[17734,17739,"cyan_shulker_box",0],[17740,17745,"purple_shulker_box",0],[17746,17751,"blue_shulker_box",0],[17752,17757,"brown_shulker_box",0],[17758,17763,"green_shulker_box",0],[17764,17769,"red_shulker_box",0],[17770,17775,"black_shulker_box",0],[17776,17779,"white_glazed_terracotta",0],[17780,17783,"orange_glazed_terracotta",0],[17784,17787,"magenta_glazed_terracotta",0],[17788,17791,"light_blue_glazed_terracotta",0],[17792,17795,"yellow_glazed_terracotta",0],[17796,17799,"lime_glazed_terracotta",0],[17800,17803,"pink_glazed_terracotta",0],[17804,17807,"gray_glazed_terracotta",0],[17808,17811,"light_gray_glazed_terracotta",0],[17812,17815,"cyan_glazed_terracotta",0],[17816,17819,"purple_glazed_terracotta",0],[17820,17823,"blue_glazed_terracotta",0],[17824,17827,"brown_glazed_terracotta",0],[17828,17831,"green_glazed_terracotta",0],[17832,17835,"red_glazed_terracotta",0],[17836,17839,"black_glazed_terracotta",0],[17840,17840,"white_concrete",0],[17841,17841,"orange_concrete",0],[17842,17842,"magenta_concrete",0],[17843,17843,"light_blue_concrete",0],[17844,17844,"yellow_concrete",0],[17845,17845,"lime_concrete",0],[17846,17846,"pink_concrete",0],[17847,17847,"gray_concrete",0],[17848,17848,"light_gray_concrete",0],[17849,17849,"cyan_concrete",0],[17850,17850,"purple_concrete",0],[17851,17851,"blue_concrete",0],[17852,17852,"brown_concrete",0],[17853,17853,"green_concrete",0],[17854,17854,"red_concrete",0],[17855,17855,"black_concrete",0],[17856,17935,"white_concrete_stairs",0],[17936,18015,"orange_concrete_stairs",0],[18016,18095,"magenta_concrete_stairs",0],[18096,18175,"light_blue_concrete_stairs",0],[18176,18255,"yellow_concrete_stairs",0],[18256,18335,"lime_concrete_stairs",0],[18336,18415,"pink_concrete_stairs",0],[18416,18495,"gray_concrete_stairs",0],[18496,18575,"light_gray_concrete_stairs",0],[18576,18655,"cyan_concrete_stairs",0],[18656,18735,"purple_concrete_stairs",0],[18736,18815,"blue_concrete_stairs",0],[18816,18895,"brown_concrete_stairs",0],[18896,18975,"green_concrete_stairs",0],[18976,19055,"red_concrete_stairs",0],[19056,19135,"black_concrete_stairs",0],[19136,19141,"white_concrete_slab",0],[19142,19147,"orange_concrete_slab",0],[19148,19153,"magenta_concrete_slab",0],[19154,19159,"light_blue_concrete_slab",0],[19160,19165,"yellow_concrete_slab",0],[19166,19171,"lime_concrete_slab",0],[19172,19177,"pink_concrete_slab",0],[19178,19183,"gray_concrete_slab",0],[19184,19189,"light_gray_concrete_slab",0],[19190,19195,"cyan_concrete_slab",0],[19196,19201,"purple_concrete_slab",0],[19202,19207,"blue_concrete_slab",0],[19208,19213,"brown_concrete_slab",0],[19214,19219,"green_concrete_slab",0],[19220,19225,"red_concrete_slab",0],[19226,19231,"black_concrete_slab",0],[19232,19232,"white_concrete_powder",0],[19233,19233,"orange_concrete_powder",0],[19234,19234,"magenta_concrete_powder",0],[19235,19235,"light_blue_concrete_powder",0],[19236,19236,"yellow_concrete_powder",0],[19237,19237,"lime_concrete_powder",0],[19238,19238,"pink_concrete_powder",0],[19239,19239,"gray_concrete_powder",0],[19240,19240,"light_gray_concrete_powder",0],[19241,19241,"cyan_concrete_powder",0],[19242,19242,"purple_concrete_powder",0],[19243,19243,"blue_concrete_powder",0],[19244,19244,"brown_concrete_powder",0],[19245,19245,"green_concrete_powder",0],[19246,19246,"red_concrete_powder",0],[19247,19247,"black_concrete_powder",0],[19248,19273,"kelp",0],[19274,19274,"kelp_plant",0],[19275,19275,"dried_kelp_block",0],[19276,19287,"turtle_egg",0],[19288,19290,"sniffer_egg",0],[19291,19322,"dried_ghast",0],[19323,19323,"dead_tube_coral_block",0],[19324,19324,"dead_brain_coral_block",0],[19325,19325,"dead_bubble_coral_block",0],[19326,19326,"dead_fire_coral_block",0],[19327,19327,"dead_horn_coral_block",0],[19328,19328,"tube_coral_block",0],[19329,19329,"brain_coral_block",0],[19330,19330,"bubble_coral_block",0],[19331,19331,"fire_coral_block",0],[19332,19332,"horn_coral_block",0],[19333,19334,"dead_tube_coral",0],[19335,19336,"dead_brain_coral",0],[19337,19338,"dead_bubble_coral",0],[19339,19340,"dead_fire_coral",0],[19341,19342,"dead_horn_coral",0],[19343,19344,"tube_coral",0],[19345,19346,"brain_coral",0],[19347,19348,"bubble_coral",0],[19349,19350,"fire_coral",0],[19351,19352,"horn_coral",0],[19353,19354,"dead_tube_coral_fan",0],[19355,19356,"dead_brain_coral_fan",0],[19357,19358,"dead_bubble_coral_fan",0],[19359,19360,"dead_fire_coral_fan",0],[19361,19362,"dead_horn_coral_fan",0],[19363,19364,"tube_coral_fan",0],[19365,19366,"brain_coral_fan",0],[19367,19368,"bubble_coral_fan",0],[19369,19370,"fire_coral_fan",0],[19371,19372,"horn_coral_fan",0],[19373,19380,"dead_tube_coral_wall_fan",0],[19381,19388,"dead_brain_coral_wall_fan",0],[19389,19396,"dead_bubble_coral_wall_fan",0],[19397,19404,"dead_fire_coral_wall_fan",0],[19405,19412,"dead_horn_coral_wall_fan",0],[19413,19420,"tube_coral_wall_fan",0],[19421,19428,"brain_coral_wall_fan",0],[19429,19436,"bubble_coral_wall_fan",0],[19437,19444,"fire_coral_wall_fan",0],[19445,19452,"horn_coral_wall_fan",0],[19453,19460,"sea_pickle",0],[19461,19461,"blue_ice",0],[19462,19463,"conduit",0],[19464,19464,"bamboo_sapling",0],[19465,19476,"bamboo",0],[19477,19477,"potted_bamboo",0],[19478,19478,"void_air",0],[19479,19479,"cave_air",0],[19480,19481,"bubble_column",0],[19482,19561,"polished_granite_stairs",0],[19562,19641,"smooth_red_sandstone_stairs",0],[19642,19721,"mossy_stone_brick_stairs",0],[19722,19801,"polished_diorite_stairs",0],[19802,19881,"mossy_cobblestone_stairs",0],[19882,19961,"end_stone_brick_stairs",0],[19962,20041,"stone_stairs",0],[20042,20121,"smooth_sandstone_stairs",0],[20122,20201,"smooth_quartz_stairs",0],[20202,20281,"granite_stairs",0],[20282,20361,"andesite_stairs",0],[20362,20441,"red_nether_brick_stairs",0],[20442,20521,"polished_andesite_stairs",0],[20522,20601,"diorite_stairs",0],[20602,20607,"polished_granite_slab",0],[20608,20613,"smooth_red_sandstone_slab",0],[20614,20619,"mossy_stone_brick_slab",0],[20620,20625,"polished_diorite_slab",0],[20626,20631,"mossy_cobblestone_slab",0],[20632,20637,"end_stone_brick_slab",0],[20638,20643,"smooth_sandstone_slab",0],[20644,20649,"smooth_quartz_slab",0],[20650,20655,"granite_slab",0],[20656,20661,"andesite_slab",0],[20662,20667,"red_nether_brick_slab",0],[20668,20673,"polished_andesite_slab",0],[20674,20679,"diorite_slab",0],[20680,21003,"brick_wall",0],[21004,21327,"prismarine_wall",0],[21328,21651,"red_sandstone_wall",0],[21652,21975,"mossy_stone_brick_wall",0],[21976,22299,"granite_wall",0],[22300,22623,"stone_brick_wall",0],[22624,22947,"mud_brick_wall",0],[22948,23271,"nether_brick_wall",0],[23272,23595,"andesite_wall",0],[23596,23919,"red_nether_brick_wall",0],[23920,24243,"sandstone_wall",0],[24244,24567,"end_stone_brick_wall",0],[24568,24891,"diorite_wall",0],[24892,24923,"scaffolding",0],[24924,24927,"loom",0],[24928,24939,"barrel",0],[24940,24947,"smoker",0],[24948,24955,"blast_furnace",0],[24956,24956,"cartography_table",0],[24957,24957,"fletching_table",0],[24958,24969,"grindstone",0],[24970,24985,"lectern",0],[24986,24986,"smithing_table",0],[24987,24990,"stonecutter",0],[24991,25022,"bell",0],[25023,25026,"lantern",0],[25027,25030,"soul_lantern",0],[25031,25034,"copper_lantern",0],[25035,25038,"exposed_copper_lantern",0],[25039,25042,"weathered_copper_lantern",0],[25043,25046,"oxidized_copper_lantern",0],[25047,25050,"waxed_copper_lantern",0],[25051,25054,"waxed_exposed_copper_lantern",0],[25055,25058,"waxed_weathered_copper_lantern",0],[25059,25062,"waxed_oxidized_copper_lantern",0],[25063,25094,"campfire",0],[25095,25126,"soul_campfire",0],[25127,25130,"sweet_berry_bush",0],[25131,25133,"warped_stem",0],[25134,25136,"stripped_warped_stem",0],[25137,25139,"warped_hyphae",0],[25140,25142,"stripped_warped_hyphae",0],[25143,25143,"warped_nylium",0],[25144,25144,"warped_fungus",0],[25145,25145,"warped_wart_block",0],[25146,25146,"warped_roots",0],[25147,25147,"nether_sprouts",0],[25148,25150,"crimson_stem",0],[25151,25153,"stripped_crimson_stem",0],[25154,25156,"crimson_hyphae",0],[25157,25159,"stripped_crimson_hyphae",0],[25160,25160,"crimson_nylium",0],[25161,25161,"crimson_fungus",0],[25162,25162,"shroomlight",0],[25163,25188,"weeping_vines",0],[25189,25189,"weeping_vines_plant",0],[25190,25215,"twisting_vines",0],[25216,25216,"twisting_vines_plant",0],[25217,25217,"crimson_roots",0],[25218,25218,"crimson_planks",0],[25219,25219,"warped_planks",0],[25220,25225,"crimson_slab",0],[25226,25231,"warped_slab",0],[25232,25233,"crimson_pressure_plate",0],[25234,25235,"warped_pressure_plate",0],[25236,25267,"crimson_fence",0],[25268,25299,"warped_fence",0],[25300,25363,"crimson_trapdoor",0],[25364,25427,"warped_trapdoor",0],[25428,25459,"crimson_fence_gate",0],[25460,25491,"warped_fence_gate",0],[25492,25571,"crimson_stairs",0],[25572,25651,"warped_stairs",0],[25652,25675,"crimson_button",0],[25676,25699,"warped_button",0],[25700,25763,"crimson_door",0],[25764,25827,"warped_door",0],[25828,25859,"crimson_sign",0],[25860,25891,"warped_sign",0],[25892,25899,"crimson_wall_sign",0],[25900,25907,"warped_wall_sign",0],[25908,25911,"structure_block",0],[25912,25923,"jigsaw",0],[25924,25927,"test_block",0],[25928,25928,"test_instance_block",0],[25929,25937,"composter",0],[25938,25953,"target",0],[25954,25977,"bee_nest",0],[25978,26001,"beehive",0],[26002,26002,"honey_block",0],[26003,26003,"honeycomb_block",0],[26004,26004,"netherite_block",0],[26005,26005,"ancient_debris",0],[26006,26006,"crying_obsidian",0],[26007,26011,"respawn_anchor",0],[26012,26012,"potted_crimson_fungus",0],[26013,26013,"potted_warped_fungus",0],[26014,26014,"potted_crimson_roots",0],[26015,26015,"potted_warped_roots",0],[26016,26016,"lodestone",0],[26017,26017,"blackstone",0],[26018,26097,"blackstone_stairs",0],[26098,26421,"blackstone_wall",0],[26422,26427,"blackstone_slab",0],[26428,26428,"polished_blackstone",0],[26429,26429,"polished_blackstone_bricks",0],[26430,26430,"cracked_polished_blackstone_bricks",0],[26431,26431,"chiseled_polished_blackstone",0],[26432,26437,"polished_blackstone_brick_slab",0],[26438,26517,"polished_blackstone_brick_stairs",0],[26518,26841,"polished_blackstone_brick_wall",0],[26842,26842,"gilded_blackstone",0],[26843,26922,"polished_blackstone_stairs",0],[26923,26928,"polished_blackstone_slab",0],[26929,26930,"polished_blackstone_pressure_plate",0],[26931,26954,"polished_blackstone_button",0],[26955,27278,"polished_blackstone_wall",0],[27279,27279,"chiseled_nether_bricks",0],[27280,27280,"cracked_nether_bricks",0],[27281,27281,"quartz_bricks",0],[27282,27297,"candle",0],[27298,27313,"white_candle",0],[27314,27329,"orange_candle",0],[27330,27345,"magenta_candle",0],[27346,27361,"light_blue_candle",0],[27362,27377,"yellow_candle",0],[27378,27393,"lime_candle",0],[27394,27409,"pink_candle",0],[27410,27425,"gray_candle",0],[27426,27441,"light_gray_candle",0],[27442,27457,"cyan_candle",0],[27458,27473,"purple_candle",0],[27474,27489,"blue_candle",0],[27490,27505,"brown_candle",0],[27506,27521,"green_candle",0],[27522,27537,"red_candle",0],[27538,27553,"black_candle",0],[27554,27555,"candle_cake",0],[27556,27557,"white_candle_cake",0],[27558,27559,"orange_candle_cake",0],[27560,27561,"magenta_candle_cake",0],[27562,27563,"light_blue_candle_cake",0],[27564,27565,"yellow_candle_cake",0],[27566,27567,"lime_candle_cake",0],[27568,27569,"pink_candle_cake",0],[27570,27571,"gray_candle_cake",0],[27572,27573,"light_gray_candle_cake",0],[27574,27575,"cyan_candle_cake",0],[27576,27577,"purple_candle_cake",0],[27578,27579,"blue_candle_cake",0],[27580,27581,"brown_candle_cake",0],[27582,27583,"green_candle_cake",0],[27584,27585,"red_candle_cake",0],[27586,27587,"black_candle_cake",0],[27588,27588,"amethyst_block",0],[27589,27600,"ice_crystal",0],[27601,27601,"budding_amethyst",0],[27602,27613,"amethyst_cluster",0],[27614,27625,"large_amethyst_bud",0],[27626,27637,"medium_amethyst_bud",0],[27638,27649,"small_amethyst_bud",0],[27650,27650,"tuff",0],[27651,27656,"tuff_slab",0],[27657,27736,"tuff_stairs",0],[27737,28060,"tuff_wall",0],[28061,28061,"polished_tuff",0],[28062,28067,"polished_tuff_slab",0],[28068,28147,"polished_tuff_stairs",0],[28148,28471,"polished_tuff_wall",0],[28472,28472,"chiseled_tuff",0],[28473,28473,"tuff_bricks",0],[28474,28479,"tuff_brick_slab",0],[28480,28559,"tuff_brick_stairs",0],[28560,28883,"tuff_brick_wall",0],[28884,28884,"chiseled_tuff_bricks",0],[28885,28885,"sulfur",0],[28886,28890,"potent_sulfur",0],[28891,28896,"sulfur_slab",0],[28897,28976,"sulfur_stairs",0],[28977,29300,"sulfur_wall",0],[29301,29301,"polished_sulfur",0],[29302,29307,"polished_sulfur_slab",0],[29308,29387,"polished_sulfur_stairs",0],[29388,29711,"polished_sulfur_wall",0],[29712,29712,"sulfur_bricks",0],[29713,29718,"sulfur_brick_slab",0],[29719,29798,"sulfur_brick_stairs",0],[29799,30122,"sulfur_brick_wall",0],[30123,30123,"chiseled_sulfur",0],[30124,30124,"cinnabar",0],[30125,30130,"cinnabar_slab",0],[30131,30210,"cinnabar_stairs",0],[30211,30534,"cinnabar_wall",0],[30535,30535,"polished_cinnabar",0],[30536,30541,"polished_cinnabar_slab",0],[30542,30621,"polished_cinnabar_stairs",0],[30622,30945,"polished_cinnabar_wall",0],[30946,30946,"cinnabar_bricks",0],[30947,30952,"cinnabar_brick_slab",0],[30953,31032,"cinnabar_brick_stairs",0],[31033,31356,"cinnabar_brick_wall",0],[31357,31357,"chiseled_cinnabar",0],[31358,31358,"calcite",0],[31359,31361,"calcite_pillar",0],[31362,31367,"calcite_slab",0],[31368,31447,"calcite_stairs",0],[31448,31771,"calcite_wall",0],[31772,31772,"polished_calcite",0],[31773,31778,"polished_calcite_slab",0],[31779,31858,"polished_calcite_stairs",0],[31859,32182,"polished_calcite_wall",0],[32183,32183,"polished_calcite_bricks",0],[32184,32189,"polished_calcite_brick_slab",0],[32190,32269,"polished_calcite_brick_stairs",0],[32270,32593,"polished_calcite_brick_wall",0],[32594,32594,"tinted_glass",0],[32595,32595,"powder_snow",0],[32596,32691,"sculk_sensor",0],[32692,33075,"calibrated_sculk_sensor",0],[33076,33076,"sculk",0],[33077,33204,"sculk_vein",0],[33205,33206,"sculk_catalyst",0],[33207,33214,"sculk_shrieker",0],[33215,33215,"chiseled_soulshale",0],[33216,33216,"copper_block",0],[33217,33217,"exposed_copper",0],[33218,33218,"weathered_copper",0],[33219,33219,"oxidized_copper",0],[33220,33220,"waxed_copper_block",0],[33221,33221,"waxed_exposed_copper",0],[33222,33222,"waxed_weathered_copper",0],[33223,33223,"waxed_oxidized_copper",0],[33224,33224,"copper_ore",0],[33225,33225,"deepslate_copper_ore",0],[33226,33226,"cut_copper",0],[33227,33227,"exposed_cut_copper",0],[33228,33228,"weathered_cut_copper",0],[33229,33229,"oxidized_cut_copper",0],[33230,33230,"waxed_cut_copper",0],[33231,33231,"waxed_exposed_cut_copper",0],[33232,33232,"waxed_weathered_cut_copper",0],[33233,33233,"waxed_oxidized_cut_copper",0],[33234,33234,"chiseled_copper",0],[33235,33235,"exposed_chiseled_copper",0],[33236,33236,"weathered_chiseled_copper",0],[33237,33237,"oxidized_chiseled_copper",0],[33238,33238,"waxed_chiseled_copper",0],[33239,33239,"waxed_exposed_chiseled_copper",0],[33240,33240,"waxed_weathered_chiseled_copper",0],[33241,33241,"waxed_oxidized_chiseled_copper",0],[33242,33321,"cut_copper_stairs",0],[33322,33401,"exposed_cut_copper_stairs",0],[33402,33481,"weathered_cut_copper_stairs",0],[33482,33561,"oxidized_cut_copper_stairs",0],[33562,33641,"waxed_cut_copper_stairs",0],[33642,33721,"waxed_exposed_cut_copper_stairs",0],[33722,33801,"waxed_weathered_cut_copper_stairs",0],[33802,33881,"waxed_oxidized_cut_copper_stairs",0],[33882,33887,"cut_copper_slab",0],[33888,33893,"exposed_cut_copper_slab",0],[33894,33899,"weathered_cut_copper_slab",0],[33900,33905,"oxidized_cut_copper_slab",0],[33906,33911,"waxed_cut_copper_slab",0],[33912,33917,"waxed_exposed_cut_copper_slab",0],[33918,33923,"waxed_weathered_cut_copper_slab",0],[33924,33929,"waxed_oxidized_cut_copper_slab",0],[33930,33993,"copper_door",0],[33994,34057,"exposed_copper_door",0],[34058,34121,"weathered_copper_door",0],[34122,34185,"oxidized_copper_door",0],[34186,34249,"waxed_copper_door",0],[34250,34313,"waxed_exposed_copper_door",0],[34314,34377,"waxed_weathered_copper_door",0],[34378,34441,"waxed_oxidized_copper_door",0],[34442,34505,"copper_trapdoor",0],[34506,34569,"exposed_copper_trapdoor",0],[34570,34633,"weathered_copper_trapdoor",0],[34634,34697,"oxidized_copper_trapdoor",0],[34698,34761,"waxed_copper_trapdoor",0],[34762,34825,"waxed_exposed_copper_trapdoor",0],[34826,34889,"waxed_weathered_copper_trapdoor",0],[34890,34953,"waxed_oxidized_copper_trapdoor",0],[34954,34955,"copper_grate",0],[34956,34957,"exposed_copper_grate",0],[34958,34959,"weathered_copper_grate",0],[34960,34961,"oxidized_copper_grate",0],[34962,34963,"waxed_copper_grate",0],[34964,34965,"waxed_exposed_copper_grate",0],[34966,34967,"waxed_weathered_copper_grate",0],[34968,34969,"waxed_oxidized_copper_grate",0],[34970,34973,"copper_bulb",0],[34974,34977,"exposed_copper_bulb",0],[34978,34981,"weathered_copper_bulb",0],[34982,34985,"oxidized_copper_bulb",0],[34986,34989,"waxed_copper_bulb",0],[34990,34993,"waxed_exposed_copper_bulb",0],[34994,34997,"waxed_weathered_copper_bulb",0],[34998,35001,"waxed_oxidized_copper_bulb",0],[35002,35025,"copper_chest",0],[35026,35049,"exposed_copper_chest",0],[35050,35073,"weathered_copper_chest",0],[35074,35097,"oxidized_copper_chest",0],[35098,35121,"waxed_copper_chest",0],[35122,35145,"waxed_exposed_copper_chest",0],[35146,35169,"waxed_weathered_copper_chest",0],[35170,35193,"waxed_oxidized_copper_chest",0],[35194,35225,"copper_golem_statue",0],[35226,35257,"exposed_copper_golem_statue",0],[35258,35289,"weathered_copper_golem_statue",0],[35290,35321,"oxidized_copper_golem_statue",0],[35322,35353,"waxed_copper_golem_statue",0],[35354,35385,"waxed_exposed_copper_golem_statue",0],[35386,35417,"waxed_weathered_copper_golem_statue",0],[35418,35449,"waxed_oxidized_copper_golem_statue",0],[35450,35473,"lightning_rod",0],[35474,35497,"exposed_lightning_rod",0],[35498,35521,"weathered_lightning_rod",0],[35522,35545,"oxidized_lightning_rod",0],[35546,35569,"waxed_lightning_rod",0],[35570,35593,"waxed_exposed_lightning_rod",0],[35594,35617,"waxed_weathered_lightning_rod",0],[35618,35641,"waxed_oxidized_lightning_rod",0],[35642,35642,"dripstone_block",0],[35643,35682,"icicle",0],[35683,35702,"pointed_dripstone",0],[35703,35722,"sulfur_spike",0],[35723,35774,"cave_vines",0],[35775,35776,"cave_vines_plant",0],[35777,35777,"spore_blossom",0],[35778,35778,"azalea",0],[35779,35779,"flowering_azalea",0],[35780,35780,"moss_carpet",0],[35781,35796,"pink_petals",0],[35797,35812,"wildflowers",0],[35813,35828,"leaf_litter",0],[35829,35829,"moss_block",0],[35830,35861,"big_dripleaf",0],[35862,35869,"big_dripleaf_stem",0],[35870,35885,"small_dripleaf",0],[35886,35887,"hanging_roots",0],[35888,35888,"rooted_dirt",0],[35889,35889,"mud",0],[35890,35892,"deepslate",1],[35893,35893,"cobbled_deepslate",1],[35894,35973,"cobbled_deepslate_stairs",0],[35974,35979,"cobbled_deepslate_slab",0],[35980,36303,"cobbled_deepslate_wall",0],[36304,36304,"polished_deepslate",0],[36305,36384,"polished_deepslate_stairs",0],[36385,36390,"polished_deepslate_slab",0],[36391,36714,"polished_deepslate_wall",0],[36715,36715,"deepslate_tiles",0],[36716,36795,"deepslate_tile_stairs",0],[36796,36801,"deepslate_tile_slab",0],[36802,37125,"deepslate_tile_wall",0],[37126,37126,"deepslate_bricks",0],[37127,37206,"deepslate_brick_stairs",0],[37207,37212,"deepslate_brick_slab",0],[37213,37536,"deepslate_brick_wall",0],[37537,37537,"chiseled_deepslate",0],[37538,37538,"cracked_deepslate_bricks",0],[37539,37539,"cracked_deepslate_tiles",0],[37540,37542,"infested_deepslate",0],[37543,37543,"smooth_basalt",0],[37544,37544,"raw_iron_block",0],[37545,37545,"raw_copper_block",0],[37546,37546,"raw_gold_block",0],[37547,37547,"potted_azalea_bush",0],[37548,37548,"potted_flowering_azalea_bush",0],[37549,37551,"ochre_froglight",0],[37552,37554,"verdant_froglight",0],[37555,37557,"pearlescent_froglight",0],[37558,37558,"frogspawn",0],[37559,37559,"reinforced_deepslate",0],[37560,37575,"decorated_pot",0],[37576,37623,"crafter",0],[37624,37635,"trial_spawner",0],[37636,37667,"vault",0],[37668,37669,"heavy_core",0],[37670,37670,"pale_moss_block",0],[37671,37832,"pale_moss_carpet",0],[37833,37834,"pale_hanging_moss",0],[37835,37835,"open_eyeblossom",0],[37836,37836,"closed_eyeblossom",0],[37837,37837,"potted_open_eyeblossom",0],[37838,37838,"potted_closed_eyeblossom",0],[37839,37839,"firefly_bush",0]]
+          '@
+          [IO.File]::WriteAllText("$root\terrain.mjs",$terrain,[Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText("$root\blocks-778.json",$blocks,[Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText("$root\brain.mjs",$brain,[Text.UTF8Encoding]::new($false))
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          $stage="$root\connect-stage.mjs"
+          [IO.File]::WriteAllText($stage,$code,[Text.UTF8Encoding]::new($false))
+          & $node --check $stage
+          if($LASTEXITCODE -ne 0){throw 'Sintaxe invalida'}
+          $name='Zig2 Minimal Player'
+          $t=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+          if($t -and $t.State -eq 'Running'){Stop-ScheduledTask -TaskName $name;Start-Sleep -Seconds 2}
+          Copy-Item "$root\connect.mjs" "$root\connect.before-$(Get-Date -Format yyyyMMddHHmmss).mjs"
+          Copy-Item $stage "$root\connect.mjs" -Force
+          $launcher=@'
+          $ErrorActionPreference='Continue'
+          Set-Location 'C:\Zig2'
+          $cfg=@{}
+          foreach($line in Get-Content 'C:\Zig-AI\.env'){
+            if($line -match '^\s*(MC_HOST|MC_PORT)\s*=\s*(.*?)\s*$'){$cfg[$Matches[1]]=$Matches[2].Trim('"').Trim("'")}
+          }
+          $env:MC_HOST=$cfg.MC_HOST
+          $env:MC_PORT=$cfg.MC_PORT
+          $env:MC_USERNAME='Zig2'
+          $env:MC_PACKETS='C:\Zig2\packets.json'
+          $env:ZIG_TEST_SECONDS='0'
+          $env:ZIG_AI='1'
+          $env:ZIG_CHAT='1'
+          $env:ZIG_MOVE='1'
+          $env:ZIG_AUTO='0'
+          $env:ZIG_CHAT_READY='1'
+          $env:ZIG_AI_DIR='C:\Zig2'
+          & '__NODE__' 'C:\Zig2\connect.mjs' *>> 'C:\Zig2\session.log'
+          exit $LASTEXITCODE
+          '@
+          [IO.File]::WriteAllText("$root\start.ps1",$launcher.Replace('__NODE__',$node.Replace("'","''")),[Text.UTF8Encoding]::new($true))
+          $action=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Zig2\start.ps1' -WorkingDirectory $root
+          $principal=(Get-ScheduledTask -TaskName 'Zig AI Companion').Principal
+          $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+          Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force|Out-Null
+          $log="$root\session.log"
+          $offset=0
+          if(Test-Path $log){$offset=@(Get-Content $log).Count}
+          Start-ScheduledTask -TaskName $name
+          Start-Sleep -Seconds 20
+          $state=(Get-ScheduledTask -TaskName $name).State
+          Write-Host "ZIG2_TASK_STATE=$state"
+          if(Test-Path $log){
+            $lines=@(Get-Content $log|Select-Object -Skip $offset)
+            foreach($line in $lines){if($line -match 'ZIG2_(STATUS|LOGIN_OK|CONFIGURATION_OK|PLAY_LOGIN_OK|ENTERED_MAP|PLAYER_LOADED|TELEPORT_CONFIRMED|AI_ENABLED|AI_OK|AI_ERROR|VISIBILITY_[A-Z_]+|TERRAIN_OK|TERRAIN_UNSUPPORTED|DIMENSION_TYPE|DIMENSION_ERROR|DIMENSION_UNSUPPORTED|WORLD|WALK_START|WALK_DONE|WALK_BLOCKED|LOOK_OK|CHAT_SENT|CHAT_RECEIVED|AI_CHAT_REQUEST|AI_REPLY_SENT|FAIL|RECV play disconnect|RECV play keep_alive)'){Write-Host ($line.Substring(0,[Math]::Min(450,$line.Length)))}}
+            $entered=($lines -match 'ZIG2_ENTERED_MAP').Count -gt 0
+            $failed=($lines -match 'ZIG2_FAIL').Count -gt 0
+            Write-Host "ZIG2_ENTERED=$entered ZIG2_FAILED=$failed"
+            if($entered -and !$failed -and $state -eq 'Running'){
+            Write-Host 'ZIG2_PERSISTENT_SESSION_OK'
+            if(Test-Path "$root\visibility-state.json"){Write-Host ('ZIG2_VISIBILITY_STATE='+((Get-Content "$root\visibility-state.json" -Raw|ConvertFrom-Json)|ConvertTo-Json -Compress -Depth 5));exit 0}
+          }
+          }
+          throw 'Sessao persistente ainda nao confirmada'
