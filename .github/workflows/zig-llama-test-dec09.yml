@@ -1,0 +1,39 @@
+name: Testar Llama local do Zig
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-llama-test-dec09.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Teste de inferencia local e API do Zig
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $base='http://127.0.0.1:11434'
+          $models=Invoke-RestMethod "$base/api/tags" -TimeoutSec 5
+          Write-Host 'OLLAMA_API_OK'
+          $model='zig-cpu:3b'
+          if(!($models.models.name -contains $model)){throw 'Modelo Zig ausente'}
+          Write-Host "MODEL_FOUND=$model"
+          $show=Invoke-RestMethod "$base/api/show" -Method Post -ContentType 'application/json' -Body (@{model=$model}|ConvertTo-Json) -TimeoutSec 10
+          $cpu=($show.parameters -match '(?m)^num_gpu\s+0\s*$')
+          Write-Host "CPU_CONFIG=$cpu"
+          if(!$cpu){throw 'Configuracao CPU nao confirmada; teste cancelado para preservar GPU'}
+          $body=@{model=$model;prompt='Responda somente com o numero: quanto e 2 mais 3?';stream=$false;options=@{num_gpu=0;num_predict=12;temperature=0};keep_alive='2m'}|ConvertTo-Json -Depth 5
+          $r=Invoke-RestMethod "$base/api/generate" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 75
+          Write-Host "GENERATE_DONE=$($r.done) TOKENS=$($r.eval_count) DURATION_SEC=$([math]::Round($r.total_duration/1e9,2)) ANSWER_CORRECT=$($r.response.Trim() -match '^5[.!]?$')"
+          $ps=Invoke-RestMethod "$base/api/ps" -TimeoutSec 5
+          $loaded=$ps.models|Where-Object {$_.name -eq $model}|Select-Object -First 1
+          Write-Host "VRAM_BYTES=$($loaded.size_vram)"
+          $chat=@{model=$model;messages=@(@{role='user';content='Responda apenas OK.'});max_tokens=12;temperature=0;stream=$false}|ConvertTo-Json -Depth 5
+          $c=Invoke-RestMethod "$base/v1/chat/completions" -Method Post -ContentType 'application/json' -Body $chat -TimeoutSec 75
+          Write-Host "CHAT_API_OK=$([bool]$c.choices[0].message.content)"
+          $responses=@{model=$model;input='Responda apenas OK.';max_output_tokens=16;stream=$false}|ConvertTo-Json
+          try{$a=Invoke-RestMethod "$base/v1/responses" -Method Post -ContentType 'application/json' -Body $responses -TimeoutSec 75;Write-Host "RESPONSES_API_OK=$([bool]$a.output) STATUS=$($a.status)"}catch{Write-Host "RESPONSES_API_UNAVAILABLE HTTP=$($_.Exception.Response.StatusCode.value__)"}
+          try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5;Write-Host "ZIG_PANEL_OK=True BOT_ONLINE=$($s.online)"}catch{Write-Host 'ZIG_PANEL_UNAVAILABLE'}
