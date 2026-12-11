@@ -44,7 +44,8 @@ func _test() -> void:
 			quit(1)
 			return
 	var trunk := WOOD.make_trunk(holder,bark,true)
-	if not trunk.mesh is CylinderMesh or trunk.mesh.rings!=0 or trunk.mesh.radial_segments!=10:
+	var cylinder := trunk.mesh as CylinderMesh
+	if cylinder==null or cylinder.rings!=0 or cylinder.radial_segments!=10:
 		printerr("TREE PERF FAIL: redundant trunk subdivisions")
 		quit(1)
 		return
