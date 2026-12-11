@@ -176,6 +176,15 @@ jobs:
             Write-Host $log
             if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw "Falha no script $script" }
           }
+      - name: Testar vegetacao otimizada
+        run: |
+          $ErrorActionPreference = 'Continue'
+          foreach ($script in @('res://tests/test_vegetation_performance.gd','res://tests/test_forest_understory_biomes.gd')) {
+            $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script $script 2>&1 | Out-String
+            $rc = $LASTEXITCODE
+            Write-Host $log
+            if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw "Falha no teste $script" }
+          }
       - name: Validar lobo incorporado e animacoes
         run: |
           $ErrorActionPreference = 'Stop'
