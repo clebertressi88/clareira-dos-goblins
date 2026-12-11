@@ -66,16 +66,15 @@ func _test() -> void:
 	UNDERSTORY.build_plant(shrub,"forest_shrub","regression-shrub")
 	var leaf_count := 0
 	var sphere_count := 0
+	var foliage_batches := 0
 	for child in shrub.get_children():
-		if child is MeshInstance3D:
-			# Folhas usam ArrayMesh; caules usam CylinderMesh.
-			# Identificar pelo tipo da malha evita depender dos nomes
-			# automaticos que o Godot atribui aos nos repetidos.
-			if child.mesh is ArrayMesh:
-				leaf_count += 1
-			if child.mesh is SphereMesh:
-				sphere_count += 1
-	if leaf_count<25 or sphere_count>0:
+		if child is MultiMeshInstance3D and child.multimesh != null:
+			if child.multimesh.mesh is ArrayMesh:
+				foliage_batches += 1
+				leaf_count += child.multimesh.instance_count
+		elif child is MeshInstance3D and child.mesh is SphereMesh:
+			sphere_count += 1
+	if leaf_count!=54 or sphere_count>0 or foliage_batches<1 or foliage_batches>3:
 		printerr("UNDERSTORY FAIL: arbusto ainda usa blocos/esferas em vez de folhas (folhas=%d esferas=%d filhos=%d)" % [leaf_count,sphere_count,shrub.get_child_count()])
 		quit(1)
 		return
