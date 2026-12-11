@@ -72,9 +72,7 @@ static func _cluster(pos: Vector3, extent: float, yaw: float, rng: RandomNumberG
 	return {"position":pos,"extent":extent,"yaw":yaw,"pitch":rng.randf_range(-0.26,0.26),"roll":rng.randf_range(-0.15,0.15)}
 
 static func _add_lod(parent: Node3D, clusters: Array[Dictionary], count: int, size_factor: float, begin: float, end: float, bounds: AABB, lod_name: String) -> void:
-	var surface := SurfaceTool.new()
-	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var quad := _leaf_mesh()
+	var transforms: Array[Transform3D] = []
 	for i in range(count):
 		var cluster: Dictionary = clusters[i]
 		var pos: Vector3 = cluster["position"]
@@ -82,12 +80,8 @@ static func _add_lod(parent: Node3D, clusters: Array[Dictionary], count: int, si
 		for side in range(2):
 			var rotation := Vector3(float(cluster["pitch"]),float(cluster["yaw"])+float(side)*PI*0.5,float(cluster["roll"]))
 			var basis := Basis.from_euler(rotation).scaled_local(Vector3(extent*1.45,extent*1.25,1.0))
-			surface.append_from(quad,0,Transform3D(basis,pos))
-	var mesh := surface.commit()
-	mesh.surface_set_material(0,_leaf_material())
-	var part := MeshInstance3D.new()
-	part.name = lod_name
-	part.mesh = mesh
+			transforms.append(Transform3D(basis,pos))
+	var part := make_leaf_batch(parent,transforms,lod_name)
 	part.custom_aabb = bounds
 	part.visibility_range_begin = begin
 	part.visibility_range_end = end
@@ -96,4 +90,17 @@ static func _add_lod(parent: Node3D, clusters: Array[Dictionary], count: int, si
 	part.set_meta("leaf_plane_count",count*2)
 	if count==4:
 		part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+static func make_leaf_batch(parent: Node3D, transforms: Array[Transform3D], node_name: String = "FolhasAgrupadas") -> MultiMeshInstance3D:
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.mesh = _leaf_mesh()
+	batch.instance_count = transforms.size()
+	for i in range(transforms.size()):
+		batch.set_instance_transform(i,transforms[i])
+	var part := MultiMeshInstance3D.new()
+	part.name = node_name
+	part.multimesh = batch
+	part.material_override = _leaf_material()
 	parent.add_child(part)
+	return part
