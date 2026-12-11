@@ -1,0 +1,41 @@
+name: Zig diagnostico duplo
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig-duplo-status-dec10.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Diagnosticar os dois jogadores
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Continue'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          foreach($n in @('Zig AI Companion','Zig2 Minimal Player')){
+            $t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue
+            if($t){$i=Get-ScheduledTaskInfo -TaskName $n;Write-Host "TASK=$n STATE=$($t.State) LAST_RESULT=$($i.LastTaskResult) LAST_RUN=$($i.LastRunTime)"}
+          }
+          $root='C:\Zig2'
+          if(Test-Path "$root\session.log"){
+            Write-Host 'ZIG2_LOG_BEGIN'
+            Get-Content "$root\session.log" -Tail 55 | ForEach-Object {if($_ -notmatch '(?i)api.key|bearer|token=|password|secret'){Write-Host $_}}
+            Write-Host 'ZIG2_LOG_END'
+          }
+          $cfg=@{}
+          foreach($line in Get-Content 'C:\Zig-AI\.env'){
+            if($line -match '^\s*(MC_HOST|MC_PORT)\s*=\s*(.*?)\s*$'){$cfg[$Matches[1]]=$Matches[2].Trim('"').Trim("'")}
+          }
+          $tcp=New-Object Net.Sockets.TcpClient
+          try{$a=$tcp.BeginConnect($cfg.MC_HOST,[int]$cfg.MC_PORT,$null,$null);if($a.AsyncWaitHandle.WaitOne(5000)){$tcp.EndConnect($a);Write-Host 'MC_TCP_OK'}else{Write-Host 'MC_TCP_TIMEOUT'}}catch{Write-Host ('MC_TCP_ERROR='+$_.Exception.GetBaseException().Message)}finally{$tcp.Dispose()}
+          try{$m=Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 8;Write-Host "OLLAMA_MODEL_PRESENT=$([bool]($m.models|Where-Object {$_.name -eq 'zig-cpu:3b'}))"}catch{Write-Host 'OLLAMA_OFFLINE'}
+          try{$p=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5;Write-Host "ZIG1_PANEL_AVAILABLE=True";$p.PSObject.Properties.Name|ForEach-Object {Write-Host "PANEL_FIELD=$_"};foreach($k in @('online','connected','status','lastError','connectionStatus','botOnline')){if($p.PSObject.Properties.Name -contains $k){Write-Host "$k=$($p.$k)"}}}catch{Write-Host 'ZIG1_PANEL_UNAVAILABLE'}
+          foreach($f in @('connect.mjs','brain.mjs','terrain.mjs','personality.mjs','blocks-778.json')){
+            Write-Host "$f PRESENT=$(Test-Path "$root\$f")"
+          }
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          foreach($f in @('connect.mjs','brain.mjs','terrain.mjs','personality.mjs')){if(Test-Path "$root\$f"){& $node --check "$root\$f";Write-Host "SYNTAX=$f RESULT=$LASTEXITCODE"}}
