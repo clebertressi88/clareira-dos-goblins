@@ -1,0 +1,80 @@
+name: Zig 2 recuperar conexao automaticamente
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig2-reconnect-dec10.yml']
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 4
+    steps:
+      - name: Instalar reconexao persistente sem alterar memorias
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $root='C:\Zig2'
+          $name='Zig2 Minimal Player'
+          $task=Get-ScheduledTask -TaskName $name
+          $node=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
+          if(!$node){$node='C:\Program Files\nodejs\node.exe'}
+          foreach($f in @('connect.mjs','brain.mjs','terrain.mjs','personality.mjs')){
+            & $node --check "$root\$f"
+            if($LASTEXITCODE -ne 0){throw "Sintaxe invalida: $f"}
+          }
+          $runner=@'
+          $ErrorActionPreference='Continue'
+          Set-Location 'C:\Zig2'
+          $env:MC_USERNAME='Zig2'
+          $env:MC_PACKETS='C:\Zig2\packets.json'
+          $env:ZIG_TEST_SECONDS='0'
+          $env:ZIG_AI='1'
+          $env:ZIG_AI_AUTO='1'
+          $env:ZIG_CHAT='1'
+          $env:ZIG_CHAT_READY='1'
+          $env:ZIG_MOVE='1'
+          $env:ZIG_AUTO='0'
+          $env:ZIG_AI_DIR='C:\Zig2'
+          function Test-Port($hostName,$port){
+            $tcp=New-Object Net.Sockets.TcpClient
+            try{$a=$tcp.BeginConnect($hostName,[int]$port,$null,$null);if(!$a.AsyncWaitHandle.WaitOne(2500)){return $false};$tcp.EndConnect($a);return $true}catch{return $false}finally{$tcp.Dispose()}
+          }
+          while($true){
+            try{
+              $cfg=@{}
+              foreach($line in Get-Content 'C:\Zig-AI\.env'){
+                if($line -match '^\s*(MC_HOST|MC_PORT)\s*=\s*(.*?)\s*$'){$cfg[$Matches[1]]=$Matches[2].Trim('"').Trim("'")}
+              }
+              $hostName=$cfg.MC_HOST
+              $port=[int]$cfg.MC_PORT
+              $candidates=@($port)
+              try{
+                $p=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 3
+                if($p.server.host -eq $hostName -and [int]$p.server.port -gt 0 -and [int]$p.server.port -le 65535){$candidates+= [int]$p.server.port}
+              }catch{}
+              $target=0
+              foreach($candidate in ($candidates|Select-Object -Unique)){if($candidate -gt 0 -and (Test-Port $hostName $candidate)){$target=$candidate;break}}
+              if($target){
+                $env:MC_HOST=$hostName
+                $env:MC_PORT=[string]$target
+                Add-Content 'C:\Zig2\session.log' ('ZIG2_RECONNECT_ATTEMPT '+(Get-Date -Format o))
+                & '__NODE__' 'C:\Zig2\connect.mjs' *>> 'C:\Zig2\session.log'
+                Add-Content 'C:\Zig2\session.log' ('ZIG2_SESSION_ENDED '+$LASTEXITCODE)
+              }else{Add-Content 'C:\Zig2\session.log' ('ZIG2_WAITING_WORLD '+(Get-Date -Format o))}
+            }catch{Add-Content 'C:\Zig2\session.log' ('ZIG2_SUPERVISOR_ERROR '+$_.Exception.Message)}
+            Start-Sleep -Seconds 30
+          }
+          '@
+          Copy-Item "$root\start.ps1" "$root\start.before-reconnect.ps1" -Force
+          [IO.File]::WriteAllText("$root\start.ps1",$runner.Replace('__NODE__',$node.Replace("'","''")),[Text.UTF8Encoding]::new($true))
+          if($task.State -eq 'Running'){Stop-ScheduledTask -TaskName $name;Start-Sleep -Seconds 2}
+          $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+          Set-ScheduledTask -TaskName $name -Settings $settings|Out-Null
+          Start-ScheduledTask -TaskName $name
+          Start-Sleep -Seconds 12
+          Write-Host "ZIG2_SUPERVISOR_STATE=$((Get-ScheduledTask -TaskName $name).State)"
+          Get-Content "$root\session.log" -Tail 15 | Where-Object {$_ -match 'ZIG2_(WAITING_WORLD|RECONNECT_ATTEMPT|SESSION_ENDED|STATUS|ENTERED_MAP|AI_ENABLED|FAIL|SUPERVISOR_ERROR)'}|ForEach-Object {Write-Host $_}
+          try{$s=Invoke-RestMethod 'http://127.0.0.1:3180/api/state' -TimeoutSec 5;Write-Host "ZIG1_ONLINE=$($s.online)";Write-Host "ZIG1_TARGET_PORT=$($s.server.port)";Write-Host "ZIG1_TARGET_SOURCE=$($s.server.source)"}catch{Write-Host 'ZIG1_PANEL_UNAVAILABLE'}
+          if((Get-ScheduledTask -TaskName $name).State -ne 'Running'){throw 'Supervisor Zig2 nao permaneceu ativo'}
