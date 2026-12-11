@@ -1,0 +1,44 @@
+name: Validar otimizacao de vegetacao
+on:
+  push:
+    branches: [perf/vegetacao-atualizada]
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  vegetation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Registrar inicio
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=pending -f context=clareira/vegetation-tests -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+      - name: Preparar Godot
+        run: |
+          curl -fL --retry 3 https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          echo "/tmp/godot" >> "$GITHUB_PATH"
+      - name: Importar e validar
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot=Godot_v4.7.2-stable_linux.x86_64
+          "$godot" --headless --path Projeto-Godot --import 2>&1 | tee /tmp/import.log
+          if grep -Eq 'SCRIPT ERROR:|Parse Error' /tmp/import.log; then exit 1; fi
+          "$godot" --headless --path Projeto-Godot --check-only --script res://main.gd 2>&1 | tee /tmp/main.log
+          if grep -Eq 'SCRIPT ERROR:|Parse Error' /tmp/main.log; then exit 1; fi
+          "$godot" --headless --path Projeto-Godot --script res://tests/test_vegetation_performance.gd
+          "$godot" --headless --path Projeto-Godot --script res://tests/test_forest_understory_biomes.gd
+      - name: Registrar resultado
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          state=failure
+          if [ "$JOB_STATUS" = success ]; then state=success; fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$state" -f context=clareira/vegetation-tests -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
