@@ -1,0 +1,30 @@
+name: Zig2 restaurar inicializacao
+on:
+  push:
+    branches: [diagnostico-conexao-windows-20261130]
+    paths: ['.github/workflows/zig2-startup-dec11.yml']
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 3
+    steps:
+      - name: Restaurar supervisor Zig2
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:COMPUTERNAME -ne 'SERVIDOR-CLEBER'){throw 'Host incorreto'}
+          $name='Zig2 Minimal Player'
+          $t=Get-ScheduledTask -TaskName $name
+          if(!(Test-Path 'C:\Zig2\start.ps1')){throw 'Launcher ausente'}
+          $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+          $triggers=@($t.Triggers|Where-Object {$_ -ne $null})
+          if(!($triggers|Where-Object {$_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger'})){$triggers+=New-ScheduledTaskTrigger -AtStartup}
+          Set-ScheduledTask -TaskName $name -Settings $settings -Trigger $triggers|Out-Null
+          if((Get-ScheduledTask -TaskName $name).State -ne 'Running'){Start-ScheduledTask -TaskName $name}
+          Start-Sleep -Seconds 8
+          $state=(Get-ScheduledTask -TaskName $name).State
+          Write-Host "ZIG2_SUPERVISOR_STATE=$state"
+          Get-Content 'C:\Zig2\session.log' -Tail 10|Where-Object {$_ -match 'ZIG2_(WAITING_WORLD|RECONNECT_ATTEMPT|ENTERED_MAP|SESSION_ENDED|SUPERVISOR_ERROR)'}|ForEach-Object {Write-Host $_}
+          if($state -ne 'Running'){throw 'Supervisor nao iniciou'}
