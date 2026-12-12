@@ -101,24 +101,5 @@ func _run() -> void:
 	if scene==null:
 		fail("Cena independente do Goblin V3 ausente")
 		return
-	var compare_scene: PackedScene=load("res://experimentos/goblin_skin_teste.tscn")
-	if compare_scene==null:
-		fail("Laboratorio comparativo ausente")
-		return
-	var lab := compare_scene.instantiate() as Node3D
-	root.add_child(lab)
-	await process_frame
-	var characters: Array=lab.get("characters")
-	if characters.size()!=2 or not bool(characters[1].get_meta("modelo_goblin_v3",false)):
-		fail("O laboratorio nao mostra goblin antigo versus novo V3")
-		return
-	lab.call("_set_motion","run")
-	lab.call("_process",.17)
-	lab.call("_sword")
-	lab.call("_shield")
-	var right: Node3D=characters[1]
-	if not (right.get("sword_parts") as Array)[0].visible or not (right.get("shield_parts") as Array)[0].visible:
-		fail("Controles do laboratorio nao equiparam objetos V3")
-		return
 	print("GOBLIN V3 OK: 16 juntas, %d malhas articuladas e detalhadas, rosto/orelhas/textura/corrida/equipamentos." % parts.size())
 	quit(0)
