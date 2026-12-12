@@ -205,6 +205,8 @@ jobs:
             @{path='res://tests/test_goblin_skin_v2.gd'; message='SKIN V2 OK'},
             @{path='res://tests/test_goblin_v3.gd'; message='GOBLIN V3 OK'},
             @{path='res://tests/test_goblin_v4.gd'; message='GOBLIN V4 OK'},
+            @{path='res://tests/test_current_creature_lab.gd'; message='CREATURE LAB OK'},
+            @{path='res://tests/test_vegetation_performance.gd'; message='TREE PERF OK'},
             @{path='res://tests/test_medieval_menu.gd'; message='MEDIEVAL MENU OK'},
             @{path='res://tests/test_control_settings.gd'; message='KEY SETTINGS OK'},
             @{path='res://tests/test_lan_inventory.gd'; message='LAN INVENTORY OK'},
@@ -217,19 +219,29 @@ jobs:
           )
           foreach ($test in $tests) {
             Write-Host "Executando $($test.path)"
-            $testName = [IO.Path]::GetFileNameWithoutExtension($test.path)
-            $outFile = Join-Path $env:RUNNER_TEMP "$testName.stdout.log"
-            $errFile = Join-Path $env:RUNNER_TEMP "$testName.stderr.log"
-            $proc = Start-Process -FilePath $env:GODOT_EXE -ArgumentList @('--headless','--path','Projeto-Godot','--script',$test.path) -WorkingDirectory $env:GITHUB_WORKSPACE -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = "--headless --path Projeto-Godot --script $($test.path)"
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            [void]$proc.Start()
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
             $completed = $proc.WaitForExit(120000)
             if (-not $completed) {
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              $proc.Kill()
               $proc.WaitForExit()
             }
-            $output = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $godotExit = $proc.ExitCode
+            $proc.Dispose()
             Write-Host $output
+            Write-Host "Godot exit code: $godotExit"
             if (-not $completed) { throw "Teste excedeu 120 segundos: $($test.path)" }
-            if ($proc.ExitCode -ne 0 -or -not $output.Contains($test.message) -or $output -match 'SCRIPT ERROR:|Parse Error') {
+            if ($godotExit -ne 0 -or -not $output.Contains($test.message) -or $output -match 'SCRIPT ERROR:|Parse Error') {
               throw "Teste falhou: $($test.path)"
             }
           }
