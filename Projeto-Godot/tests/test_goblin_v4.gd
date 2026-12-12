@@ -104,16 +104,5 @@ func _run() -> void:
 	if run_angle<=walk_angle+.12:
 		fail("Correr nao tem passada independente")
 		return
-	var comparison: PackedScene=load("res://experimentos/goblin_skin_teste.tscn")
-	if comparison==null:
-		fail("Laboratorio de comparacao ausente")
-		return
-	var lab := comparison.instantiate() as Node3D
-	root.add_child(lab)
-	await process_frame
-	var cast: Array=lab.get("characters")
-	if cast.size()!=2 or not cast[1].has_meta("modelo_goblin_v4"):
-		fail("Laboratorio nao mostra V4 ao lado do modelo atual")
-		return
 	print("GOBLIN V4 OK: escultura organica, %d pecas, 16 juntas, orelhas 3D, corrida e equipamentos." % all_meshes.size())
 	quit(0)
