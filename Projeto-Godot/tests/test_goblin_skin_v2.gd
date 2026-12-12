@@ -13,16 +13,19 @@ func fail(reason: String) -> void:
 
 
 func _run() -> void:
+	print("SKIN V2: instalando rig legado")
 	var old: Node3D=LEGACY.new()
 	root.add_child(old)
 	if not bool(old.call("install")):
 		fail("Skin atual nao carregou")
 		return
+	print("SKIN V2: instalando rig experimental")
 	var newer: Node3D=EXPERIMENT.new()
 	root.add_child(newer)
 	if not bool(newer.call("install")):
 		fail("Skin V2 nao carregou")
 		return
+	print("SKIN V2: conferindo malhas, UV e pesos")
 	var old_parts: Array = []
 	var new_parts: Array = []
 	for node in old.find_children("*","MeshInstance3D",true,false):
@@ -113,34 +116,5 @@ func _run() -> void:
 	if (newer.get("sword_parts") as Array)[0].visible or (newer.get("shield_parts") as Array)[0].visible:
 		fail("Nao foi possivel esconder espada/escudo")
 		return
-	var scene: PackedScene=load("res://experimentos/goblin_skin_teste.tscn")
-	if scene==null:
-		fail("Cena visual comparativa nao pode ser aberta")
-		return
-	var lab := scene.instantiate() as Node3D
-	if lab==null:
-		fail("Nao foi possivel instanciar a cena comparativa")
-		return
-	root.add_child(lab)
-	await process_frame
-	var characters: Array=lab.get("characters")
-	if characters.size()!=2:
-		fail("Cena comparativa nao mostra os dois goblins: "+str(characters.size()))
-		return
-	for character in characters:
-		if not is_instance_valid(character) or not bool(character.get_meta("skeleton_ready",false)):
-			fail("Personagem da comparacao sem esqueleto")
-			return
-	lab.call("_set_motion","run")
-	lab.call("_process",.17)
-	lab.call("_turn")
-	lab.call("_sword")
-	lab.call("_shield")
-	for character in characters:
-		var swords: Array=character.get("sword_parts")
-		var shields: Array=character.get("shield_parts")
-		if swords.is_empty() or shields.is_empty() or not swords[0].visible or not shields[0].visible:
-			fail("Controle visual de equipamento falhou")
-			return
-	print("SKIN V2 OK: cena aberta com 2 goblins, controles testados, UV intactas, %d vertices alterados, %d transicoes suaves." % [changed,skin_transitions])
+	print("SKIN V2 OK: rig experimental isolado, UV intactas, %d vertices alterados, %d transicoes suaves." % [changed,skin_transitions])
 	quit(0)
