@@ -120,10 +120,13 @@ func install() -> bool:
 	animation_player = _find_player(instance)
 	var skeleton := _find_skeleton(instance)
 	if animation_player == null or skeleton == null or skeleton.get_bone_count() != 35:
+		push_warning("DIRE WOLF: rig mismatch; bones=%d, animation_player=%s" % [skeleton.get_bone_count() if skeleton != null else -1, str(animation_player != null)])
 		instance.free()
+		animation_player = null
 		return false
 	for action in ["idle_loop", "walk_loop", "run_loop", "bite"]:
 		if _clip(action).is_empty():
+			push_warning("DIRE WOLF: missing animation %s; imported clips=%s" % [action, str(animation_player.get_animation_list())])
 			instance.free()
 			animation_player = null
 			return false
@@ -143,9 +146,19 @@ func install() -> bool:
 func _clip(action: String) -> String:
 	if not is_instance_valid(animation_player):
 		return ""
-	for clip in animation_player.get_animation_list():
-		if clip.get_file().to_lower() == action:
+	# O importador de cenas Godot pode retirar o sufixo _loop dos clips.
+	# Aceitar somente os nomes equivalentes, sem substituir uma acao por outra.
+	var expected := action.to_lower()
+	var base := expected.trim_suffix("_loop")
+	var clips := animation_player.get_animation_list()
+	for clip in clips:
+		if clip.get_file().to_lower() == expected:
 			return clip
+	if expected.ends_with("_loop"):
+		for clip in clips:
+			var name_key := clip.get_file().to_lower().replace("-", "_").replace(" ", "_")
+			if name_key == base or name_key == expected:
+				return clip
 	return ""
 
 func _play(action: String, loop: bool, speed: float = 1.0) -> void:
