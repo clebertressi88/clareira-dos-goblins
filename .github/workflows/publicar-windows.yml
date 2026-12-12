@@ -217,13 +217,19 @@ jobs:
           )
           foreach ($test in $tests) {
             Write-Host "Executando $($test.path)"
-            $ErrorActionPreference = 'Continue'
-            try {
-              $output = & $env:GODOT_EXE --headless --path Projeto-Godot --script $test.path 2>&1 | Out-String
-              $godotExit = $LASTEXITCODE
-            } finally { $ErrorActionPreference = 'Stop' }
+            $testName = [IO.Path]::GetFileNameWithoutExtension($test.path)
+            $outFile = Join-Path $env:RUNNER_TEMP "$testName.stdout.log"
+            $errFile = Join-Path $env:RUNNER_TEMP "$testName.stderr.log"
+            $proc = Start-Process -FilePath $env:GODOT_EXE -ArgumentList @('--headless','--path','Projeto-Godot','--script',$test.path) -WorkingDirectory $env:GITHUB_WORKSPACE -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+            $completed = $proc.WaitForExit(120000)
+            if (-not $completed) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              $proc.WaitForExit()
+            }
+            $output = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
             Write-Host $output
-            if ($godotExit -ne 0 -or -not $output.Contains($test.message)) {
+            if (-not $completed) { throw "Teste excedeu 120 segundos: $($test.path)" }
+            if ($proc.ExitCode -ne 0 -or -not $output.Contains($test.message) -or $output -match 'SCRIPT ERROR:|Parse Error') {
               throw "Teste falhou: $($test.path)"
             }
           }
