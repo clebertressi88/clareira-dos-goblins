@@ -177,6 +177,20 @@ var wood_pickaxe_head: Node3D
 var stone_pickaxe_head: Node3D
 var crosshair: Label
 var hud: Label
+var performance_label: Label
+var show_performance := true
+var perf_last_frame_usec := 0
+var perf_window_seconds := 0.0
+var perf_frame_peak_ms := 0.0
+var perf_slow_frames := 0
+var perf_chunk_peak_ms := 0.0
+var perf_horizon_peak_ms := 0.0
+var perf_physics_peak_ms := 0.0
+var perf_ai_peak_ms := 0.0
+var perf_save_peak_ms := 0.0
+var hud_refresh_at := 0.0
+var daylight_visual_wait := 0.0
+var last_sky_dark := -1.0
 var hint: Label
 var navigation_label: Label
 var npc_marker_overlay: Control
@@ -331,6 +345,16 @@ func restore_player_keys() -> void:
 func _input(event: InputEvent) -> void:
 	var keyboard := event as InputEventKey
 	if keyboard==null or not keyboard.pressed or keyboard.echo:
+		return
+	if keyboard.keycode==KEY_F8 and is_instance_valid(performance_label):
+		show_performance = not show_performance
+		performance_label.visible = show_performance and moving
+		get_viewport().set_input_as_handled()
+		return
+	if keyboard.keycode==KEY_F9 and moving and is_instance_valid(npc_sun):
+		npc_sun.shadow_enabled = not npc_sun.shadow_enabled
+		notice("Sombras: "+("ligadas" if npc_sun.shadow_enabled else "desligadas"))
+		get_viewport().set_input_as_handled()
 		return
 	if keyboard.is_action_pressed("goblin_respawn") and moving:
 		respawn()
@@ -703,6 +727,7 @@ func chunk_from_position(pos: Vector3) -> Vector2i:
 func refresh_distant_horizon(center: Vector2i) -> void:
 	if distant_horizon_center==center and distant_horizon_radius==visible_chunk_radius and is_instance_valid(distant_horizon):
 		return
+	var start_usec := Time.get_ticks_usec()
 	# Mantem o horizonte no mesmo relevo deterministico, mas sem fisica.
 	var next_horizon: MeshInstance3D = DISTANT_HORIZON.build(center,visible_chunk_radius,CHUNK)
 	add_child(next_horizon)
@@ -711,6 +736,7 @@ func refresh_distant_horizon(center: Vector2i) -> void:
 	distant_horizon = next_horizon
 	distant_horizon_center = center
 	distant_horizon_radius = visible_chunk_radius
+	perf_horizon_peak_ms = maxf(perf_horizon_peak_ms,float(Time.get_ticks_usec()-start_usec)/1000.0)
 
 # Mantem a clareira original e toda a patrulha dos moradores ativas.
 # Os setores sao de 16 m; uma margem pequena protege as bordas de colisao.
@@ -792,7 +818,40 @@ func stream_next_chunk() -> void:
 		horizon_pending = false
 		refresh_distant_horizon(pending_horizon_center)
 
+func update_performance_monitor() -> void:
+	var now := Time.get_ticks_usec()
+	var frame_ms := float(now-perf_last_frame_usec)/1000.0 if perf_last_frame_usec>0 else 0.0
+	perf_last_frame_usec = now
+	if not moving or not show_performance or not is_instance_valid(performance_label):
+		perf_window_seconds = 0.0
+		perf_frame_peak_ms = 0.0
+		perf_slow_frames = 0
+		perf_chunk_peak_ms = 0.0
+		perf_horizon_peak_ms = 0.0
+		perf_physics_peak_ms = 0.0
+		perf_ai_peak_ms = 0.0
+		perf_save_peak_ms = 0.0
+		return
+	perf_window_seconds += frame_ms/1000.0
+	perf_frame_peak_ms = maxf(perf_frame_peak_ms,frame_ms)
+	if frame_ms>33.333:
+		perf_slow_frames += 1
+	if perf_window_seconds<1.0:
+		return
+	var fps := int(Engine.get_frames_per_second())
+	var draws := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+	performance_label.text = "%d FPS | pico %.1f ms | %d quadros >33 ms\nCPU fisica %.1f / IA %.1f | setor %.1f / horizonte %.1f / save %.1f ms\nDraw calls %d | fila %d | sombras %s" % [fps,perf_frame_peak_ms,perf_slow_frames,perf_physics_peak_ms,perf_ai_peak_ms,perf_chunk_peak_ms,perf_horizon_peak_ms,perf_save_peak_ms,draws,pending_chunks.size(), "ON" if is_instance_valid(npc_sun) and npc_sun.shadow_enabled else "OFF"]
+	perf_window_seconds = 0.0
+	perf_frame_peak_ms = 0.0
+	perf_slow_frames = 0
+	perf_chunk_peak_ms = 0.0
+	perf_horizon_peak_ms = 0.0
+	perf_physics_peak_ms = 0.0
+	perf_ai_peak_ms = 0.0
+	perf_save_peak_ms = 0.0
+
 func _process(_delta: float) -> void:
+	update_performance_monitor()
 	stream_next_chunk()
 	var scan: bool = is_instance_valid(medieval_menu) and medieval_menu.wants_lan_discovery() and net_role=="solo"
 	var mode := "host" if net_role=="host" else "scan" if scan else ""
@@ -802,6 +861,11 @@ func _process(_delta: float) -> void:
 		medieval_menu.update_lan_rooms(lan_discovery.list_rooms(),lan_discovery.display_status())
 
 func create_chunk(key: Vector2i) -> void:
+	var start_usec := Time.get_ticks_usec()
+	_create_chunk_content(key)
+	perf_chunk_peak_ms = maxf(perf_chunk_peak_ms,float(Time.get_ticks_usec()-start_usec)/1000.0)
+
+func _create_chunk_content(key: Vector2i) -> void:
 	var chunk := Node3D.new()
 	add_child(chunk)
 	chunks[key] = chunk
@@ -1085,6 +1149,12 @@ func npc_is_night() -> bool:
 
 func update_npc_daylight(dt: float) -> void:
 	npc_world_clock += dt
+	# Relogio e IA continuam com a precisao original; apenas o visual do ceu
+	# muda dez vezes por segundo, evitando invalidar luz/sky a cada tick.
+	daylight_visual_wait -= dt
+	if dt>0.0 and daylight_visual_wait>0.0:
+		return
+	daylight_visual_wait = 0.10
 	if npc_sun==null or npc_environment==null or npc_sky==null:
 		return
 	var phase := fposmod(npc_world_clock,NPC_DAY_SECONDS+NPC_NIGHT_SECONDS)
@@ -1103,8 +1173,11 @@ func update_npc_daylight(dt: float) -> void:
 		npc_moon.light_energy = .32*dark if phase>=NPC_DAY_SECONDS else 0.0
 	npc_environment.ambient_light_energy = lerpf(.52,.23,dark)
 	npc_environment.fog_light_color = Color("#b7c6bf").lerp(Color("#1e3045"),dark)
-	npc_sky.sky_top_color = Color("#43738a").lerp(Color("#071326"),dark)
-	npc_sky.sky_horizon_color = Color("#c3c9a1").lerp(Color("#26354b"),dark)
+	var sky_dark := roundf(dark*100.0)/100.0
+	if dt==0.0 or not is_equal_approx(sky_dark,last_sky_dark):
+		last_sky_dark = sky_dark
+		npc_sky.sky_top_color = Color("#43738a").lerp(Color("#071326"),sky_dark)
+		npc_sky.sky_horizon_color = Color("#c3c9a1").lerp(Color("#26354b"),sky_dark)
 
 # Somente itens recolhiveis pelas mesmas regras do jogador.
 func npc_loose_item(obj: Node3D) -> int:
@@ -2906,6 +2979,8 @@ func build_village_bed(o: Node3D) -> void:
 
 func spawn_object(kind: String,id: String, pos: Vector3, parent: Node3D = self, yaw: float = 0.0) -> StaticBody3D:
 	var o := StaticBody3D.new()
+	if kind=="ladder":
+		o.add_to_group("clareira_ladders")
 	o.collision_layer = TARGET
 	o.set_meta("kind",kind)
 	o.set_meta("id",id)
@@ -4324,6 +4399,16 @@ func make_ui() -> void:
 	layer.add_child(hud)
 	hud.position = Vector2(15,12)
 	hud.add_theme_font_size_override("font_size",18)
+	performance_label = Label.new()
+	performance_label.name = "PainelDesempenho"
+	performance_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	performance_label.add_theme_font_size_override("font_size",14)
+	performance_label.add_theme_color_override("font_color",Color("#e7f4df"))
+	performance_label.add_theme_color_override("font_outline_color",Color("#161916"))
+	performance_label.add_theme_constant_override("outline_size",4)
+	performance_label.text = "FPS: medindo..."
+	layer.add_child(performance_label)
+	performance_label.position = Vector2(15,39)
 	# Marcadores 2D: nao dependem de oclusao nem do plano de corte da camera 3D.
 	npc_marker_overlay = Control.new()
 	npc_marker_overlay.name = "MarcadoresNPC"
@@ -4450,7 +4535,7 @@ func make_ui() -> void:
 	menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel_scroll.add_child(menu)
 	get_viewport().size_changed.connect(func(): center_panel.call_deferred())
-	gameplay_overlays = [crosshair,hud,hint,bottom,navigation_label,npc_marker_overlay]
+	gameplay_overlays = [crosshair,hud,hint,bottom,navigation_label,npc_marker_overlay,performance_label]
 	navigation_label.visible = false
 	medieval_menu = MEDIEVAL_MENU.new()
 	layer.add_child(medieval_menu)
@@ -4642,7 +4727,6 @@ func update_navigation() -> void:
 	navigation_label.text = "Coordenadas  X: %d  Z: %d\nDireção: %s  ·  Clareira %s %d m" % [roundi(here.x),roundi(here.y),cardinal,direction,roundi(distance)]
 
 func update_player_hud() -> void:
-	update_npc_markers()
 	update_navigation()
 	sync_hotbar()
 	life_bar.value = health
@@ -4773,7 +4857,7 @@ func set_hotbar_interactive(enabled: bool) -> void:
 func set_gameplay_overlays_visible(visible_now: bool) -> void:
 	for overlay in gameplay_overlays:
 		if is_instance_valid(overlay):
-			overlay.visible = visible_now and (overlay!=navigation_label or show_coordinates)
+			overlay.visible = visible_now and (overlay!=navigation_label or show_coordinates) and (overlay!=performance_label or show_performance)
 
 func toggle_coordinates(enabled: bool) -> void:
 	show_coordinates = enabled
@@ -6748,8 +6832,8 @@ func try_character_step(character: CharacterBody3D, dt: float) -> void:
 		return
 
 func nearby_ladder() -> Node3D:
-	for obj in objects.values():
-		if not is_instance_valid(obj) or str(obj.get_meta("kind",""))!="ladder":
+	for obj in get_tree().get_nodes_in_group("clareira_ladders"):
+		if not is_instance_valid(obj) or obj.is_queued_for_deletion():
 			continue
 		var local := (obj as Node3D).to_local(player.global_position)
 		if absf(local.x)<.58 and absf(local.z)<.65 and local.y>-.25 and local.y<WALL_SIZE+.15:
@@ -6757,6 +6841,8 @@ func nearby_ladder() -> Node3D:
 	return null
 
 func _physics_process(dt: float) -> void:
+	var physics_start_usec := Time.get_ticks_usec()
+	var ai_usec := 0
 	elapsed += dt
 	update_npc_daylight(dt)
 	if moving:
@@ -6808,8 +6894,10 @@ func _physics_process(dt: float) -> void:
 			set_meta("chunk_center",cell)
 			load_chunks()
 		if net_role!="client":
+			var ai_start_usec := Time.get_ticks_usec()
 			update_wolf_spawns(dt)
 			update_mobs(dt)
+			ai_usec += Time.get_ticks_usec()-ai_start_usec
 		if elapsed>next_save:
 			next_save = elapsed+8
 			save_game()
@@ -6838,7 +6926,10 @@ func _physics_process(dt: float) -> void:
 					walk_pose(mob.get_node("Visual"),net_vel,dt,true)
 				mob.set_meta("net_animation_velocity",net_vel.move_toward(Vector3.ZERO,dt*3.5))
 	if net_role!="client":
+		var village_start_usec := Time.get_ticks_usec()
 		update_villagers(dt)
+		ai_usec += Time.get_ticks_usec()-village_start_usec
+	perf_ai_peak_ms = maxf(perf_ai_peak_ms,float(ai_usec)/1000.0)
 	tree_regrowth_clock += dt
 	if tree_regrowth_clock >= 2.0:
 		tree_regrowth_clock = 0.0
@@ -6897,7 +6988,10 @@ func _physics_process(dt: float) -> void:
 		hud.text += "  ·  Rede: anfitrião (%d conectados)" % multiplayer.get_peers().size()
 	elif net_role=="client":
 		hud.text += "  ·  Rede: conectado" if net_connected else "  ·  Rede: conectando..."
-	update_player_hud()
+	update_npc_markers()
+	if elapsed>=hud_refresh_at:
+		hud_refresh_at = elapsed+0.10
+		update_player_hud()
 	if moving and elapsed>=next_interaction_hint:
 		next_interaction_hint = elapsed+.12
 		var hit := ray()
@@ -6918,6 +7012,7 @@ func _physics_process(dt: float) -> void:
 	hint.text = feedback if not feedback.is_empty() else interaction_hint
 	if player.position.y < -12:
 		respawn()
+	perf_physics_peak_ms = maxf(perf_physics_peak_ms,float(Time.get_ticks_usec()-physics_start_usec)/1000.0)
 
 func update_crouch(requested: bool) -> bool:
 	var col := player.get_node("Corpo") as CollisionShape3D
@@ -8472,6 +8567,12 @@ func load_game() -> void:
 	set_meta("spawn",data.get("pos",[0,1,0]))
 
 func save_game() -> bool:
+	var start_usec := Time.get_ticks_usec()
+	var saved := _save_game_internal()
+	perf_save_peak_ms = maxf(perf_save_peak_ms,float(Time.get_ticks_usec()-start_usec)/1000.0)
+	return saved
+
+func _save_game_internal() -> bool:
 	# O cliente nao salva o mundo do anfitriao sobre um arquivo local.
 	if net_role=="client":
 		return save_lan_inventory()
