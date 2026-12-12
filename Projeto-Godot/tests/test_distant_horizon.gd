@@ -70,6 +70,16 @@ func _run() -> void:
 	var first_center: Vector2i = game.get("distant_horizon_center")
 	player.global_position = Vector3(144.0,TERRAIN.height_at(144.0,80.0)+.8,80.0)
 	game.call("load_chunks")
+	# O mapa agora carrega setores externos em etapas e so entao o horizonte.
+	# Validar o estado final sem reintroduzir carregamento sincrono na partida.
+	var budget: int = (game.get("pending_chunks") as Array).size()+1
+	for step in range(budget):
+		if not bool(game.get("horizon_pending")):
+			break
+		game.call("stream_next_chunk")
+	if bool(game.get("horizon_pending")):
+		fail("Fila do horizonte nao terminou dentro do numero previsto de etapas")
+		return
 	var horizon_after := game.get("distant_horizon") as MeshInstance3D
 	var next_center: Vector2i = game.get("distant_horizon_center")
 	if not is_instance_valid(horizon_after) or horizon_before==horizon_after or next_center==first_center:
