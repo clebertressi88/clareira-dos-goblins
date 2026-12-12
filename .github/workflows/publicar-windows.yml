@@ -190,10 +190,11 @@ jobs:
           Write-Host $log
           Remove-Item -LiteralPath $test -Force
           if ($rc -ne 0 -or $log -notmatch 'BUNDLED DIRE WOLF OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Modelo Dire Wolf nao validado; publicacao bloqueada.' }
-      - name: Testar modelos do machado e goblins
+      - name: Testar modelos e mecanicas atuais
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path 'Projeto-Godot/modelos/goblin_npc.glb')) { throw 'GLB dos goblins ausente.' }
+          if (-not (Test-Path 'Projeto-Godot/modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn')) { throw 'Modelo atual dos goblins ausente.' }
+          # Rigs V2/V3/V4 sao experimentos arquivados; nao bloqueiam releases do Skirmisher.
           $tests = @(
             @{path='res://tests/test_wood_axe_model.gd'; message='WOOD AXE MODEL OK'},
             @{path='res://tests/test_wolf_combat.gd'; message='WOLF COMBAT OK'},
@@ -202,9 +203,6 @@ jobs:
             @{path='res://tests/test_rabbit_pelt_ground.gd'; message='RABBIT PELT GROUND OK'},
             @{path='res://tests/test_spiked_club_model.gd'; message='SPIKED CLUB MODEL OK'},
             @{path='res://tests/test_goblin_npc_model.gd'; message='GOBLIN MODEL OK'},
-            @{path='res://tests/test_goblin_skin_v2.gd'; message='SKIN V2 OK'},
-            @{path='res://tests/test_goblin_v3.gd'; message='GOBLIN V3 OK'},
-            @{path='res://tests/test_goblin_v4.gd'; message='GOBLIN V4 OK'},
             @{path='res://tests/test_current_creature_lab.gd'; message='CREATURE LAB OK'},
             @{path='res://tests/test_vegetation_performance.gd'; message='TREE PERF OK'},
             @{path='res://tests/test_medieval_menu.gd'; message='MEDIEVAL MENU OK'},
