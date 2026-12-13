@@ -1,0 +1,179 @@
+name: Laboratorio de modelos leves (isolado)
+on:
+  push:
+    branches: [lab/modelos-leves]
+    paths:
+      - 'Projeto-Godot/experimentos/modelos_leves/**'
+      - '.github/workflows/testar-modelos-leves.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  statuses: write
+jobs:
+  lab:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 25
+    concurrency:
+      group: clareira-lab-modelos-leves
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Registrar inicio
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -f state=pending -f context=clareira/light-model-lab -f target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_win64.exe.zip" -OutFile $archive
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_export_templates.tpz" -OutFile $templateZip
+              $extractDir = Join-Path $toolsDir 'template-files'
+              Expand-Archive -Path $templateZip -DestinationPath $extractDir -Force
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              $files = Get-ChildItem $extractDir -Filter 'windows_*_x86_64.exe' -File -Recurse
+              foreach ($file in $files) { Copy-Item $file.FullName (Join-Path $templateDir $file.Name) -Force }
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Incorporar modelo Dire Wolf Lite ao jogo
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:GITHUB_WORKSPACE 'Projeto-Godot/modelos/dire_wolf/Dire_Wolf_Lite.glb'
+          $names = @('Dire_Wolf_Lite.glb','Dire_Wolf_Lite_v1.0.0.zip')
+          $candidates = @()
+          if ($env:CLAREIRA_DIRE_WOLF_ASSET) { $candidates += $env:CLAREIRA_DIRE_WOLF_ASSET }
+          $roots = @($env:USERPROFILE, 'C:\ProgramData\ClareiraGodot', 'D:\Jogo Goblin')
+          $roots += @(Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+          foreach ($root in ($roots | Where-Object { $_ } | Select-Object -Unique)) {
+            foreach ($folder in @($root,(Join-Path $root 'Downloads'),(Join-Path $root 'Desktop'),(Join-Path $root 'AppData\Roaming\Godot\app_userdata\Clareira dos Goblins'))) {
+              foreach ($name in $names) { $candidates += Join-Path $folder $name }
+              $cfg = Join-Path $folder 'dire_wolf_lab.cfg'
+              if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+                $line = Get-Content -LiteralPath $cfg | Where-Object { $_ -match '^\s*path\s*=\s*"' } | Select-Object -First 1
+                if ($line -match '^\s*path\s*=\s*"([^"]+)"') { $candidates += $Matches[1].Replace('\\','\') }
+              }
+            }
+          }
+          $source = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) -and ((Split-Path $_ -Leaf) -in $names) } | Select-Object -First 1
+          if (-not $source -and (Test-Path 'D:\Jogo Goblin')) {
+            $source = Get-ChildItem 'D:\Jogo Goblin' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -in $names } | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $source) { throw 'Dire Wolf Lite original ausente neste runner. Configure CLAREIRA_DIRE_WOLF_ASSET ou coloque o ZIP oficial em Downloads. Nenhuma release sem o lobo correto sera publicada.' }
+          New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+          if ([IO.Path]::GetExtension($source) -eq '.zip') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($source)
+            try {
+              $entry = $zip.Entries | Where-Object { $_.Name -ieq 'Dire_Wolf_Lite.glb' } | Select-Object -First 1
+              if (-not $entry) { throw 'GLB Dire Wolf Lite nao encontrado no ZIP.' }
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$target,$true)
+            } finally { $zip.Dispose() }
+          } else { Copy-Item -LiteralPath $source -Destination $target -Force }
+          if ((Get-Item -LiteralPath $target).Length -lt 1000) { throw 'GLB vazio ou invalido.' }
+          Write-Host 'Modelo original incorporado ao projeto para importacao. O arquivo bruto nao sera publicado isoladamente.'
+      - name: Gerar modelos de teste em ambiente isolado
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = 'Projeto-Godot/project.godot'
+          $config = Get-Content $project -Raw
+          $config = $config.Replace('config/name="Clareira dos Goblins"','config/name="Clareira Laboratorio Modelos Leves"').Replace('run/main_scene="res://main.tscn"','run/main_scene="res://experimentos/modelos_leves/lab.tscn"')
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $project),$config,(New-Object Text.UTF8Encoding($false)))
+          $presets = 'Projeto-Godot/export_presets.cfg'
+          $preset = (Get-Content $presets -Raw).Replace('include_filter=""','include_filter="experimentos/modelos_leves/gerados/report.json"')
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $presets),$preset,(New-Object Text.UTF8Encoding($false)))
+          $ErrorActionPreference = 'Continue'
+          $import = & $env:GODOT_EXE --headless --path Projeto-Godot --import 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $import
+          if ($rc -ne 0 -or $import -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao falhou.' }
+          $build = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://experimentos/modelos_leves/generate.gd 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $build
+          if ($rc -ne 0 -or $build -notmatch 'LIGHT MODELS OK' -or $build -match 'SCRIPT ERROR:|Parse Error') { throw 'Modelos experimentais nao validados.' }
+          $report = 'Projeto-Godot/experimentos/modelos_leves/gerados/report.json'
+          Get-Content $report
+          $ErrorActionPreference = 'Stop'
+      - name: Exportar laboratorio separado
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'lab-dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $exe = Join-Path $dist 'Clareira-Laboratorio-Modelos-Leves.exe'
+          $ErrorActionPreference = 'Continue'
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --export-release 'Windows Desktop' $exe 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          $ErrorActionPreference = 'Stop'
+          if ($rc -ne 0 -or -not (Test-Path $exe) -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Exportacao do laboratorio falhou.' }
+          Copy-Item 'Projeto-Godot/experimentos/modelos_leves/gerados/report.json' (Join-Path $dist 'relatorio-modelos.json')
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Clareira-Laboratorio-Modelos-Leves.zip'
+          Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -Force
+      - name: Publicar somente laboratorio experimental
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'laboratorio-modelos-leves'
+          $head = (gh api "repos/$env:GITHUB_REPOSITORY/commits/lab/modelos-leves" | ConvertFrom-Json).sha
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Branch mudou; publicar somente o ultimo teste.' }
+          gh release view $tag
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Laboratorio experimental de modelos leves' --notes 'Comparacao isolada; nao altera o jogo nem os mundos salvos.'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar release experimental.' }
+          }
+          gh release upload $tag Clareira-Laboratorio-Modelos-Leves.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar laboratorio.' }
+      - name: Registrar resultado
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          $state = if ($env:JOB_STATUS -eq 'success') { 'success' } else { 'failure' }
+          gh api --method POST "repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA" -f state=$state -f context=clareira/light-model-lab -f target_url="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
