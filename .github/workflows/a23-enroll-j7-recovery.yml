@@ -1,0 +1,38 @@
+name: Enroll J7 public recovery key on A23
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-enroll-j7-recovery.yml']
+permissions: {}
+jobs:
+  enroll:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Append just the dedicated restricted key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
+          from pathlib import Path
+          import os, fcntl
+          ssh=Path.home()/'.ssh'
+          assert not ssh.is_symlink()
+          ssh.mkdir(mode=0o700,exist_ok=True)
+          ssh.chmod(0o700)
+          key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHFBQ+EHa5ANkJfDSv0Yjgcg7W1CjiHA+uSfy+jnvOGP'
+          fd=os.open(ssh/'authorized_keys',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+          with os.fdopen(fd,'r+',encoding='utf-8') as f:
+              fcntl.flock(f,fcntl.LOCK_EX)
+              os.fchmod(f.fileno(),0o600)
+              current=f.read()
+              if not any(key.split()[1] in line.split() for line in current.splitlines() if not line.lstrip().startswith('#')):
+                  f.seek(0,os.SEEK_END)
+                  if current and not current.endswith(chr(10)): f.write(chr(10))
+                  f.write('restrict '+key+' nexo-j7-para-a23'+chr(10))
+                  f.flush()
+                  os.fsync(f.fileno())
+          print('J7_RECOVERY_KEY_ENROLLED_ON_A23')
+          PY
