@@ -18,6 +18,20 @@ jobs:
           HOME="$p/home" PREFIX="$p/usr" TMPDIR="$p/usr/tmp" PATH="$p/usr/bin:/system/bin" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
           import json, os, shutil, signal, subprocess
           from pathlib import Path
+          import errno, fcntl, socket, struct
+          for dev in ('wlan0','wlan1'):
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+                  req=struct.pack('256s',dev.encode())
+                  try:
+                      flags=struct.unpack_from('H',fcntl.ioctl(sock.fileno(),0x8913,req),16)[0]
+                      try:
+                          address=fcntl.ioctl(sock.fileno(),0x8915,req)[20:24]
+                          ip=bool(address!=bytes(4))
+                      except OSError:
+                          ip=None
+                      print('WIFI_IFACE',dev,'up',bool(flags&1),'running',bool(flags&64),'ipv4',ip)
+                  except OSError as e:
+                      print('WIFI_IFACE_ERROR',dev,e.errno)
           for p in Path('/sys/class/net').glob('wlan*'):
               states=[]
               for k in ('carrier','operstate'):
