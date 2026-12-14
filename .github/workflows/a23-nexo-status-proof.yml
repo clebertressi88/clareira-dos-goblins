@@ -1,0 +1,33 @@
+name: A23 Nexo verify active worker
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-nexo-status-proof.yml']
+permissions: {}
+concurrency:
+  group: a23-nexo-status
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 3
+    steps:
+      - name: Hold one real runner job briefly without load
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files/usr/bin/python3
+          "$p" - <<'PY'
+          import pathlib
+          found=0
+          for d in pathlib.Path('/proc').iterdir():
+              if not d.name.isdecimal():continue
+              try:
+                  a=(d/'cmdline').read_bytes().split(b'\0',1)[0]
+                  found+=a.rsplit(b'/',1)[-1]==b'Runner.Worker'
+              except OSError:pass
+          print('LIVE_RUNNER_WORKER_COUNT',found)
+          assert found>=1
+          PY
+          sleep 17
