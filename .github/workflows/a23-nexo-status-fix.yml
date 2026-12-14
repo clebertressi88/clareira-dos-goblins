@@ -1,0 +1,86 @@
+name: A23 Nexo live worker status correction
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-nexo-status-fix.yml']
+permissions: {}
+concurrency:
+  group: a23-nexo-status
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 3
+    steps:
+      - name: Fix Nexo status and restart only the telemetry collector
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          home=/data/data/com.termux/files/home
+          p=/data/data/com.termux/files/usr
+          umask 077
+          env -u RUNNER_TRACKING_ID HOME="$home" PREFIX="$p" PATH="$p/bin:/system/bin" LD_LIBRARY_PATH="$p/lib" "$p/bin/python3" - <<'PY'
+          import os,pathlib,re,shutil,signal,subprocess,time
+          home=pathlib.Path.home()
+          m=home/'nexo/monitor.py'
+          c=(home/'nexo/coletor.py').resolve()
+          source=m.read_text()
+          old='    busy = worker or bool(jobs)'
+          old_worker='            if any(a.rsplit(b"/",1)[-1] == b"Runner.Worker" for a in args):'
+          new_worker='            is_worker = bool(args and args[0].rsplit(b"/",1)[-1] == b"Runner.Worker")\n            if is_worker:'
+          old_env='                if b"GITHUB_ACTIONS=true" in env:'
+          new_env='                if is_worker and b"GITHUB_ACTIONS=true" in env:'
+          if not all(source.count(x)==1 for x in (old,old_worker,old_env)):
+              raise SystemExit('MONITOR_CONTRACT_CHANGED')
+          fixed=source.replace(old,'    busy = worker').replace(old_worker,new_worker).replace(old_env,new_env)
+          compile(fixed,str(m),'exec')
+          def collectors():
+              out=[]
+              for p in pathlib.Path('/proc').iterdir():
+                  if not p.name.isdecimal(): continue
+                  try:
+                      args=(p/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+                      if len(args)<2 or not re.fullmatch(rb'python(?:[0-9.]*)?',args[0].rsplit(b'/',1)[-1]): continue
+                      cwd=(p/'cwd').resolve(strict=True)
+                      if any((cwd/os.fsdecode(a)).resolve()==c for a in args[1:] if a.endswith(b'coletor.py')):
+                          out.append(int(p.name))
+                  except (OSError,RuntimeError):continue
+              return out
+          before=collectors()
+          if len(before)!=1:
+              print('UNEXPECTED_COLLECTOR_COUNT',len(before));raise SystemExit(1)
+          pid=before[0]
+          bak=m.with_name('monitor.py.pre-live-worker-fix')
+          if not bak.exists():shutil.copy2(m,bak)
+          def write(data):
+              tmp=m.with_name('.monitor.py.new')
+              tmp.write_text(data)
+              os.chmod(tmp,0o600)
+              tmp.replace(m)
+          def launch():
+              env=os.environ.copy()
+              for k in tuple(env):
+                  if k.startswith(('RUNNER_','GITHUB_','ACTIONS_')):env.pop(k,None)
+              log=c.with_name('coletor.log')
+              with log.open('ab') as out:
+                  return subprocess.Popen([os.fsdecode(os.environ['PREFIX'])+'/bin/python3',str(c)],cwd=home,env=env,stdin=subprocess.DEVNULL,stdout=out,stderr=out,start_new_session=True)
+          write(fixed)
+          try:
+              os.kill(pid,signal.SIGTERM)
+              for _ in range(20):
+                  if pid not in collectors():break
+                  time.sleep(.2)
+              else:raise RuntimeError('OLD_COLLECTOR_STILL_RUNNING')
+              if collectors():raise RuntimeError('COLLECTOR_AUTOMATICALLY_RESTARTED')
+              child=launch()
+              time.sleep(3)
+              if child.poll() is not None or collectors()!=[child.pid]:
+                  raise RuntimeError('NEW_COLLECTOR_NOT_VERIFIED')
+          except Exception:
+              write(source)
+              if not collectors():launch()
+              raise
+          print('A23_NEXO_WORKER_RULE_FIXED')
+          print('A23_ONLY_TELEMETRY_COLLECTOR_RESTARTED')
+          PY
