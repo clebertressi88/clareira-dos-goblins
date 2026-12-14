@@ -1,0 +1,63 @@
+name: Verify A23 collector delivery after repair
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-delivery-proof.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Isolate any remaining collector error without exposing keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          export HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib"
+          "$p/usr/bin/python3" - <<'PY'
+          import ast, collections, os, time, re, subprocess, urllib.error, urllib.request
+          from pathlib import Path
+          base=Path.home()/'nexo'
+          log=base/'coletor.log'
+          def parsed(l):
+              s=l.lower()
+              if any(x in s for x in ('termux-battery-status','termux-am')): return 'battery'
+              if 'http error' in s: return 'backend-http-'+''.join(re.findall(r'HTTP Error ([0-9]{3})',l,re.I))
+              if 'urlopen error' in s: return 'backend-connect'
+              for key in ('free','ps','df'):
+                  if "'"+key+"'" in s: return 'local-'+key
+              for key in ('timed out','enoent','modulenotfound','attribute','none','not found','permission denied','list index out of range','invalid literal','does not exist','has no attribute','no module named','not implemented','bad interpreter','cannot execute'):
+                  if key in s: return key
+              if re.search(r'(?:200|201|204)\s*$',l): return 'accepted'
+              return 'other'
+          with log.open('rb') as f:
+              f.seek(max(0,log.stat().st_size-4000))
+              lines=f.read().decode(errors='replace').splitlines()[-14:]
+          print('LATEST_ERROR_KINDS',list(map(parsed,lines)))
+          s=base/'coletor.py'
+          t=ast.parse(s.read_text(),str(s))
+          loop=next(x for x in t.body if isinstance(x,ast.While))
+          before=t.body[:t.body.index(loop)]
+          inner=next(x for x in loop.body if isinstance(x,ast.Try))
+          ns={'__file__':str(s),'__name__':'__nexo_in_memory_probe__'}
+          os.chdir(base)
+          import sys
+          sys.path.insert(0,str(base))
+          exec(compile(ast.Module(body=before,type_ignores=[]),str(s),'exec'),ns)
+          for node in inner.body:
+              # Build a real sample, but stop before making an authenticated request.
+              if any(isinstance(x,ast.Attribute) and x.attr in ('Request','urlopen') for x in ast.walk(node)): break
+              try:
+                  exec(compile(ast.Module(body=[node],type_ignores=[]),str(s),'exec'),ns)
+              except Exception as err:
+                  print('LOCAL_SAMPLE_FAILED_LINE_AND_KIND',node.lineno,type(err).__name__,parsed(str(err)))
+                  break
+          else:
+              print('SAMPLE_LOOP_SHAPE_UNEXPECTED')
+          if isinstance(ns.get('data'),dict):
+              d=ns['data']
+              print('SAMPLE_HAS_RAM',isinstance(d.get('ram_used_gb'),(int,float)))
+              print('SAMPLE_BATTERY_UNAVAILABLE',d.get('battery_pct') is None)
+          PY
