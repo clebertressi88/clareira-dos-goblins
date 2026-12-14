@@ -1,0 +1,43 @@
+name: A23 comparable short Nexo benchmark
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-nexo-benchmark.yml']
+permissions: {}
+concurrency:
+  group: a23-nexo-status
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Measure single-thread SHA-256 throughput
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          python=python3
+          if test -x /data/data/com.termux/files/usr/bin/python3 && /data/data/com.termux/files/usr/bin/python3 -c 'import hashlib' 2>/dev/null; then
+            python=/data/data/com.termux/files/usr/bin/python3
+          fi
+          echo BENCH_TARGET=Galaxy-A23
+          timeout 12 nice -n 10 "$python" - <<'PY'
+          import hashlib, json, os, platform, statistics, struct, sys, time
+          unit = 1024*1024
+          block = b'\x00' * unit
+          counts = []
+          proof = None
+          for _ in range(3):
+              h = hashlib.sha256()
+              t0 = time.monotonic()
+              for _ in range(128):
+                  h.update(block)
+              seconds = time.monotonic() - t0
+              actual = h.hexdigest()
+              if proof is None:
+                  proof = actual
+              assert actual == proof
+              counts.append(round(128 / seconds, 2))
+          print("NEXO_BENCH=" + json.dumps(dict(samples_mib_s=counts,median_mib_s=statistics.median(counts),arch=platform.machine(),bits=struct.calcsize("P")*8,threads=os.cpu_count(),digest=proof,python=platform.python_version()), separators=(",",":")))
+          PY
