@@ -1,0 +1,48 @@
+name: Nexo read-only A23 inventory
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/nexo-a23-inventory.yml']
+permissions: {}
+jobs:
+  inventory:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Check existing services without restarting or reading secrets
+        shell: bash
+        run: |
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          test -x "$p/usr/bin/python3"
+          HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
+          from pathlib import Path
+          import urllib.request
+          home = Path.home()
+          root = Path('/home/runnera23/google-business-manager-mcp')
+          def status(key, value):
+              print(f'{key}={"yes" if value else "no"}')
+          status('TERMUX', (home / 'nexo').is_dir())
+          status('MCP_REPOSITORY', root.is_dir())
+          status('NEXO_COLLECTOR_INSTALLED', (home / 'nexo/coletor.py').is_file())
+          status('NEXO_MONITOR_INSTALLED', (home / 'nexo/monitor.py').is_file())
+          status('TERMUX_BOOT_SCRIPTS_PRESENT', any((home / '.termux/boot').glob('*')))
+          commands = []
+          for proc in Path('/proc').glob('[0-9]*'):
+              try:
+                  argv=(proc/'cmdline').read_bytes().split(b'\0')
+                  if argv and argv[0]: commands.append(argv)
+              except OSError:
+                  pass
+          status('SSH_PROCESS', any(a[0].rsplit(b'/',1)[-1] in (b'sshd',b'dropbear') for a in commands))
+          status('FORGEJO_PROCESS', any(a[0].rsplit(b'/',1)[-1] == b'forgejo' for a in commands))
+          status('NEXO_COLLECTOR_PROCESS', any(any(arg.endswith(b'/nexo/coletor.py') for arg in a[1:]) for a in commands))
+          status('NEXO_MONITOR_PROCESS', any(any(arg.endswith(b'/nexo/monitor.py') for arg in a[1:]) for a in commands))
+          try:
+              with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:18788/health', timeout=2) as h:
+                  print('MCP_LOCAL_HEALTH_HTTP=' + str(h.status))
+          except urllib.error.HTTPError as e:
+              print('MCP_LOCAL_HEALTH_HTTP=' + str(e.code))
+          except OSError:
+              print('MCP_LOCAL_HEALTH_HTTP=unreachable')
+          PY
