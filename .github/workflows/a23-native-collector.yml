@@ -1,0 +1,65 @@
+name: Restore native environment for A23 Nexo collector
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-native-collector.yml']
+permissions: {}
+jobs:
+  repair:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Use original Termux environment and verify accepted samples
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files/usr
+          HOME="/data/data/com.termux/files/home" PREFIX="$p" TMPDIR="$p/tmp" PATH="$p/bin:/system/bin" LD_LIBRARY_PATH="$p/lib" \
+            "$p/bin/python3" - <<'PY'
+          import ast, os, shutil, signal, subprocess, sys, time, re
+          from pathlib import Path
+          b=Path.home()/'nexo'
+          c=b/'coletor.py'
+          log=b/'coletor.log'
+          assert any(isinstance(x,ast.FunctionDef) and x.name=='read_battery' for x in ast.parse(c.read_text()).body)
+          def processes():
+              for p in Path('/proc').glob('[0-9]*'):
+                  try:
+                      a=(p/'cmdline').read_bytes().split(b'\0')
+                      if len(a)>1 and b'python' in a[0].rsplit(b'/',1)[-1] and a[1]==os.fsencode(c):
+                          yield int(p.name)
+                  except OSError: pass
+          def is_native(pid):
+              try:
+                  return ('PATH='+os.environ['PATH']).encode() in (Path('/proc')/str(pid)/'environ').read_bytes().split(b'\0')
+              except OSError:
+                  return False
+          assert all(shutil.which(k) for k in ('free','ps','termux-battery-status')), 'Missing native dependencies'
+          existing=list(processes())
+          assert len(existing)<=1, 'Multiple Nexo collector processes; no changes'
+          before=log.stat().st_size
+          if not existing or not is_native(existing[0]):
+              for pid in existing: os.kill(pid,signal.SIGTERM)
+              for _ in range(12):
+                  if not list(processes()): break
+                  time.sleep(.25)
+              assert not list(processes()),'Previous collector still running; no duplicate started'
+              with log.open('ab') as f:
+                  subprocess.Popen(['/usr/bin/nohup','/usr/bin/setsid',sys.executable,str(c)],stdin=subprocess.DEVNULL,stdout=f,stderr=f,
+                                   env=dict(os.environ,RUNNER_TRACKING_ID='nexo-a23-telemetry-persistent'),cwd=b)
+          for _ in range(8):
+              time.sleep(5)
+              with log.open('rb') as f:
+                  f.seek(before)
+                  s=f.read(16384).decode(errors='replace')
+              n=len(re.findall(r'\b(?:200|201|204)\s*$',s,re.M))
+              if n>=2: break
+          print('COLLECTOR_PROCESS_COUNT',len(list(processes())))
+          print('NEW_HTTP_SUCCESS_LINES',n)
+          print('NATIVE_ENVIRONMENT_IN_USE',any(is_native(pid) for pid in processes()))
+          print('NEW_BATTERY_TIMEOUTS',sum('termux-battery-status' in x and 'timed out' in x for x in s.splitlines()))
+          print('OTHER_TIMEOUTS',sum('timed out' in x and 'termux-battery-status' not in x for x in s.splitlines()))
+          print('BACKEND_HTTP_ERRORS',re.findall(r'HTTP Error ([0-9]{3})',s))
+          assert n>=2, 'Two accepted samples not observed'
+          PY
