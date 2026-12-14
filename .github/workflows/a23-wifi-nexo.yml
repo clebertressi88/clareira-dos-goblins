@@ -1,0 +1,111 @@
+name: Add real A23 Wi-Fi status to Nexo samples
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-wifi-nexo.yml']
+permissions: {}
+jobs:
+  install:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Add only a private true false or unknown field
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files/usr
+          HOME=/data/data/com.termux/files/home PREFIX="$p" TMPDIR="$p/tmp" LD_LIBRARY_PATH="$p/lib" PATH="$p/bin:/system/bin" "$p/bin/python3" - <<'PY'
+          import ast, os, re, signal, subprocess, sys, tempfile, time
+          from pathlib import Path
+          b=Path.home()/'nexo'
+          script=b/'coletor.py'
+          backup=b/'.coletor.pre-wifi'
+          log=b/'coletor.log'
+          helper="""def wifi_connected():
+              import errno, fcntl, socket, struct
+              known_off = False
+              uncertain = False
+              try:
+                  with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+                      for index in range(4):
+                          req=struct.pack('256s',('wlan'+str(index)).encode())
+                          try:
+                              flags=struct.unpack_from('H',fcntl.ioctl(sock.fileno(),0x8913,req),16)[0]
+                          except OSError as err:
+                              if err.errno not in (errno.ENODEV,errno.ENXIO): uncertain=True
+                              continue
+                          if flags & 1 and flags & 64:
+                              try:
+                                  addr=fcntl.ioctl(sock.fileno(),0x8915,req)[20:24]
+                                  if addr!=bytes(4): return True
+                              except OSError:
+                                  pass
+                              uncertain=True
+                          else:
+                              known_off=True
+              except OSError:
+                  return None
+              return False if known_off and not uncertain else None
+          
+          """
+          before=script.read_text()
+          tree=ast.parse(before)
+          ns={}
+          exec(helper,ns)
+          w=ns['wifi_connected']()
+          print('A23_WIFI_LIVE',w)
+          if any(isinstance(n,ast.FunctionDef) and n.name=='wifi_connected' for n in tree.body): raise SystemExit(0)
+          hits=[n for n in ast.walk(tree) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='data' for t in n.targets) and any(isinstance(i,ast.Attribute) and i.attr=='update' for i in ast.walk(n.value))]
+          assert len(hits)==1
+          point=next(n.lineno-1 for n in tree.body if isinstance(n,ast.While))
+          lines=before.splitlines(keepends=True)
+          hit=hits[0]
+          lines.insert(hit.end_lineno,' '*hit.col_offset+'data["wifi_connected"] = wifi_connected()\n')
+          lines.insert(point,helper)
+          new=''.join(lines)
+          compile(new,str(script),'exec')
+          def atomic(path,data):
+              with tempfile.NamedTemporaryFile(dir=b,prefix='.nexo-wifi-',mode='w',delete=False) as f:
+                  f.write(data)
+              os.chmod(f.name,0o600)
+              os.replace(f.name,path)
+          def pids():
+              for d in Path('/proc').glob('[0-9]*'):
+                  try:
+                      a=(d/'cmdline').read_bytes().split(bytes(1))
+                      if len(a)>1 and b'python' in a[0].rsplit(b'/',1)[-1] and a[1]==os.fsencode(script): yield int(d.name)
+                  except OSError: pass
+          def launch():
+              with log.open('ab') as f:
+                  subprocess.Popen(['/usr/bin/nohup','/usr/bin/setsid',sys.executable,str(script)],stdin=subprocess.DEVNULL,stdout=f,stderr=f,
+                                   env=dict(os.environ,RUNNER_TRACKING_ID='nexo-a23-telemetry-persistent'),cwd=b)
+          old_pids=list(pids())
+          assert len(old_pids)<=1
+          if not backup.exists(): atomic(backup,before)
+          start=log.stat().st_size
+          atomic(script,new)
+          try:
+              for pid in old_pids: os.kill(pid,signal.SIGTERM)
+              for _ in range(16):
+                  if not list(pids()): break
+                  time.sleep(.25)
+              assert not list(pids())
+              launch()
+              for _ in range(10):
+                  time.sleep(3)
+                  with log.open('rb') as f:
+                      f.seek(start)
+                      out=f.read(8192).decode(errors='replace')
+                  if re.search(r'\b(?:200|201|204)\s*$',out,re.M):
+                      print('A23_WIFI_TELEMETRY_ACCEPTED')
+                      break
+              else: raise RuntimeError('Wi-Fi update did not publish')
+          except Exception:
+              for pid in pids():
+                  if pid not in old_pids: os.kill(pid,signal.SIGTERM)
+              atomic(script,before)
+              time.sleep(1)
+              if not list(pids()): launch()
+              raise
+          PY
