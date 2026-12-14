@@ -1,0 +1,154 @@
+name: Keep A23 telemetry flowing when battery sampling stalls
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-fix-optional-battery.yml']
+permissions: {}
+jobs:
+  fix:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 3
+    steps:
+      - name: Isolate battery sampling and restart only the existing Nexo collector
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          export HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib"
+          py="$p/usr/bin/python3"
+          "$py" - <<'PY'
+          import ast, os, signal, subprocess, sys, tempfile, time, json
+          from pathlib import Path
+          base=Path.home()/'nexo'
+          script=base/'coletor.py'
+          backup=base/'coletor.py.pre-optional-battery'
+          log=base/'coletor.log'
+          old=script.read_text()
+          tree=ast.parse(old)
+          helper="""import os, signal
+          _battery_retry_at = 0.0
+          def read_battery(command=('termux-battery-status',), timeout=2.5):
+              global _battery_retry_at
+              if time.monotonic() < _battery_retry_at:
+                  return {}
+              try:
+                  with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True) as proc:
+                      try:
+                          raw, _ = proc.communicate(timeout=timeout)
+                      except subprocess.TimeoutExpired:
+                          try:
+                              os.killpg(proc.pid, signal.SIGKILL)
+                          except ProcessLookupError:
+                              pass
+                          # Wait only for the direct child, not for inherited pipe readers.
+                          if proc.stdout is not None:
+                              proc.stdout.close()
+                          proc.wait(timeout=1)
+                          raise
+                      if proc.returncode:
+                          raise ValueError('battery helper unavailable')
+                  data = json.loads(raw)
+                  if not isinstance(data, dict):
+                      raise ValueError('battery helper did not return an object')
+                  return data
+              except (OSError, ValueError, subprocess.TimeoutExpired):
+                  _battery_retry_at = time.monotonic() + 90
+                  return {}
+
+          """
+          def write_atomic(path, value, mode):
+              fd, name=tempfile.mkstemp(prefix='.a23-nexo-',dir=base)
+              try:
+                  with os.fdopen(fd,'w') as stream:
+                      stream.write(value)
+                  os.chmod(name,mode)
+                  os.replace(name,path)
+              finally:
+                  if os.path.exists(name):
+                      os.unlink(name)
+          def collector_pids():
+              wanted=os.fsencode(script)
+              for p in Path('/proc').glob('[0-9]*'):
+                  try:
+                      a=(p/'cmdline').read_bytes().split(b'\0')
+                      if len(a)>1 and b'python' in a[0].rsplit(b'/',1)[-1] and a[1]==wanted:
+                          yield int(p.name)
+                  except OSError:
+                      pass
+          def launch():
+              with log.open('ab') as output:
+                  env=dict(os.environ,RUNNER_TRACKING_ID='nexo-a23-telemetry-persistent')
+                  subprocess.Popen(['/usr/bin/setsid',sys.executable,str(script)], stdin=subprocess.DEVNULL, stdout=output, stderr=output, env=env, cwd=base)
+          if any(isinstance(x,ast.FunctionDef) and x.name=='read_battery' for x in tree.body):
+              print('ALREADY_INSTALLED')
+              raise SystemExit(0)
+          battery=[n for n in ast.walk(tree) if isinstance(n,ast.Assign) and isinstance(n.value,ast.Call)
+                   and any(isinstance(c,ast.Constant) and c.value=='termux-battery-status' for c in ast.walk(n.value))]
+          charging=[v for d in ast.walk(tree) if isinstance(d,ast.Dict) for k,v in zip(d.keys,d.values)
+                    if isinstance(k,ast.Constant) and k.value=='charging' and isinstance(v,ast.Compare)]
+          assert len(battery)==len(charging)==1, 'Unexpected collector layout; no changes made'
+          b, c=battery[0], charging[0]
+          assert len(b.targets)==1 and isinstance(b.targets[0],ast.Name) and b.targets[0].id=='b'
+          assert isinstance(c.left,ast.Call) and isinstance(c.left.func,ast.Attribute) and isinstance(c.left.func.value,ast.Name) and c.left.func.value.id=='b'
+          assert b.lineno==b.end_lineno and c.lineno==c.end_lineno
+          lines=old.splitlines(keepends=True)
+          original=ast.get_source_segment(old,c)
+          assert original and original.isascii(), 'Unexpected charging expression'
+          left=ast.get_source_segment(old,c.left)
+          new='('+original+' if '+left+' is not None else None)'
+          row=lines[c.lineno-1]
+          assert row.isascii()
+          lines[c.lineno-1]=row[:c.col_offset]+new+row[c.end_col_offset:]
+          indent=' '*b.col_offset
+          lines[b.lineno-1]=indent+'b = read_battery()\n'
+          index=next(n.lineno-1 for n in tree.body if isinstance(n,ast.While))
+          lines.insert(index,helper)
+          revised=''.join(lines)
+          compile(revised,str(script),'exec')
+          ns={'time':time,'subprocess':subprocess,'json':json}
+          exec(compile(helper,'<battery-test>','exec'),ns)
+          read=ns['read_battery']
+          assert read((sys.executable,'-c','print("{}")'))=={}
+          started=time.monotonic()
+          assert read((sys.executable,'-c','import time; time.sleep(5)'),timeout=0.15)=={}
+          assert time.monotonic()-started < 3
+          assert ns['_battery_retry_at'] > time.monotonic()
+          assert read((sys.executable,'-c','print("[0]")'))=={}
+          print('TEST_BATTERY_HANG_DOES_NOT_STOP_PUBLICATION')
+          old_pids=list(collector_pids())
+          assert len(old_pids)<=1, 'Multiple existing collectors; no changes made'
+          old_mode=script.stat().st_mode & 0o777
+          if not backup.exists(): write_atomic(backup,old,0o600)
+          before=log.stat().st_size
+          write_atomic(script,revised,old_mode)
+          try:
+              for pid in old_pids:
+                  os.kill(pid,signal.SIGTERM)
+              for _ in range(16):
+                  if not list(collector_pids()): break
+                  time.sleep(0.25)
+              if list(collector_pids()):
+                  raise RuntimeError('Existing collector did not stop')
+              launch()
+              time.sleep(4)
+              assert len(list(collector_pids()))==1, 'Replacement collector not running'
+          except Exception:
+              for pid in collector_pids():
+                  if pid not in old_pids:
+                      os.kill(pid,signal.SIGTERM)
+              write_atomic(script,old,old_mode)
+              time.sleep(1)
+              if not list(collector_pids()): launch()
+              print('ROLLED_BACK_NEXO_COLLECTOR')
+              raise
+          print('A23_OPTIONAL_BATTERY_FIX_INSTALLED')
+          time.sleep(20)
+          with log.open('rb') as stream:
+              stream.seek(before if log.stat().st_size>=before else 0)
+              fresh=stream.read(8192).decode(errors='replace')
+          import re
+          print('NEW_HTTP_SUCCESS_LINES',len(re.findall(r'\b(?:200|201|204)\s*$',fresh,re.M)))
+          print('NEW_BATTERY_TIMEOUTS',sum('termux-battery-status' in x and 'timed out' in x for x in fresh.splitlines()))
+          print('COLLECTOR_PROCESS_COUNT',len(list(collector_pids())))
+          PY
