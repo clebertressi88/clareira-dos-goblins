@@ -23,6 +23,16 @@ jobs:
           py="$p/bin/python3"
           test -r "$c"
           grep -qx '    busy = worker' "$home/nexo/monitor.py"
+          mapfile -t current < <(pgrep -f "^$py $c$|^python[0-9.]* $c$" || true)
+          if (( ${#current[@]} > 1 )); then echo MULTIPLE_COLLECTORS_NO_CHANGE; exit 1; fi
+          if (( ${#current[@]} == 1 )); then
+            pid="${current[0]}"
+            if ! grep -zqx 'RUNNER_TRACKING_ID=nexo-a23-telemetry-persistent' "/proc/$pid/environ" 2>/dev/null; then
+              kill -TERM "$pid"
+              for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+              if kill -0 "$pid" 2>/dev/null && pgrep -f "^$py $c$|^python[0-9.]* $c$" >/dev/null; then echo OLD_COLLECTOR_STILL_RUNNING; exit 1; fi
+            fi
+          fi
           if ! pgrep -f "^$py $c$|^python[0-9.]* $c$" >/dev/null; then
             umask 077
             cd "$home"
