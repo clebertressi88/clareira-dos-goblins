@@ -28,6 +28,18 @@ jobs:
           for k in a23_para_j7 j7_recovery_ed25519; do
             if test -f "$sourcehome/.ssh/$k"; then key="$sourcehome/.ssh/$k"; break; fi
           done
+          if test -z "$key"; then
+            # Use the ordinary account key only if this account already trusted this exact J7 host.
+            for h in "$sourcehome" "$HOME"; do
+              if test -r "$h/.ssh/known_hosts" && test -f "$h/.ssh/id_ed25519" &&
+                 ssh-keygen -F "[$ip]:8022" -f "$h/.ssh/known_hosts" 2>/dev/null |
+                 grep -v '^#' | ssh-keygen -lf /dev/stdin -E sha256 2>/dev/null |
+                 awk '$2=="SHA256:TfBPNFqzc+RqL/+Nw6oPjsEUHENtxl/CM/1yGAfSngU" {ok=1} END {exit !ok}'; then
+                key="$h/.ssh/id_ed25519"
+                break
+              fi
+            done
+          fi
           if test -z "$key"; then echo J7_NO_PREPROVISIONED_RECOVERY_KEY; exit 0; fi
           set +e
           ssh -F /dev/null -i "$key" -p 8022 -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$temp/known" -o ConnectTimeout=5 "u0_a205@$ip" sh -s 2>"$temp/err" <<'J7'
