@@ -1,0 +1,33 @@
+name: A23 Nexo status rule inspection
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-nexo-status-inspect.yml']
+permissions: {}
+concurrency:
+  group: a23-nexo-status
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 3
+    steps:
+      - name: Read status logic only
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          python3 - <<'PY'
+          import pathlib,re
+          home=pathlib.Path('/data/data/com.termux/files/home')
+          for n in ('nexo/monitor.py','nexo/coletor.py','.termux/boot/30-nexo'):
+              p=home/n
+              if not p.is_file():print('MISSING',n);continue
+              s=p.read_text()
+              print('FOUND',n,len(s))
+              for ln,line in enumerate(s.splitlines(),1):
+                  if re.search(r'worker|jobs|busy|import monitor|from monitor|nexo/(coletor|monitor)\.py|nohup',line,re.I):
+                      if re.search(r'token|secret|key|authorization|https?://|password',line,re.I): continue
+                      print('CODE',n,ln,line[:220])
+          print('A23_NATIVE_PYTHON', (home.parent/'usr/bin/python3').is_file())
+          PY
