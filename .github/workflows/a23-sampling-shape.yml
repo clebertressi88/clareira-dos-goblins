@@ -1,0 +1,44 @@
+name: Identify stuck A23 sampling command
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-sampling-shape.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Read sampling structure with all credentials and text omitted
+        shell: bash
+        run: |
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
+          import ast, collections
+          from pathlib import Path
+          base=Path.home()/'nexo'
+          known=('termux-battery-status','termux-wifi-connectioninfo','termux-wifi-scaninfo','termux-telephony-deviceinfo','termux-telephony-cellinfo','termux-notification','monitor.py','df ','free ','top ','ip ','ping ','ps ','getprop','dumpsys','curl ','cat /proc/','pgrep','ss ','uptime','uname')
+          class Redact(ast.NodeTransformer):
+              def visit_JoinedStr(self,node):
+                  return ast.Constant('<interpolated string>')
+              def visit_Constant(self,node):
+                  if isinstance(node.value,str) and node.value:
+                      found=[a for a in known if a in node.value]
+                      return ast.Constant('<' + ', '.join(found) + '>' if found else '<text>')
+                  if isinstance(node.value,bytes): return ast.Constant(b'<bytes>')
+                  return node
+          print('COLLECTOR_STRUCTURE_BEGIN')
+          print(ast.unparse(Redact().visit(ast.parse((base/'coletor.py').read_text()))))
+          print('COLLECTOR_STRUCTURE_END')
+          f=base/'coletor.log'
+          with f.open('rb') as h:
+              h.seek(max(0,f.stat().st_size-12000))
+              lines=h.read().decode(errors='replace').splitlines()
+          counts=collections.Counter()
+          for line in lines[-35:]:
+              if 'timed out' in line.lower():
+                  for tag in known:
+                      if tag in line: counts[tag]+=1
+          print('TIMEOUT_COMMANDS',dict(counts))
+          PY
