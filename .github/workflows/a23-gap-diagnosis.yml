@@ -1,0 +1,50 @@
+name: Diagnose A23 telemetry gaps
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-gap-diagnosis.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Observe collector without exposing configuration
+        shell: bash
+        run: |
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
+          import ast, collections, re, time
+          from pathlib import Path
+          home=Path.home()
+          base=home/'nexo'
+          source=(base/'coletor.py').read_text()
+          tree=ast.parse(source)
+          calls=[a for a in ast.walk(tree) if isinstance(a,ast.Call)]
+          for a in calls:
+              if isinstance(a.func,ast.Attribute) and a.func.attr=='sleep' and a.args and isinstance(a.args[0],ast.Constant) and isinstance(a.args[0].value,(int,float)):
+                  print('SLEEP_SECONDS',a.args[0].value)
+          print('HTTP_TIMEOUT_EXPLICIT',any(k.arg=='timeout' for a in calls for k in a.keywords))
+          print('TERMUX_WAKE_COMMAND',Path('/data/data/com.termux/files/usr/bin/termux-wake-lock').exists())
+          print('NEXO_BOOT_HOOK_COUNT',sum('nexo' in f.name.lower() for f in (home/'.termux/boot').glob('*')))
+          def snap():
+              for proc in Path('/proc').glob('[0-9]*'):
+                  try:
+                      args=(proc/'cmdline').read_bytes().split(b'\0')
+                      if args and b'python' in args[0] and any(a.endswith(b'/nexo/coletor.py') for a in args[1:]):
+                          fields=(proc/'stat').read_text().rsplit(')',1)[1].split()
+                          print('COLLECTOR_PID_STATE',proc.name,fields[0])
+                  except OSError: pass
+              for f in base.glob('*.log'):
+                  if f.name not in ('coletor.log','monitor.log'): continue
+                  with f.open('rb') as h:
+                      size=f.stat().st_size
+                      h.seek(max(0,size-16384))
+                      tail=h.read().decode(errors='replace')
+                  counts=collections.Counter(re.findall(r'Timed out|timed out|TimeoutError|HTTP Error \d{3}|HTTP \d{3}|Connection refused|Connection reset|NameError|Name or service not known|Temporary failure in name resolution|Permission denied|Traceback|No route to host',tail,re.I))
+                  print(f.name,'bytes',size,'age_seconds',int(time.time()-f.stat().st_mtime),'error_kinds',dict(counts))
+          snap()
+          time.sleep(23)
+          snap()
+          PY
