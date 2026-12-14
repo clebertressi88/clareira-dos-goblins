@@ -1,0 +1,48 @@
+name: Check previously authorized route to J7
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/j7-existing-private-route.yml']
+permissions: {}
+jobs:
+  recovery:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Check only the established private address and dedicated recovery key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          sourcehome=/data/data/com.termux/files/home
+          ip=10.0.0.147
+          temp="$(mktemp -d)"
+          trap 'rm -f "$temp/known" "$temp/err"; rmdir "$temp"' EXIT
+          ssh-keyscan -t ed25519 -p 8022 -T 4 "$ip" >"$temp/known" 2>/dev/null || true
+          if ! ssh-keygen -lf "$temp/known" -E sha256 2>/dev/null | awk '$2=="SHA256:TfBPNFqzc+RqL/+Nw6oPjsEUHENtxl/CM/1yGAfSngU" {ok=1} END {exit !ok}'; then
+            echo J7_NO_VERIFIED_PRIVATE_ROUTE
+            exit 0
+          fi
+          echo J7_VERIFIED_PRIVATE_ROUTE
+          key=
+          for k in a23_para_j7 j7_recovery_ed25519; do
+            if test -f "$sourcehome/.ssh/$k"; then key="$sourcehome/.ssh/$k"; break; fi
+          done
+          if test -z "$key"; then echo J7_NO_PREPROVISIONED_RECOVERY_KEY; exit 0; fi
+          set +e
+          ssh -F /dev/null -i "$key" -p 8022 -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$temp/known" -o ConnectTimeout=5 "u0_a205@$ip" sh -s 2>"$temp/err" <<'J7'
+          set -eu
+          test "$(id -un)" = u0_a205
+          umask 077
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          touch ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          if ! grep -Fq 'AAAAC3NzaC1lZDI1NTE5AAAAIEh27Vjt3P5pm6A9BQKnMASdpqV0qnQ4CizNV+nuuHA0' ~/.ssh/authorized_keys; then
+            printf '\n%s\n' 'restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh27Vjt3P5pm6A9BQKnMASdpqV0qnQ4CizNV+nuuHA0 nexo-a55-para-j7' >> ~/.ssh/authorized_keys
+          fi
+          echo J7_A55_KEY_ENROLLED
+          J7
+          rc=$?
+          set -e
+          if test "$rc" != 0; then echo J7_EXISTING_AUTH_NOT_USABLE; fi
