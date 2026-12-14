@@ -1,0 +1,43 @@
+name: Probe real Android Wi-Fi state on A23
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-wifi-probe.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Read only Wi-Fi state without reporting the network name or addresses
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          HOME="$p/home" PREFIX="$p/usr" TMPDIR="$p/usr/tmp" PATH="$p/usr/bin:/system/bin" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
+          import json, os, shutil, signal, subprocess
+          from pathlib import Path
+          for p in Path('/sys/class/net').glob('wlan*'):
+              states=[]
+              for k in ('carrier','operstate'):
+                  try: states.append((p/k).read_text().strip())
+                  except OSError: states.append('unavailable')
+              print('WIFI_KERNEL',states)
+          cmd=shutil.which('termux-wifi-connectioninfo')
+          print('WIFI_ANDROID_API_INSTALLED',bool(cmd))
+          if cmd:
+              with subprocess.Popen([cmd],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,start_new_session=True) as p:
+                  try:
+                      v=json.loads(p.communicate(timeout=4)[0])
+                      s=v.get('supplicant_state')
+                      print('WIFI_ANDROID_STATE',s if s in ('COMPLETED','DISCONNECTED','INACTIVE','INTERFACE_DISABLED') else 'unknown')
+                  except subprocess.TimeoutExpired:
+                      try: os.killpg(p.pid,signal.SIGKILL)
+                      except ProcessLookupError: pass
+                      p.stdout.close()
+                      p.wait()
+                      print('WIFI_ANDROID_API_TIMEOUT')
+                  except (OSError,ValueError,AttributeError):
+                      print('WIFI_ANDROID_API_UNAVAILABLE')
+          PY
