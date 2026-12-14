@@ -23,10 +23,30 @@ jobs:
           py="$p/bin/python3"
           test -r "$c"
           grep -qx '    busy = worker' "$home/nexo/monitor.py"
-          mapfile -t current < <(pgrep -f "^$py $c$|^python[0-9.]* $c$" || true)
-          if (( ${#current[@]} > 1 )); then echo MULTIPLE_COLLECTORS_NO_CHANGE; exit 1; fi
-          if (( ${#current[@]} == 1 )); then
-            pid="${current[0]}"
+          current="$(pgrep -f "^$py $c$|^python[0-9.]* $c$" || true)"
+          case "$current" in *
+            if ! grep -zqx 'RUNNER_TRACKING_ID=nexo-a23-telemetry-persistent' "/proc/$pid/environ" 2>/dev/null; then
+              kill -TERM "$pid"
+              for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+              if kill -0 "$pid" 2>/dev/null && pgrep -f "^$py $c$|^python[0-9.]* $c$" >/dev/null; then echo OLD_COLLECTOR_STILL_RUNNING; exit 1; fi
+            fi
+          fi
+          if ! pgrep -f "^$py $c$|^python[0-9.]* $c$" >/dev/null; then
+            umask 077
+            cd "$home"
+            HOME="$home" PREFIX="$p" TMPDIR="$p/tmp" PATH="$p/bin:/system/bin" LD_LIBRARY_PATH="$p/lib" \
+              RUNNER_TRACKING_ID=nexo-a23-telemetry-persistent /usr/bin/nohup /usr/bin/setsid "$py" "$c" </dev/null >>"$home/nexo/coletor.log" 2>&1 &
+            sleep 3
+            pgrep -f "^$py $c$|^python[0-9.]* $c$" >/dev/null
+            echo A23_NEXO_STARTED_WITH_PERSISTENT_TRACKING
+          else
+            echo A23_NEXO_PUBLISHER_ALREADY_PRESENT
+          fi
+          echo A23_NEXO_LOG_LAST_MODIFIED="$(stat -c %Y "$home/nexo/coletor.log")"
+          grep -Eo 'HTTP [0-9]{3}|Connection refused|timed out|NameError|No such file|Permission denied|Traceback' "$home/nexo/coletor.log" | tail -n 5 || true
+\n'*) echo MULTIPLE_COLLECTORS_NO_CHANGE; exit 1;; esac
+          if test -n "$current"; then
+            pid="$current"
             if ! grep -zqx 'RUNNER_TRACKING_ID=nexo-a23-telemetry-persistent' "/proc/$pid/environ" 2>/dev/null; then
               kill -TERM "$pid"
               for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
