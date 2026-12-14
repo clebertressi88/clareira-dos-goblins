@@ -1,0 +1,77 @@
+name: Isolate A23 telemetry timeouts
+on:
+  push:
+    branches: [ops/a23-nexo-status]
+    paths: ['.github/workflows/a23-timeout-cause.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: [self-hosted, a23]
+    timeout-minutes: 2
+    steps:
+      - name: Classify existing errors and test the private collector path without writes
+        shell: bash
+        run: |
+          test "$RUNNER_NAME" = Galaxy-A23-Runner
+          p=/data/data/com.termux/files
+          HOME="$p/home" PREFIX="$p/usr" LD_LIBRARY_PATH="$p/usr/lib" "$p/usr/bin/python3" - <<'PY'
+          import ast, collections, socket, ssl, time, urllib.request, urllib.error
+          from pathlib import Path
+          base=Path.home()/'nexo'
+          functions={'run','check_output','urlopen','open','Popen','request','communicate'}
+          for fname in ('coletor.py','monitor.py'):
+              src=(base/fname).read_text()
+              tree=ast.parse(src)
+              for a in ast.walk(tree):
+                  if not isinstance(a,ast.Call): continue
+                  name=getattr(a.func,'attr',getattr(a.func,'id',''))
+                  if name not in functions: continue
+                  kws={k.arg:k.value for k in a.keywords}
+                  timeout=kws.get('timeout')
+                  print('CALL',fname,a.lineno,name,getattr(timeout,'value','dynamic' if timeout else 'none'))
+                  if a.args:
+                      arg_symbols={n.id for n in ast.walk(a.args[0]) if isinstance(n,ast.Name)}
+                      print('USES_MONITOR_SYMBOL',any('monitor' in t.lower() for t in arg_symbols))
+              if fname=='coletor.py':
+                  for a in ast.walk(tree):
+                      if isinstance(a,ast.ExceptHandler):
+                          print('EXCEPTION_LINE',a.lineno, 'RERAISE', any(isinstance(x,ast.Raise) for x in ast.walk(a)))
+          f=base/'coletor.log'
+          with f.open('rb') as fp:
+              fp.seek(max(0,f.stat().st_size-12000))
+              lines=fp.read().decode(errors='replace').splitlines()[-35:]
+          cases=collections.Counter()
+          for line in lines:
+              s=line.lower()
+              if 'timed out' not in s: continue
+              if 'command' in s: kind='subprocess'
+              elif 'handshake operation' in s: kind='tls handshake'
+              elif 'read operation' in s: kind='https response read'
+              elif 'urlopen error' in s: kind='https connect'
+              else: kind='generic timeout'
+              cases[kind]+=1
+          print('TIMEOUT_KINDS',dict(cases))
+          host='urdggwjssxtvjrptqnho.supabase.co'
+          try:
+              answers=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+              print('DNS_FAMILIES',sorted({x[0].name for x in answers}))
+          except OSError as err:
+              print('DNS_FAILURE',type(err).__name__)
+              answers=[]
+          for fam in sorted(set(x[0] for x in answers)):
+              family,kind,proto,name,addr=next(x for x in answers if x[0]==fam)
+              for i in range(2):
+                  stage='tcp'
+                  start=time.monotonic()
+                  try:
+                      with socket.socket(family,kind,proto) as sock:
+                          sock.settimeout(5)
+                          sock.connect(addr)
+                          stage='tls'
+                          with ssl.create_default_context().wrap_socket(sock,server_hostname=host) as conn:
+                              stage='http'
+                              conn.sendall(('GET /auth/v1/health HTTP/1.1\r\nHost: '+host+'\r\nConnection: close\r\n\r\n').encode())
+                              print('PROBE',family.name,i,conn.recv(100).split(b' ')[1].decode(),round(time.monotonic()-start,2))
+                  except (OSError,IndexError) as e:
+                      print('PROBE_ERROR',family.name,i,stage,type(e).__name__,round(time.monotonic()-start,2))
+          PY
