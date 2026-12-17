@@ -15,9 +15,13 @@ var players: Array[AnimationPlayer] = []
 var peak := 0.0
 var window := 0.0
 var frame_start := 0
+var frames_window := 0
+var results: Dictionary = {}
 var warmup := 0.0
 
 func _ready() -> void:
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	Engine.max_fps=0
 	var file := FileAccess.open(DIR+"report.json",FileAccess.READ)
 	if file!=null:
 		var parsed: Variant = JSON.parse_string(file.get_as_text())
@@ -67,7 +71,7 @@ func _ready() -> void:
 	for count in [1,10,30]:
 		make_button(controls,"Instancias: "+str(count),func(): amount=count; split=false; rebuild())
 	for action in ["idle","walk","run","attack"]:
-		make_button(controls,action,func(): motion=action; play_motion())
+		make_button(controls,{"idle":"Parado","walk":"Andar","run":"Correr","attack":"Atacar"}[action],func(): motion=action; play_motion(); reset_stats())
 	info=Label.new()
 	info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	info.custom_minimum_size.x=320
@@ -95,6 +99,10 @@ func add_actor(form: String, position_at: Vector3) -> void:
 	var model := scene.instantiate() as Node3D
 	actors.add_child(model)
 	model.position=position_at
+	if not split:
+		for node in model.find_children("*","AnimationPlayer",true,false):
+			players.append(node as AnimationPlayer)
+		return
 	var label := Label3D.new()
 	label.text="ORIGINAL" if form=="original" else "LEVE"
 	label.position=Vector3(0,2.1,0)
@@ -124,11 +132,15 @@ func rebuild() -> void:
 	var before: Dictionary = data.get("before",{})
 	var after: Dictionary = data.get("after",{})
 	info.text="%s\nOriginal: %s ossos / %s triangulos\nLeve: %s ossos / %s triangulos\nVertices: %s -> %s\n%s" % [model_kind,before.get("bones","?"),before.get("triangles","?"),after.get("bones","?"),after.get("triangles","?"),before.get("vertices","?"),after.get("vertices","?"),"Comparacao visual" if split else "%s x %d" % [variant,amount]]
+	play_motion()
+	reset_stats()
+
+func reset_stats() -> void:
 	warmup=2.0
 	peak=0.0
 	window=0.0
+	frames_window=0
 	frame_start=0
-	play_motion()
 
 func play_motion() -> void:
 	var wanted: String
@@ -139,6 +151,10 @@ func play_motion() -> void:
 	for player in players:
 		for clip in player.get_animation_list():
 			if clip.get_file().to_lower().trim_suffix("_loop")==wanted.to_lower():
+				player.stop()
+				player.speed_scale=1.0
+				# Every action loops in the benchmark; gameplay animation settings are untouched.
+				player.get_animation(clip).loop_mode=Animation.LOOP_LINEAR
 				player.play(clip)
 				break
 
@@ -152,7 +168,21 @@ func _process(delta: float) -> void:
 		return
 	peak=maxf(peak,ms)
 	window+=ms/1000.0
-	if window>=1.0:
-		perf.text="%d FPS | pior quadro %.1f ms\nDraw calls: %d" % [Engine.get_frames_per_second(),peak,int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))]
+	frames_window+=1
+	if window>=3.0:
+		var avg := window*1000.0/maxi(frames_window,1)
+		var fps := frames_window/window
+		var key := "%s/%s/%d" % [model_kind,motion,amount]
+		var extra := ""
+		if not split:
+			if not results.has(key):
+				results[key]={}
+			results[key][variant]=avg
+			var pair: Dictionary=results[key]
+			if pair.has("original") and pair.has("leve"):
+				extra="\nOriginal %.2f ms | Leve %.2f ms" % [pair.original,pair.leve]
+		perf.text="%.1f FPS | medio %.2f ms | pior %.1f ms\nDraw calls: %d%s" % [fps,avg,peak,int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),extra]
 		peak=0.0
 		window=0.0
+		frames_window=0
+
