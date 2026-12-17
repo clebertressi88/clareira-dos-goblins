@@ -639,28 +639,63 @@ func _render_settings() -> void:
 	)
 	_page_container.add_child(coords)
 	_page_container.add_child(HSeparator.new())
-	_page_container.add_child(_text("DISTÂNCIA DE VISÃO DO MAPA",18,GOLD))
-	var distance_row := HBoxContainer.new()
-	distance_row.add_theme_constant_override("separation",15)
-	_page_container.add_child(distance_row)
-	var distance_slider := HSlider.new()
-	distance_slider.min_value = 1
-	distance_slider.max_value = 4
-	distance_slider.step = 1
-	distance_slider.custom_minimum_size = Vector2(315,40)
-	distance_row.add_child(distance_slider)
-	var current_radius: int = clampi(int(_state.get("view_radius",2)),1,4)
-	_view_distance_value = _text(_distance_description(current_radius),17,CREAM,true)
-	_page_container.add_child(_view_distance_value)
-	distance_slider.set_value_no_signal(current_radius)
-	distance_slider.value_changed.connect(_on_distance_changed)
-	_page_container.add_child(_text("Padrão: 5×5 chunks. Distâncias maiores carregam mais árvores, terreno e colisões e podem diminuir o FPS.",15,MUTED,true))
+	if OS.has_feature("android"):
+		_render_mobile_graphics()
+	else:
+		_page_container.add_child(_text("DISTÂNCIA DE VISÃO DO MAPA",18,GOLD))
+		var distance_row := HBoxContainer.new()
+		distance_row.add_theme_constant_override("separation",15)
+		_page_container.add_child(distance_row)
+		var distance_slider := HSlider.new()
+		distance_slider.min_value = 1
+		distance_slider.max_value = 4
+		distance_slider.step = 1
+		distance_slider.custom_minimum_size = Vector2(315,40)
+		distance_row.add_child(distance_slider)
+		var current_radius: int = clampi(int(_state.get("view_radius",2)),1,4)
+		_view_distance_value = _text(_distance_description(current_radius),17,CREAM,true)
+		_page_container.add_child(_view_distance_value)
+		distance_slider.set_value_no_signal(current_radius)
+		distance_slider.value_changed.connect(_on_distance_changed)
+		_page_container.add_child(_text("Padrão: 5×5 chunks. Distâncias maiores carregam mais árvores, terreno e colisões e podem diminuir o FPS.",15,MUTED,true))
 	_page_container.add_child(HSeparator.new())
 	_page_container.add_child(_text("CONTROLES PERSONALIZADOS",18,GOLD))
 	var controls := _action_button("⌨  ALTERAR TECLAS DO JOGO",true)
 	controls.pressed.connect(func(): _activate("controls"))
 	_page_container.add_child(_text("Volume, exibição, distância de visão e teclas ficam salvos neste computador.",15,MUTED,true))
 	_message()
+
+func _render_mobile_graphics() -> void:
+	_page_container.add_child(_text("DESEMPENHO GRÁFICO",18,GOLD))
+	var modes := ["auto","light","balanced","high"]
+	var names := ["Automático (recomendado)","Leve","Equilibrado","Alto"]
+	var descriptions := [
+		"Ajusta os gráficos sozinho entre 30 e 60 FPS, conforme o desempenho.",
+		"30 FPS · resolução 65% · vegetação decorativa 40% · sem sombras · 3×3",
+		"60 FPS · resolução 80% · vegetação decorativa 70% · sombras próximas · 3×3",
+		"60 FPS · resolução 100% · vegetação completa · sombras normais · 5×5"
+	]
+	var picker := OptionButton.new()
+	picker.custom_minimum_size = Vector2(0,48)
+	picker.add_theme_font_override("font",_font)
+	picker.add_theme_font_size_override("font_size",19)
+	for title in names:
+		picker.add_item(title)
+	var selected_profile := maxi(0,modes.find(str(_state.get("mobile_profile","auto"))))
+	picker.select(selected_profile)
+	_page_container.add_child(picker)
+	var detail := _text(str(descriptions[selected_profile]),16,CREAM,true)
+	_page_container.add_child(detail)
+	picker.item_selected.connect(func(index: int):
+		var mode: String = modes[index]
+		_state["mobile_profile"] = mode
+		detail.text = str(descriptions[index])
+		if _actions.has("change_mobile_profile"):
+			var callback: Callable = _actions["change_mobile_profile"]
+			if callback.is_valid():
+				callback.call(mode)
+	)
+	_page_container.add_child(_text("Ajustes locais: não alteram o mundo salvo nem a quantidade de recursos coletáveis.",15,MUTED,true))
 
 func _render_controls() -> void:
 	_page_container.add_child(_heading("⌨  CONFIGURAR TECLAS"))

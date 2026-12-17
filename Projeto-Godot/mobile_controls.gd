@@ -6,6 +6,8 @@ var move_finger := -1
 var look_finger := -1
 var held_actions: Dictionary = {}
 var active_last := false
+var last_drawn_axis := Vector2.INF
+var last_drawn_size := Vector2.ZERO
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -19,7 +21,11 @@ func _process(_delta: float) -> void:
 		visible = active
 		if not active:
 			reset_touches()
-	if active:
+		else:
+			last_drawn_axis = Vector2.INF
+	if active and (axis!=last_drawn_axis or size!=last_drawn_size):
+		last_drawn_axis = axis
+		last_drawn_size = size
 		queue_redraw()
 
 func reset_touches() -> void:

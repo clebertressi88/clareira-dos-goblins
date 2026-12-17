@@ -9,6 +9,7 @@ const CHUNK := 16
 const TERRAIN := preload("res://landscape_terrain.gd")
 const DISTANT_HORIZON := preload("res://distant_horizon.gd")
 const UNDERSTORY := preload("res://forest_understory.gd")
+const MOBILE_GRAPHICS := preload("res://mobile_graphics_profile.gd")
 const DIRE_WOLF := preload("res://dire_wolf_model.gd")
 const WOLF_MAX_HP := 7
 const WOLF_FLEE_HP := 3
@@ -269,13 +270,17 @@ var net_remote_world_uid := ""
 var net_offline_inventory_backup: Dictionary = {}
 
 var mobile_controls: Control
+var mobile_graphics := MOBILE_GRAPHICS.new()
+var mobile_profile := "auto"
+var mobile_visual_density := 1.0
+var mobile_sample_elapsed := 0.0
 
 func _ready() -> void:
 	if OS.has_feature("android"):
 		get_window().content_scale_size = Vector2i(1280,720)
 		get_window().content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
-		Engine.max_fps = 30
+		# O perfil local configura o limite de FPS depois de criar o mundo.
 	var menu_preferences := ConfigFile.new()
 	menu_preferences.load(MENU_OPTIONS_FILE)
 	show_coordinates = bool(menu_preferences.get_value("display","show_coordinates",false))
@@ -332,11 +337,77 @@ func movement_axis() -> Vector2:
 	return Input.get_vector("goblin_esquerda","goblin_direita","goblin_frente","goblin_tras")
 
 func load_render_distance() -> void:
-	if OS.has_feature("android"):
-		visible_chunk_radius = 1
 	var config := ConfigFile.new()
-	if config.load("user://clareira-menu.cfg")==OK:
+	var loaded := config.load(MENU_OPTIONS_FILE)==OK
+	if OS.has_feature("android"):
+		mobile_profile = MOBILE_GRAPHICS.normalize(str(config.get_value("video","mobile_profile","auto")))
+		mobile_graphics.reset()
+		visible_chunk_radius = int(MOBILE_GRAPHICS.preset(mobile_profile)["radius"])
+		apply_mobile_graphics()
+	elif loaded:
 		visible_chunk_radius = clampi(int(config.get_value("video","chunk_radius",2)),1,4)
+
+func set_mobile_profile(mode: String) -> void:
+	if not OS.has_feature("android"):
+		return
+	mobile_profile = MOBILE_GRAPHICS.normalize(mode)
+	mobile_graphics.reset()
+	mobile_sample_elapsed = 0.0
+	var previous_radius := visible_chunk_radius
+	visible_chunk_radius = int(MOBILE_GRAPHICS.preset(mobile_profile)["radius"])
+	var config := ConfigFile.new()
+	config.load(MENU_OPTIONS_FILE)
+	config.set_value("video","mobile_profile",mobile_profile)
+	if config.save(MENU_OPTIONS_FILE)!=OK:
+		push_warning("Nao foi possivel salvar o perfil grafico.")
+	apply_mobile_graphics()
+	if previous_radius!=visible_chunk_radius and is_instance_valid(player):
+		load_chunks()
+
+func mobile_profile_label() -> String:
+	if mobile_profile=="auto":
+		return "Auto: "+str(MOBILE_GRAPHICS.AUTO_NAMES[mobile_graphics.level])
+	return str(MOBILE_GRAPHICS.NAMES[MOBILE_GRAPHICS.MODES.find(mobile_profile)])
+
+func apply_mobile_graphics() -> void:
+	var settings := MOBILE_GRAPHICS.preset(mobile_profile,mobile_graphics.level)
+	Engine.max_fps = int(settings["fps"])
+	# Bilinear funciona tambem no renderer Compatibility; HUD continua em 2D.
+	get_viewport().scaling_3d_scale = float(settings["scale"])
+	if is_instance_valid(npc_sun):
+		npc_sun.shadow_enabled = bool(settings["shadows"])
+		npc_sun.directional_shadow_max_distance = float(settings["shadow_distance"])
+	mobile_visual_density = float(settings["density"])
+	refresh_mobile_understory()
+
+func refresh_mobile_understory() -> void:
+	if not is_instance_valid(player):
+		return
+	var center := chunk_from_position(player.global_position)
+	for key: Vector2i in chunks:
+		var chunk: Node3D = chunks[key]
+		apply_mobile_understory(chunk,key,center)
+
+func apply_mobile_understory(chunk: Node3D,key: Vector2i,center: Vector2i) -> void:
+	# Os setores permanentes/remotos mantem colisao, recursos e IA.
+	# So a cobertura de solo decorativa deixa de ser desenhada a distancia.
+	var distance := maxi(absi(key.x-center.x),absi(key.y-center.y))
+	var density := mobile_visual_density if distance<=visible_chunk_radius else 0.0
+	UNDERSTORY.apply_density(chunk,density)
+
+func update_mobile_auto(delta: float) -> void:
+	if not OS.has_feature("android") or mobile_profile!="auto":
+		return
+	if not moving or inventory or not pending_chunks.is_empty() or horizon_pending:
+		mobile_sample_elapsed = 0.0
+		mobile_graphics.pause_sampling()
+		return
+	mobile_sample_elapsed += minf(delta,0.25)
+	if mobile_sample_elapsed < 1.0:
+		return
+	mobile_sample_elapsed = 0.0
+	if mobile_graphics.sample(Engine.get_frames_per_second()):
+		apply_mobile_graphics()
 
 func set_render_distance(radius: int) -> void:
 	var next_radius := clampi(radius,1,4)
@@ -811,17 +882,32 @@ func load_chunks() -> void:
 		var urgent := initial_load or permanent.has(key)
 		for center: Vector2i in centers:
 			if maxi(absi(key.x-center.x),absi(key.y-center.y))<=1:
+				# No Android solo, nao gerar toda a borda distante no mesmo quadro.
+				# Setores a menos de 8 m continuam disponiveis imediatamente.
+				if OS.has_feature("android") and net_role=="solo" and not urgent:
+					var pos := player.global_position
+					var min_x := float(key.x*CHUNK)
+					var min_z := float(key.y*CHUNK)
+					var dx := maxf(maxf(min_x-pos.x,pos.x-(min_x+CHUNK)),0.0)
+					var dz := maxf(maxf(min_z-pos.z,pos.z-(min_z+CHUNK)),0.0)
+					if Vector2(dx,dz).length()>8.0:
+						continue
 				urgent = true
 				break
 		if urgent:
 			create_chunk(key)
 		else:
 			pending_chunks.append(key)
+	if OS.has_feature("android") and net_role=="solo":
+		var local_center: Vector2i = centers[0]
+		pending_chunks.sort_custom(func(a: Vector2i,b: Vector2i): return a.distance_squared_to(local_center)<b.distance_squared_to(local_center))
 	pending_horizon_center = centers[0]
 	horizon_pending = distant_horizon_center!=centers[0] or distant_horizon_radius!=visible_chunk_radius or not is_instance_valid(distant_horizon)
 	if initial_load:
 		refresh_distant_horizon(centers[0])
 		horizon_pending = false
+	if OS.has_feature("android"):
+		refresh_mobile_understory()
 
 func stream_next_chunk() -> void:
 	# No maximo um setor por quadro de renderizacao, nunca junto ao horizonte.
@@ -856,6 +942,8 @@ func update_performance_monitor() -> void:
 	var fps := int(Engine.get_frames_per_second())
 	var draws := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 	performance_label.text = "%d FPS | pico %.1f ms | %d quadros >33 ms\nCPU fisica %.1f / IA %.1f | setor %.1f / horizonte %.1f / save %.1f ms\nDraw calls %d | fila %d | sombras %s" % [fps,perf_frame_peak_ms,perf_slow_frames,perf_physics_peak_ms,perf_ai_peak_ms,perf_chunk_peak_ms,perf_horizon_peak_ms,perf_save_peak_ms,draws,pending_chunks.size(), "ON" if is_instance_valid(npc_sun) and npc_sun.shadow_enabled else "OFF"]
+	if OS.has_feature("android"):
+		performance_label.text += "\n"+mobile_profile_label()+" | escala 3D %d%%" % roundi(get_viewport().scaling_3d_scale*100.0)
 	perf_window_seconds = 0.0
 	perf_frame_peak_ms = 0.0
 	perf_slow_frames = 0
@@ -866,6 +954,7 @@ func update_performance_monitor() -> void:
 	perf_save_peak_ms = 0.0
 
 func _process(_delta: float) -> void:
+	update_mobile_auto(_delta)
 	update_performance_monitor()
 	stream_next_chunk()
 	var scan: bool = is_instance_valid(medieval_menu) and medieval_menu.wants_lan_discovery() and net_role=="solo"
@@ -936,6 +1025,8 @@ func _create_chunk_content(key: Vector2i) -> void:
 			if absf(px-float(key.x*CHUNK+8))<11.0 and absf(pz-float(key.y*CHUNK+8))<11.0:
 				blocked_positions.append(Vector3(px,0,pz))
 	UNDERSTORY.populate_chunk(chunk,key,blocked_positions)
+	if OS.has_feature("android") and is_instance_valid(player):
+		apply_mobile_understory(chunk,key,chunk_from_position(player.global_position))
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(key)
 	for i in range(15):
@@ -4921,6 +5012,7 @@ func show_menu(starting_page: String = "home") -> void:
 		"active_world_id": world_storage.active_id,
 		"active_world_name": world_storage.active_name(),
 		"view_radius": visible_chunk_radius,
+		"mobile_profile": mobile_profile,
 		"controls_model": key_bindings,
 		"updater": updater.get_state()
 	}, {
@@ -4938,6 +5030,7 @@ func show_menu(starting_page: String = "home") -> void:
 		"toggle_coordinates": Callable(self,"toggle_coordinates"),
 		"install_update": Callable(self,"install_platform_update"),
 		"change_view_radius": Callable(self,"set_render_distance"),
+		"change_mobile_profile": Callable(self,"set_mobile_profile"),
 		"rebind_key": Callable(self,"rebind_player_key"),
 		"reset_keys": Callable(self,"restore_player_keys"),
 		"quit": func(): save_game(); get_tree().quit()

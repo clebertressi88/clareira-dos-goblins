@@ -158,6 +158,17 @@ static func populate_chunk(chunk: Node3D, key: Vector2i, avoid: Array = []) -> v
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk.add_child(mi)
 
+## Reduz apenas instancias decorativas; os objetos e a sequencia original sao intactos.
+static func apply_density(chunk: Node3D, density: float) -> void:
+	for child in chunk.get_children():
+		if child is MultiMeshInstance3D and str(child.name).begins_with("Cobertura_"):
+			var mm: MultiMesh = child.multimesh
+			if mm==null:
+				continue
+			var count := clampi(roundi(mm.instance_count*clampf(density,0.0,1.0)),0,mm.instance_count)
+			if mm.visible_instance_count!=count:
+				mm.visible_instance_count = count
+
 static func _stem(parent: Node3D, from: Vector3, to: Vector3, radius: float, m: Material) -> void:
 	WOOD.tapered(parent,from,to,radius,radius*0.35,m,5)
 
