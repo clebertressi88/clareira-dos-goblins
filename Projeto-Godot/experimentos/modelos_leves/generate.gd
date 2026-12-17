@@ -64,13 +64,20 @@ func build(kind: String, controller: GDScript, target: int) -> Dictionary:
 	if players.is_empty():
 		return {"ok":false,"reason":"animations missing"}
 	var animator := players[0] as AnimationPlayer
+	animator.speed_scale=1.0
 	for action in (["A000_Idle","A-02_Walking","A-01_Running","A219_Right_hand_Sword_Slash"] if kind=="goblin" else ["idle","walk","run","bite"]):
 		var clip := find_clip(animator,action)
 		if clip.is_empty():
 			return {"ok":false,"reason":"missing clip "+action}
 		animator.play(clip)
 		animator.advance(0.15)
+		if animator.current_animation_position<0.01:
+			return {"ok":false,"reason":"animation did not advance "+action}
 		animator.stop()
+	for node in original.find_children("*","AnimationPlayer",true,false):
+		var player := node as AnimationPlayer
+		player.stop()
+		player.speed_scale=1.0
 	if not save_model(original,DIR+"/"+kind+"_original.scn") or not save_model(lite,DIR+"/"+kind+"_leve.scn"):
 		return {"ok":false,"reason":"failed to save test scenes"}
 	original.free()
@@ -101,3 +108,4 @@ func _run() -> void:
 	file.close()
 	print("LIGHT MODELS OK ",JSON.stringify(report))
 	quit(0)
+
