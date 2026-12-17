@@ -1,7 +1,7 @@
 name: Compilar Clareira Android LAN
 on:
   push:
-    branches: [teste-android-lan-v12]
+    branches: [teste-android-lan-v12, teste-malhas-mobile-v1]
     paths:
       - 'Projeto-Godot/**'
       - '.github/workflows/publicar-android.yml'
@@ -11,7 +11,7 @@ permissions:
   statuses: write
 jobs:
   android:
-    if: github.ref == 'refs/heads/teste-android-lan-v12'
+    if: github.ref == 'refs/heads/teste-android-lan-v12' || github.ref == 'refs/heads/teste-malhas-mobile-v1'
     runs-on: [self-hosted, Windows, X64, clareira-goblins]
     timeout-minutes: 90
     concurrency:
@@ -176,6 +176,17 @@ jobs:
             Write-Host $log
             if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw "Falha no script $script" }
           }
+      - name: Gerar e validar malhas leves separadas
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://tests/bake_mobile_meshes.gd 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -notmatch 'MOBILE MESH BAKE OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Falha gerando malhas leves' }
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://tests/test_mobile_mesh_variants.gd 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -notmatch 'MOBILE MESH VARIANTS OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Falha validando as malhas leves' }
       - name: Testar vegetacao otimizada
         run: |
           $ErrorActionPreference = 'Continue'
@@ -236,7 +247,17 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $badging -notmatch 'arm64-v8a' -or $badging -notmatch 'br.com.clareiradosgoblins.lan' -or $badging -notmatch 'android.permission.INTERNET') { throw 'APK incorreto' }
           Write-Host $badging
           "$((Get-FileHash $apk -Algorithm SHA256).Hash.ToLowerInvariant())  Clareira-dos-Goblins-Android.apk" | Set-Content (Join-Path $dist 'SHA256-Android.txt') -Encoding ascii
+      - name: Guardar APK separado para teste de malhas
+        if: github.ref == 'refs/heads/teste-malhas-mobile-v1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clareira-Android-Malhas-Leves
+          path: |
+            dist/Clareira-dos-Goblins-Android.apk
+            dist/SHA256-Android.txt
+          if-no-files-found: error
       - name: Publicar somente na release Android experimental
+        if: github.ref == 'refs/heads/teste-android-lan-v12'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

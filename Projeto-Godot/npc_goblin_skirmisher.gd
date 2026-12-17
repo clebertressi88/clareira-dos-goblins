@@ -3,6 +3,8 @@ extends Node3D
 ## Toda a colisao, IA, inventario, rede e saves permanecem no main.gd.
 ## O asset original nao e modificado: o rig nativo conserva as 110 animacoes.
 const MODEL: PackedScene = preload("res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn")
+const MESH_VARIANTS := preload("res://mobile_mesh_variants.gd")
+var use_optimized_meshes := OS.has_feature("android")
 const CLIPS := {
 	"idle": "A000_Idle",
 	"walk": "A-02_Walking",
@@ -79,6 +81,8 @@ func install() -> bool:
 			if part.mesh.get_blend_shape_name(i) == "WeaponGrip":
 				_grip_meshes.append(part)
 				break
+	if use_optimized_meshes:
+		set_optimized_meshes(true)
 	_create_shield()
 	_create_npc_identifier()
 	_animation_player.animation_finished.connect(_on_animation_finished)
@@ -92,6 +96,11 @@ func install() -> bool:
 	set_meta("skeleton_ready", true)
 	set_meta("modelo_skirmisher", true)
 	return true
+
+## Alterna apenas os recursos de geometria; o Skeleton3D e os clips sao os mesmos.
+func set_optimized_meshes(enabled: bool) -> bool:
+	use_optimized_meshes = enabled
+	return MESH_VARIANTS.apply(_actor,"goblin",enabled)
 
 ## Prende um acessorio ao osso do tronco, em vez da raiz imovel do jogador.
 ## O BoneAttachment3D acompanha a pose calculada pelo AnimationPlayer.

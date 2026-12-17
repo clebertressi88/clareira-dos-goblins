@@ -3,6 +3,10 @@ extends Node3D
 const GOBLIN_RIG = preload("res://npc_goblin_skirmisher.gd")
 const WOLF_RIG = preload("res://dire_wolf_model.gd")
 const BACKPACK = preload("res://backpack_model.gd")
+const MESH_VARIANTS := preload("res://mobile_mesh_variants.gd")
+var use_lite := false
+var goblin_lite := false
+var wolf_lite := false
 
 var characters: Array[Node3D] = [] # Compatibilidade com ferramentas antigas.
 var goblin: Node3D
@@ -70,6 +74,7 @@ func _spawn_goblin() -> void:
 	goblin = GOBLIN_RIG.new()
 	goblin.name = "GoblinRig"
 	goblin_holder.add_child(goblin)
+	goblin.set("use_optimized_meshes",false)
 	goblin.call("set_variant","player")
 	if not bool(goblin.call("install")):
 		push_warning("Laboratorio: modelo atual do goblin nao carregou.")
@@ -84,6 +89,7 @@ func _spawn_second_goblin() -> void:
 	second_goblin = GOBLIN_RIG.new()
 	second_goblin.name = "GoblinRig"
 	second_goblin_holder.add_child(second_goblin)
+	second_goblin.set("use_optimized_meshes",false)
 	second_goblin.call("set_variant","talo")
 	if not bool(second_goblin.call("install")):
 		push_warning("Laboratorio: segundo goblin nao carregou.")
@@ -98,6 +104,7 @@ func _spawn_wolf() -> void:
 	wolf = WOLF_RIG.new()
 	wolf.name = "DireWolf"
 	wolf_holder.add_child(wolf)
+	wolf.set("use_optimized_meshes",false)
 	if not bool(wolf.call("install")):
 		# O modelo licenciado e carregado do arquivo local, se disponivel.
 		wolf_holder.remove_child(wolf)
@@ -111,10 +118,12 @@ func _refresh_wolf() -> void:
 	wolf = WOLF_RIG.new()
 	wolf.name = "DireWolf"
 	wolf_holder.add_child(wolf)
+	wolf.set("use_optimized_meshes",false)
 	if not bool(wolf.call("install")):
 		wolf_holder.remove_child(wolf)
 		wolf.queue_free()
 		wolf = null
+	_set_mesh_quality(use_lite)
 	_set_view(group_mode)
 
 func _pick_wolf() -> void:
@@ -189,6 +198,13 @@ func _build_ui() -> void:
 	_button(selector,"🐺 Lobo",_set_view.bind("wolf"))
 	_button(selector,"♟ + 🐺 Grupo",_set_view.bind("group"))
 	_button(selector,"♟♟ Dois goblins",_set_view.bind("goblins"))
+	content.add_child(HSeparator.new())
+	_heading(content,"COMPARAR MALHAS")
+	var meshes := GridContainer.new()
+	meshes.columns = 2
+	content.add_child(meshes)
+	_button(meshes,"Original",_set_mesh_quality.bind(false))
+	_button(meshes,"Leve (teste)",_set_mesh_quality.bind(true))
 	content.add_child(HSeparator.new())
 	_heading(content,"ANIMACOES")
 	var motions := GridContainer.new()
@@ -329,11 +345,23 @@ func _backpack() -> void:
 		bag.visible = bag_on
 	_update_status()
 
+func _set_mesh_quality(enabled: bool) -> void:
+	use_lite = enabled
+	goblin_lite = false
+	wolf_lite = false
+	if is_instance_valid(goblin):
+		goblin_lite = bool(goblin.call("set_optimized_meshes",enabled)) and enabled
+	if is_instance_valid(second_goblin):
+		second_goblin.call("set_optimized_meshes",enabled)
+	if is_instance_valid(wolf):
+		wolf_lite = bool(wolf.call("set_optimized_meshes",enabled)) and enabled
+	_update_status()
+
 func _update_status() -> void:
 	if not is_instance_valid(status_label):
 		return
 	var model_state := "Lobo carregado" if is_instance_valid(wolf) else "Lobo nao encontrado: carregar ZIP/GLB local"
-	status_label.text = "Visualizacao: %s\nMovimento: %s\n%s\nMundos salvos preservados." % [group_mode,motion,model_state]
+	status_label.text = "Visualizacao: %s\nMovimento: %s\n%s\nGoblin: %s\nLobo: %s\nMundos salvos preservados." % [group_mode,motion,model_state,MESH_VARIANTS.description("goblin",goblin_lite),MESH_VARIANTS.description("wolf",wolf_lite)]
 
 func _process(dt: float) -> void:
 	if is_instance_valid(goblin):

@@ -1,6 +1,9 @@
 extends Node3D
 ## Dire Wolf por Literock Studios. Somente visual; IA e colisoes ficam no main.
 ## O asset licenciado nao e redistribuido no repositorio publico.
+const MESH_VARIANTS := preload("res://mobile_mesh_variants.gd")
+var use_optimized_meshes := OS.has_feature("android")
+var _mesh_actor: Node3D
 static var cached_scene: PackedScene
 var animation_player: AnimationPlayer
 static var selected_asset := ""
@@ -139,9 +142,16 @@ func install() -> bool:
 	orientation.scale = Vector3.ONE * 0.70
 	add_child(orientation)
 	orientation.add_child(instance)
+	_mesh_actor = instance
+	if use_optimized_meshes:
+		set_optimized_meshes(true)
 	attack_clip = _clip("bite")
 	_play("idle_loop", true)
 	return true
+
+func set_optimized_meshes(enabled: bool) -> bool:
+	use_optimized_meshes = enabled
+	return MESH_VARIANTS.apply(_mesh_actor,"wolf",enabled)
 
 func _clip(action: String) -> String:
 	if not is_instance_valid(animation_player):
