@@ -74,7 +74,16 @@ func _run() -> void:
 	var spawn: Vector3=game.call("safe_spawn")
 	var cell := Vector3i(floori(spawn.x),floori(spawn.y),floori(spawn.z))
 	if game.call("block_at",cell)!=0 or game.call("block_at",cell+Vector3i.UP)!=0 or game.call("block_at",cell+Vector3i.DOWN)==0:
-		printerr("VOXEL FAIL: safe spawn")
+		printerr("VOXEL FAIL: safe spawn, teleport command")
+		quit(1)
+		return
+	if game.call("execute_command","/tp 5 20 10")!="":
+		printerr("VOXEL FAIL: teleport valid")
+		quit(1)
+		return
+	var player_body: CharacterBody3D=game.get("player")
+	if floori(player_body.position.x)!=5 or floori(player_body.position.y)!=20 or floori(player_body.position.z)!=10 or game.call("execute_command","/tp 0 -12 0")=="" or game.call("execute_command","/tp 500 3 0")=="" or game.call("execute_command","/spawn")!="":
+		printerr("VOXEL FAIL: teleport safe bounds")
 		quit(1)
 		return
 	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots, distinct grass/dirt texture, safe spawn")
