@@ -4,13 +4,15 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 6
+const PROTOCOL := 7
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
 const ORIENTED := STORE.ORIENTED
 var orientations: Dictionary={}
 var shared_chests: Dictionary={}
+var shared_furnaces: Dictionary={}
+var furnace_tick:=0.0
 const ITEMS := STORE.ITEMS
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
 const MAX_EDITS := STORE.MAX_EDITS
@@ -100,6 +102,8 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				_set_turn(Vector3i(int(row[0]),int(row[1]),int(row[2])),int(row[3]))
 			for row in data.get("chests",[]):
 				_chest_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),row[3])
+			for row in data.get("furnaces",[]):
+				_furnace_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),float(row[3]),int(row[4]))
 			for row in data["crops"]: game.crop_growth[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
 			game.day_clock=float(data["day_clock"])
 			_rebuild_snapshot()
@@ -187,8 +191,12 @@ func save_now() -> bool:
 	for cell: Vector3i in orientations: turns.append([cell.x,cell.y,cell.z,int(orientations[cell])])
 	var chests: Array=[]
 	for cell: Vector3i in shared_chests: chests.append([cell.x,cell.y,cell.z,STORE.inventory_rows(shared_chests[cell])])
+	var furnaces: Array=[]
+	for cell: Vector3i in shared_furnaces:
+		var f:Dictionary=shared_furnaces[cell]
+		furnaces.append([cell.x,cell.y,cell.z,float(f["remaining"]),int(f["output"])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces}
 	if not STORE.write_atomic(world_path,data):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -310,6 +318,9 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell])])
 	_snapshot_crops.rpc_id(id,crops)
 	for cell: Vector3i in shared_chests: _chest_sync.rpc_id(id,cell,STORE.inventory_rows(shared_chests[cell]))
+	for cell: Vector3i in shared_furnaces:
+		var f:Dictionary=shared_furnaces[cell]
+		_furnace_sync.rpc_id(id,cell,float(f["remaining"]),int(f["output"]))
 	_snapshot_end.rpc_id(id,pvp,record,float(game.day_clock))
 	_host_count_status()
 	_refresh_capacity()
@@ -385,6 +396,10 @@ func _process(dt: float) -> void:
 		if connect_timer>20.0 and status.begins_with("LAN: conectando"): status="LAN: tempo de conexão esgotado. Use /lan sair e confira a rede."
 	if not ready_for_play: return
 	if hosting:
+		furnace_tick+=dt
+		if furnace_tick>=.25:
+			_advance_shared_furnaces(furnace_tick)
+			furnace_tick=0.0
 		save_timer+=dt
 		crop_timer+=dt
 		if crop_timer>=1.0:
@@ -543,6 +558,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 		return
 	if placing and kind in ORIENTED: return
 	if not placing and old==30 and shared_chests.has(cell): return
+	if not placing and old==31 and shared_furnaces.has(cell): return
 	var next:=0
 	var stock_kind:=old
 	var delta:=1
@@ -703,6 +719,54 @@ func _chest_sync(cell: Vector3i,rows: Array) -> void:
 	else: shared_chests[cell]=items
 	if game.has_method("lan_apply_chest_state"): game.lan_apply_chest_state(cell,rows)
 
+func request_furnace(cell: Vector3i,start: bool,raw: int=0,fuel: int=0) -> void:
+	if not ready_for_play: return
+	if hosting: _apply_furnace_request(1,cell,start,raw,fuel)
+	else: _furnace_request.rpc_id(1,cell,start,raw,fuel)
+
+@rpc("any_peer","call_remote","reliable")
+func _furnace_request(cell: Vector3i,start: bool,raw: int,fuel: int) -> void:
+	if multiplayer.is_server(): _apply_furnace_request(multiplayer.get_remote_sender_id(),cell,start,raw,fuel)
+
+func _apply_furnace_request(id: int,cell: Vector3i,start: bool,raw: int,fuel: int) -> void:
+	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=31: return
+	if start:
+		var output:=36 if raw==5 else 43 if raw==41 else 0
+		if output==0 or fuel not in [10,36,40] or shared_furnaces.has(cell) or shared_furnaces.size()>=STORE.MAX_FURNACES: return
+		var inv:Dictionary=inventories[id]
+		if int(inv.get(raw,0))<1 or int(inv.get(fuel,0))<1: return
+		# Both ingredients are distinct, validated before the first mutation.
+		if not _stock_add(id,raw,-1): return
+		if not _stock_add(id,fuel,-1):
+			_stock_add(id,raw,1)
+			return
+		_broadcast_furnace(cell,5.0,output)
+	else:
+		if not shared_furnaces.has(cell): return
+		var state:Dictionary=shared_furnaces[cell]
+		if float(state["remaining"])>0.0 or not _stock_add(id,int(state["output"]),1): return
+		_broadcast_furnace(cell,0.0,0)
+	_send_stock(id)
+
+func _advance_shared_furnaces(dt: float) -> void:
+	for cell: Vector3i in shared_furnaces.keys():
+		var f:Dictionary=shared_furnaces[cell]
+		var before:=float(f["remaining"])
+		if before<=0.0: continue
+		f["remaining"]=maxf(0.0,before-dt)
+		if float(f["remaining"])<=0.0: _broadcast_furnace(cell,0.0,int(f["output"]))
+
+func _broadcast_furnace(cell: Vector3i,remaining: float,output: int) -> void:
+	_furnace_sync(cell,remaining,output)
+	for peer: int in participants:
+		if peer!=1: _furnace_sync.rpc_id(peer,cell,remaining,output)
+
+@rpc("authority","call_remote","reliable")
+func _furnace_sync(cell: Vector3i,remaining: float,output: int) -> void:
+	if output==0: shared_furnaces.erase(cell)
+	else: shared_furnaces[cell]={"remaining":remaining,"output":output}
+	if game.has_method("lan_apply_furnace_state"): game.lan_apply_furnace_state(cell,remaining,output)
+
 @rpc("authority","call_remote","reliable")
 func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
 	_apply_block(cell,kind,id,stock_kind,delta)
@@ -726,6 +790,8 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var wood:=0
 	var planks:=0
 	var sticks:=0
+	var stones:=0
+	var fuel_items:=0
 	for kind in cells:
 		if not STORE.whole(kind,0,45): return Vector2i.ZERO
 		if int(kind)==0: continue
@@ -733,6 +799,8 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if int(kind)==5: wood+=1
 		if int(kind)==10: planks+=1
 		if int(kind)==11: sticks+=1
+		if int(kind)==3: stones+=1
+		if int(kind) in [36,40]: fuel_items+=1
 	if filled==1 and wood==1: return Vector2i(10,4)
 	if filled==2 and planks==2:
 		for index in range(n-cols):
@@ -742,7 +810,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 			for col in range(cols-1):
 				var index:=row*cols+col
 				if cells[index]==10 and cells[index+1]==10 and cells[index+cols]==10 and cells[index+cols+1]==10: return Vector2i(15,1)
-	if filled==2 and planks==1 and sticks==1: return Vector2i(32,4)
+	if filled==2 and sticks==1 and (planks==1 or fuel_items==1): return Vector2i(32,4)
 	if n==9 and filled==6 and planks==4 and sticks==2:
 		for row in range(2):
 			var off:=row*3
@@ -755,6 +823,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 			var off:=row*3
 			if cells.slice(off,off+6)==[11,10,11,11,10,11]: return Vector2i(27,1)
 	if n==9 and filled==8 and planks==8 and cells[4]==0: return Vector2i(30,1)
+	if n==9 and filled==8 and stones==8 and cells[4]==0: return Vector2i(31,1)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
