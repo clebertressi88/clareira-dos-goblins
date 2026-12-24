@@ -59,6 +59,15 @@ func check(good: bool,reason: String) -> bool:
 	quit(1)
 	return false
 
+# Test fixture walks to the actual grounded loot, then returns to its prior
+# position so the rest of the original construction/PvP assertions stay valid.
+func collect_near(guest: Node,cell: Vector3i) -> void:
+	var prior: Vector3=guest.game.player.position
+	guest.game.player.position=Vector3(cell)+Vector3(.5,.2,.5)
+	await create_timer(1.0).timeout
+	guest.game.player.position=prior
+	await create_timer(.25).timeout
+
 func run() -> void:
 	var smooth:=LAN.new()
 	root.add_child(smooth)
@@ -116,7 +125,9 @@ func run() -> void:
 	var mine:=Vector3i(1,-1,0)
 	client_lan.request_block(false,mine,2)
 	await create_timer(.25).timeout
-	if not check(host.changes.get(mine)==0 and client.changes.get(mine)==0 and client.inventory.get(2)==1 and not host.inventory.has(2),"confirmed mining and private stock"): return
+	if not check(host.changes.get(mine)==0 and client.changes.get(mine)==0 and not client.inventory.has(2) and host_lan.ground_item_total==1,"confirmed mining creates uncollected material"): return
+	await collect_near(client_lan,mine)
+	if not check(client.inventory.get(2)==1 and not host.inventory.has(2),"walking pickup and private stock"): return
 	var place:=Vector3i(2,0,2)
 	client_lan.request_block(true,place,2)
 	await create_timer(.25).timeout
@@ -127,6 +138,7 @@ func run() -> void:
 	if not check(not host.changes.has(extra) and not client.changes.has(extra),"no stock duplication"): return
 	client_lan.request_block(false,wood,5)
 	await create_timer(.25).timeout
+	await collect_near(client_lan,wood)
 	client_lan.request_craft([5,0,0,0])
 	await create_timer(.25).timeout
 	if not check(client.craft_ok and int(client.inventory.get(5,0))==0 and int(client.inventory.get(10,0))==4 and not host.inventory.has(10),"authoritative planks recipe"): return
@@ -138,6 +150,7 @@ func run() -> void:
 	if not check(not client.craft_ok and int(client.inventory.get(10,0))==0,"reject recipe without ingredients"): return
 	client_lan.request_block(false,grass,1)
 	await create_timer(.25).timeout
+	await collect_near(client_lan,grass)
 	if not check(int(client.inventory.get(44,0))==1,"grass gives network seed"): return
 	var crop:=Vector3i(4,0,1)
 	client_lan.request_crop(true,crop)
