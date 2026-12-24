@@ -273,13 +273,36 @@ func _run() -> void:
 		printerr("VOXEL FAIL: apple healing")
 		quit(1)
 		return
+	var drop_id:=int(game.get("next_apple_id"))
+	game.set("selected",3)
+	game.set("stone_count",3)
+	if not game.call("drop_selected") or int(game.get("stone_count"))!=2 or int(game.get("drop_kinds")[drop_id])!=3:
+		printerr("VOXEL FAIL: dropping one block")
+		quit(1)
+		return
+	player_body.position=game.get("apple_drops")[drop_id]
+	game.call("update_apples",.01)
+	if int(game.get("stone_count"))!=2:
+		printerr("VOXEL FAIL: immediate pickup of dropped item")
+		quit(1)
+		return
+	game.get("drop_lifetime")[drop_id]=.01
+	game.call("update_apples",.02)
+	if game.get("apple_drops").has(drop_id):
+		printerr("VOXEL FAIL: dropped item expiration")
+		quit(1)
+		return
+	if game.get("sprout_mesh").get_surface_count()!=1:
+		printerr("VOXEL FAIL: sapling mesh")
+		quit(1)
+		return
 	var sprout_cell:=Vector3i(12,12,12)
 	edits[sprout_cell+Vector3i.DOWN]=2
 	game.set("sapling_count",1)
 	game.call("refresh_inventory")
 	var grid: GridContainer=game.get("inventory_items")
 	if grid.columns!=4 or grid.get_child_count()!=12 or grid.get_child(0).get_child_count()!=1:
-		printerr("VOXEL FAIL: circular inventory grid")
+		printerr("VOXEL FAIL: circular inventory grid, sapling mesh, item dropping and expiry")
 		quit(1)
 		return
 	var preserved_apples:=int(game.get("apple_count"))
