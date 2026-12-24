@@ -109,6 +109,16 @@ var hit_text := ""
 var hud_timer := 0.0
 var selected := GRASS
 var target_text := "—"
+var goblin: CharacterBody3D
+var goblin_target := Vector3.ZERO
+var goblin_clock := 0.0
+var goblin_rethink := 0.0
+var goblin_head: Node3D
+var goblin_arms: Array[Node3D] = []
+var goblin_legs: Array[Node3D] = []
+var goblin_elbows: Array[Node3D] = []
+var goblin_knees: Array[Node3D] = []
+const GOBLIN_MODEL = preload("res://goblin.glb")
 var hotbar: Control
 const HOTBAR = preload("res://hotbar.gd")
 var pause_panel: PanelContainer
@@ -997,7 +1007,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.29"
+	title.text="Clareira Voxel 0.1.30"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1288,7 +1298,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.29"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.30"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1363,6 +1373,7 @@ void fragment() {
 	player.add_child(camera)
 	add_child(player)
 	player.position=safe_spawn()
+	setup_goblin()
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
 	water_overlay=ColorRect.new()
@@ -1440,6 +1451,97 @@ func crossed_water(from: Vector3,to: Vector3) -> bool:
 func swim_vertical_target(rising: bool,fast_dive: bool) -> float:
 	if rising: return 2.8
 	return -4.0 if fast_dive else -2.0
+
+func goblin_ground(cell: Vector3i) -> bool:
+	return solid_at(cell)!=AIR and block_at(cell+Vector3i.UP)==AIR and block_at(cell+Vector3i.UP*2)==AIR
+
+func goblin_spawn() -> Vector3:
+	for radius in range(5,15):
+		for z in range(-radius,radius+1):
+			for x in range(-radius,radius+1):
+				if maxi(absi(x),absi(z))!=radius: continue
+				var y:=height_at(x,z)
+				var cell:=Vector3i(x,y,z)
+				if not goblin_ground(cell): continue
+				for d: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
+					if goblin_ground(cell+d):
+						return Vector3(cell)+Vector3(.5,1.04,.5)
+	return safe_spawn()+Vector3(2,0,0)
+
+func setup_goblin() -> void:
+	goblin=CharacterBody3D.new()
+	goblin.name="GoblinTeste"
+	goblin.collision_layer=2
+	goblin.collision_mask=1
+	var collider:=CollisionShape3D.new()
+	var capsule:=CapsuleShape3D.new()
+	capsule.radius=.29
+	capsule.height=1.62
+	collider.shape=capsule
+	collider.position.y=.81
+	goblin.add_child(collider)
+	var model: Node3D=GOBLIN_MODEL.instantiate()
+	goblin.add_child(model)
+	goblin_head=model.find_child("Cabeca_girar",true,false) as Node3D
+	for suffix in ["E","D"]:
+		goblin_arms.append(model.find_child("Braco_"+suffix,true,false) as Node3D)
+		goblin_legs.append(model.find_child("Perna_"+suffix,true,false) as Node3D)
+		goblin_elbows.append(model.find_child("Cotovelo_"+suffix,true,false) as Node3D)
+		goblin_knees.append(model.find_child("Joelho_"+suffix,true,false) as Node3D)
+	add_child(goblin)
+	goblin.position=goblin_spawn()
+	goblin_target=goblin.position
+	goblin_rethink=0
+
+func goblin_choose_destination() -> void:
+	var base:=Vector3i(floori(goblin.position.x),floori(goblin.position.y-.08),floori(goblin.position.z))
+	var dirs: Array[Vector3i]=[Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]
+	dirs.shuffle()
+	for d in dirs:
+		var q:=base+d
+		if not goblin_ground(q) or not chunks.has(sector_at(q)): continue
+		goblin_target=Vector3(q)+Vector3(.5,1.04,.5)
+		goblin_rethink=1.3
+		return
+	goblin_target=goblin.position
+	goblin_rethink=.6
+
+func animate_goblin(dt: float,walking: bool) -> void:
+	if not is_instance_valid(goblin_head): return
+	if walking: goblin_clock+=dt*9.0
+	for i in range(2):
+		var stride:=sin(goblin_clock+float(i)*PI) if walking else 0.0
+		if is_instance_valid(goblin_arms[i]): goblin_arms[i].rotation.x=lerpf(goblin_arms[i].rotation.x,-stride*.42,minf(1.,dt*15.))
+		if is_instance_valid(goblin_legs[i]): goblin_legs[i].rotation.x=lerpf(goblin_legs[i].rotation.x,stride*.48,minf(1.,dt*15.))
+		if is_instance_valid(goblin_elbows[i]): goblin_elbows[i].rotation.x=-.15-.13*maxf(0.,-stride)
+		if is_instance_valid(goblin_knees[i]): goblin_knees[i].rotation.x=-.15*maxf(0.,stride)
+	var to_player:=player.position-goblin.position
+	var yaw:=clampf(wrapf(atan2(to_player.x,to_player.z)-goblin.rotation.y,-PI,PI),-.65,.65)
+	goblin_head.rotation.y=lerp_angle(goblin_head.rotation.y,yaw,minf(1.,dt*4.))
+
+func advance_goblin(dt: float) -> void:
+	if not is_instance_valid(goblin): return
+	var nearby:=goblin.position.distance_to(player.position)<36.0
+	goblin.visible=nearby
+	if not nearby: return
+	if goblin.position.y<MIN_Y-8:
+		goblin.position=goblin_spawn()
+		goblin_target=goblin.position
+		goblin.velocity=Vector3.ZERO
+		goblin_rethink=0.0
+	goblin_rethink-=dt
+	if goblin_rethink<=0.0 or Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12:
+		goblin_choose_destination()
+	var delta:=goblin_target-goblin.position
+	delta.y=0.0
+	var moving:=delta.length()>.12
+	var dir:=delta.normalized() if moving else Vector3.ZERO
+	goblin.velocity.x=dir.x*1.2
+	goblin.velocity.z=dir.z*1.2
+	goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
+	if moving: goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(dir.x,dir.z),minf(1.,dt*8.))
+	goblin.move_and_slide()
+	animate_goblin(dt,moving and goblin.get_real_velocity().length()>.15)
 
 func _physics_process(dt: float) -> void:
 	if not is_instance_valid(player) or menu_open or command_open or inventory_open:
@@ -1521,6 +1623,7 @@ func _physics_process(dt: float) -> void:
 	advance_water(dt)
 	update_apples(dt)
 	advance_plantings(dt)
+	advance_goblin(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
 		ensure_near(player.position)
@@ -1619,7 +1722,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.29\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.30\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()

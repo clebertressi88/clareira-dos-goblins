@@ -6,6 +6,18 @@ func _run() -> void:
 	var game := scene.instantiate()
 	root.add_child(game)
 	await physics_frame
+	var goblin: CharacterBody3D=game.get("goblin")
+	var limbs: Array=game.get("goblin_arms")
+	if not is_instance_valid(goblin) or not is_instance_valid(game.get("goblin_head")) or limbs.size()!=2 or not is_instance_valid(limbs[0]) or not is_instance_valid(limbs[1]):
+		printerr("VOXEL FAIL: imported goblin model/pivots")
+		quit(1)
+		return
+	game.call("animate_goblin",.1,true)
+	if absf(limbs[0].rotation.x)<.01:
+		printerr("VOXEL FAIL: goblin walk animation")
+		quit(1)
+		return
+	print("GOBLIN OK: imported mesh and articulated movement")
 	var chunks: Dictionary = game.get("chunks")
 	if chunks.size()!=49:
 		printerr("VOXEL FAIL: chunk count")
