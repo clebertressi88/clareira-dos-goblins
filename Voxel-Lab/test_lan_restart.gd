@@ -66,11 +66,20 @@ func run() -> void:
 		return
 	if first:
 		if host:
+			var host_prior: Vector3=game.player.position
 			lan.call("request_block",false,host_cell,1)
-			if game.call("block_at",host_cell)!=0 or int(game.call("stock",1))<1:
-				fail("host excavation not committed")
+			if game.call("block_at",host_cell)!=0 or int(game.call("stock",1))!=0:
+				fail("host excavation not committed as a ground drop")
 				return
-			await create_timer(.2).timeout
+			game.player.position=Vector3(host_cell)+Vector3(.5,.2,.5)
+			for i in range(25):
+				if int(game.call("stock",1))>=1: break
+				await create_timer(.1).timeout
+			if int(game.call("stock",1))<1:
+				fail("host walking pickup failed")
+				return
+			game.player.position=host_prior
+			await create_timer(.25).timeout
 			game.get("player").rotation.y=PI*.5
 			await create_timer(.2).timeout
 			if not bool(lan.call("_stock_add",1,24,1)):
@@ -228,9 +237,18 @@ func run() -> void:
 			for i in range(30):
 				if game.call("block_at",guest_cell)==0: break
 				await create_timer(.1).timeout
-			if game.call("block_at",guest_cell)!=0 or int(game.call("stock",1))<1:
-				fail("visitor edit and stock not confirmed")
+			if game.call("block_at",guest_cell)!=0 or int(game.call("stock",1))!=0:
+				fail("visitor edit and uncollected material not confirmed")
 				return
+			game.player.position=Vector3(guest_cell)+Vector3(.5,.2,.5)
+			for i in range(25):
+				if int(game.call("stock",1))>=1: break
+				await create_timer(.1).timeout
+			if int(game.call("stock",1))<1:
+				fail("visitor pickup not confirmed")
+				return
+			game.player.position=guest_pose
+			await create_timer(.25).timeout
 			lan.call("begin_leave")
 			for i in range(30):
 				if bool(lan.get("leave_finished")): break
