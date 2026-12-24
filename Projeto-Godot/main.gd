@@ -3305,19 +3305,19 @@ func rustic_finish(parent: StaticBody3D, surfaces: Array, mesh_name: String) -> 
 # Uma tabua de cinco vertices com ponta irregular, sem adicionar colisao.
 func rustic_plank(surface: SurfaceTool, left: float, right: float, bottom: float, top: float, rng: RandomNumberGenerator) -> void:
 	var width := right-left
-	var inset := minf(.013,width*.05)
+	var inset := minf(.021,width*.075)
 	var x0 := left+inset
 	var x1 := right-inset
-	var skew := rng.randf_range(-inset,inset)
-	var z := rng.randf_range(-.014,.014)
-	var thickness := rng.randf_range(.125,.155)
-	var cut := minf(.085,(top-bottom)*.12)
-	var h0 := top-rng.randf_range(.005,cut)
-	var h1 := top-rng.randf_range(.005,cut)
-	var hm := top-rng.randf_range(.012,cut)
+	var skew := rng.randf_range(-inset*1.30,inset*1.30)
+	var z := rng.randf_range(-.032,.032)
+	var thickness := rng.randf_range(.115,.175)
+	var cut := minf(.17,(top-bottom)*.16)
+	var h0 := top-rng.randf_range(.008,cut)
+	var h1 := top-rng.randf_range(.008,cut)
+	var hm := top-rng.randf_range(.018,cut)
 	var poly := PackedVector2Array([Vector2(x0,bottom),Vector2(x1,bottom),Vector2(x1+skew,h1),Vector2(lerpf(x0,x1,.54)+skew,hm),Vector2(x0+skew,h0)])
 	var triangles := Geometry2D.triangulate_polygon(poly)
-	var tone := rng.randf_range(.79,1.0)
+	var tone := rng.randf_range(.65,1.06)
 	surface.set_color(Color(tone,tone*.98,tone*.95))
 	for front in [true,false]:
 		var normal := Vector3.BACK if front else Vector3.FORWARD
@@ -3345,7 +3345,7 @@ func rustic_plank_zone(surface: SurfaceTool, left: float, right: float, bottom: 
 	var widths: Array[float] = []
 	var total := 0.0
 	for i in range(count):
-		var width := rng.randf_range(.76,1.24)
+		var width := rng.randf_range(.52,1.48)
 		widths.append(width)
 		total += width
 	var x := left
