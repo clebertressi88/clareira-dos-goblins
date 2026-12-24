@@ -226,7 +226,7 @@ func advance(dt: float) -> void:
 			direction=Vector3.ZERO
 			if float(entry["attack"])<=0.0 and clear_attack(body,player):
 				entry["attack"]=1.35
-				game.call("apply_damage",8,"Ataque de lobo")
+				game.call("apply_combat_damage",8,body.position,"Ataque de lobo")
 		var ahead:=body.position+direction*.45
 		var foot:=Vector3i(floori(ahead.x),floori(ahead.y+.05),floori(ahead.z))
 		var next_kind: int=game.call("block_at",foot)
