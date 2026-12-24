@@ -17,6 +17,8 @@ jobs:
     defaults:
       run:
         shell: powershell
+    steps:
+      - uses: actions/checkout@v4
       - name: Preparar Godot 4.7.2 Windows e export templates
         run: |
           $ErrorActionPreference = 'Stop'
