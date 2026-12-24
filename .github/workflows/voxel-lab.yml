@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   lab:
-    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    runs-on: windows-latest # fallback temporario: runner proprio indisponivel
     timeout-minutes: 15
     concurrency:
       group: clareira-voxel-lab
