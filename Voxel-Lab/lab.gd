@@ -9,7 +9,7 @@ const MAX_X := 32
 const MIN_Z := -32
 const MAX_Z := 32
 const MIN_Y := -12
-const MAX_Y := 8
+const MAX_Y := 24
 const AIR := 0
 const GRASS := 1
 const DIRT := 2
@@ -37,6 +37,15 @@ var look_pitch := 0.0
 var mesh_ms := 0.0
 var hit_text := ""
 var hud_timer := 0.0
+var selected := GRASS
+var hotbar: Label
+var pause_panel: PanelContainer
+var update_label: Label
+var install_button: Button
+var updater: Node
+var menu_open := false
+const SAVE_PATH := "user://voxel_lab_save.json"
+const UPDATER = preload("res://updater.gd")
 
 func height_at(x: int,z: int) -> int:
 	return 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
@@ -99,13 +108,19 @@ func build_sector(key: Vector2i) -> void:
 					var v: Vector3 = face[2]
 					var center := Vector3(p)+Vector3.ONE*.5+normal*.5
 					var corners: Array[Vector3] = [center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
+					var texture_kind := kind
 					var color: Color = COLORS[kind]
 					if kind==GRASS and n.y<=0:
 						color = COLORS[DIRT]
+						texture_kind = DIRT
 					var variation := 0.91+float(absi(hash(p))%19)*.01
 					st.set_color(color*Color(variation,variation,variation,1.0))
 					st.set_normal(normal)
 					for index in [0,2,1,0,3,2]:
+						var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
+						var tex_u := (float(texture_kind-1)*16.0+0.5+uv[index].x*15.0)/64.0
+						var tex_v := (0.5+uv[index].y*15.0)/16.0
+						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
 					faces+=1
 	if faces==0:
@@ -118,26 +133,172 @@ func build_sector(key: Vector2i) -> void:
 	mesh_ms=float(Time.get_ticks_usec()-start)/1000.0
 	body.set_meta("faces",faces)
 
-func dig_block(p: Vector3i) -> int:
-	var kind := block_at(p)
-	if kind==AIR or kind==BEDROCK:
-		return AIR
-	changes[p]=AIR
+func rebuild_around(p: Vector3i) -> void:
 	var keys: Dictionary = {sector_at(p):true}
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
 		keys[sector_at(p+Vector3i(offset))]=true
 	for key: Vector2i in keys:
 		if chunks.has(key):
 			build_sector(key)
+func dig_block(p: Vector3i) -> int:
+	var kind := block_at(p)
+	if kind==AIR or kind==BEDROCK:
+		return AIR
+	changes[p]=AIR
+	rebuild_around(p)
 	match kind:
 		DIRT: dirt_count+=1
 		STONE: stone_count+=1
 		GRASS: grass_count+=1
 	return kind
 
+func stock(kind: int) -> int:
+	match kind:
+		GRASS: return grass_count
+		DIRT: return dirt_count
+		STONE: return stone_count
+	return 0
+
+func place_block(p: Vector3i, kind: int) -> bool:
+	if kind<GRASS or kind>STONE or stock(kind)<=0 or block_at(p)!=AIR:
+		return false
+	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
+		return false
+	if is_instance_valid(player):
+		var bounds := AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
+		if bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
+			return false
+	changes[p]=kind
+	match kind:
+		GRASS: grass_count-=1
+		DIRT: dirt_count-=1
+		STONE: stone_count-=1
+	rebuild_around(p)
+	return true
+
+func make_texture() -> ImageTexture:
+	var img := Image.create(64,16,false,Image.FORMAT_RGB8)
+	for k in range(4):
+		for y in range(16):
+			for x in range(16):
+				var v := 0.75+float(absi(hash(Vector3i(x,y,k)))%26)*.01
+				if k==0 and (x+y*3)%7==0: v*=.83
+				if k==1 and (x*3+y)%11==0: v*=.76
+				if k==2 and (x+2*y)%9==0: v*=.81
+				img.set_pixel(k*16+x,y,Color(v,v,v))
+	return ImageTexture.create_from_image(img)
+
+func make_menu(canvas: CanvasLayer) -> void:
+	var root := Control.new()
+	canvas.add_child(root)
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	hotbar=Label.new()
+	root.add_child(hotbar)
+	hotbar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	hotbar.offset_left=-300
+	hotbar.offset_right=300
+	hotbar.offset_top=-90
+	hotbar.offset_bottom=-10
+	hotbar.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	hotbar.add_theme_font_size_override("font_size",22)
+	hotbar.add_theme_color_override("font_outline_color",Color.BLACK)
+	hotbar.add_theme_constant_override("outline_size",6)
+	pause_panel=PanelContainer.new()
+	root.add_child(pause_panel)
+	pause_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	pause_panel.offset_left=-215
+	pause_panel.offset_right=215
+	pause_panel.offset_top=-145
+	pause_panel.offset_bottom=145
+	var box := VBoxContainer.new()
+	pause_panel.add_child(box)
+	var title := Label.new()
+	title.text="Clareira Voxel 0.1.2"
+	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var resume := Button.new()
+	resume.text="Voltar ao jogo"
+	resume.pressed.connect(func(): set_menu(false))
+	box.add_child(resume)
+	var check := Button.new()
+	check.text="Verificar atualizações"
+	check.pressed.connect(func(): updater.call("check_updates"))
+	box.add_child(check)
+	install_button=Button.new()
+	install_button.text="Baixar e instalar"
+	install_button.disabled=true
+	install_button.pressed.connect(func(): updater.call("download_and_install"))
+	box.add_child(install_button)
+	update_label=Label.new()
+	update_label.custom_minimum_size.x=380
+	update_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	update_label.text="Atualizações do laboratório"
+	box.add_child(update_label)
+	var quit_button := Button.new()
+	quit_button.text="Salvar e sair"
+	quit_button.pressed.connect(_save_and_quit)
+	box.add_child(quit_button)
+	pause_panel.hide()
+
+func set_menu(open: bool) -> void:
+	menu_open=open
+	pause_panel.visible=open
+	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+
+func on_update_state(state: Dictionary) -> void:
+	update_label.text=str(state.get("message",""))
+	install_button.disabled=str(state.get("phase",""))!="ready"
+
+func _save_and_quit() -> void:
+	if save_lab(): get_tree().quit()
+	else: update_label.text="Não foi possível salvar o laboratório."
+
+func install_update() -> void:
+	if not save_lab():
+		updater.call("abort_install","Não foi possível salvar o laboratório. Atualização cancelada.")
+		return
+	if updater.call("launch_installer"):
+		get_tree().quit()
+
+func save_lab() -> bool:
+	var entries: Array = []
+	for p: Vector3i in changes:
+		entries.append([p.x,p.y,p.z,changes[p]])
+	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
+	if file==null: return false
+	file.store_string(JSON.stringify({"edits":entries,"counts":[grass_count,dirt_count,stone_count]}))
+	file.flush()
+	return file.get_error()==OK
+
+func load_lab() -> void:
+	if DisplayServer.get_name()=="headless" or not FileAccess.file_exists(SAVE_PATH): return
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	if not data is Dictionary: return
+	var entries: Variant = data.get("edits",[])
+	if entries is Array:
+		for row in entries:
+			if not row is Array or row.size()!=4: continue
+			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			var kind := int(row[3])
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind>=AIR and kind<=STONE:
+				changes[p]=kind
+	var counts: Variant = data.get("counts",[])
+	if counts is Array and counts.size()==3:
+		grass_count=maxi(0,int(counts[0]))
+		dirt_count=maxi(0,int(counts[1]))
+		stone_count=maxi(0,int(counts[2]))
+
+func _notification(what: int) -> void:
+	if what==NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(player):
+		save_lab()
+
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.1"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.2"
 	material.vertex_color_use_as_albedo=true
+	material.albedo_texture=make_texture()
+	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	load_lab()
 	material.roughness=1.0
 	var environment := Environment.new()
 	environment.background_mode=Environment.BG_COLOR
@@ -184,6 +345,11 @@ func _ready() -> void:
 	cross.add_theme_font_size_override("font_size",28)
 	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	canvas.add_child(cross)
+	make_menu(canvas)
+	updater=UPDATER.new()
+	add_child(updater)
+	updater.connect("status_changed",on_update_state)
+	updater.connect("install_ready",install_update)
 	if not OS.has_feature("headless"):
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 	hud_update()
@@ -192,7 +358,7 @@ func movement_speed(running: bool) -> float:
 	return RUN_SPEED if running else WALK_SPEED
 
 func _physics_process(dt: float) -> void:
-	if not is_instance_valid(player):
+	if not is_instance_valid(player) or menu_open:
 		return
 	var move := Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): move.z-=1.0
@@ -221,12 +387,21 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not is_instance_valid(camera):
 		return
 	if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
-		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+		set_menu(not menu_open)
+		get_viewport().set_input_as_handled()
+		return
+	if menu_open:
+		return
+	if event is InputEventKey and event.pressed:
+		match event.keycode:
+			KEY_1: selected=GRASS
+			KEY_2: selected=DIRT
+			KEY_3: selected=STONE
 	if event is InputEventMouseMotion and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
 		player.rotate_y(-event.relative.x*.0025)
 		look_pitch=clampf(look_pitch-event.relative.y*.0025,-1.52,1.52)
 		camera.rotation.x=look_pitch
-	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT]:
 		if Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 			return
@@ -235,12 +410,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		var query := PhysicsRayQueryParameters3D.create(from,to,1,[player.get_rid()])
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
-			var point: Vector3 = hit.position-hit.normal*.015
+			var placing: bool = event.button_index==MOUSE_BUTTON_RIGHT
+			var point: Vector3 = hit.position+hit.normal*(.015 if placing else -.015)
 			var p := Vector3i(floori(point.x),floori(point.y),floori(point.z))
+			if placing:
+				hit_text="Bloco colocado!" if place_block(p,selected) else "Sem material ou espaço para colocar"
+				return
 			var result := dig_block(p)
 			hit_text="Coletou pedra!" if result==STONE else "Coletou terra/grama" if result!=AIR else "Camada de base não escavável"
 
 func hud_update() -> void:
 	if not is_instance_valid(hud):
 		return
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.1\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Clique: escavar | ESC: soltar mouse\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.2\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
+
+	if is_instance_valid(hotbar):
+		var parts: PackedStringArray = []
+		for k: int in [GRASS,DIRT,STONE]:
+			var name_text: String = ["","Grama","Terra","Pedra"][k]
+			var label_text := "%d %s: %d" % [k,name_text,stock(k)]
+			parts.append("[ "+label_text+" ]" if selected==k else label_text)
+		hotbar.text="  |  ".join(parts)+"\n1/2/3 selecionar • Clique direito colocar"
