@@ -99,6 +99,11 @@ func _run() -> void:
 	var leaf: Vector3i=record["leaves"][0]
 	for trunk: Vector3i in record["trunks"]:
 		game.call("dig_block",trunk)
+	game.call("advance_decay",.65)
+	if game.call("block_at",leaf)!=6:
+		printerr("VOXEL FAIL: leaves decay too fast")
+		quit(1)
+		return
 	game.call("advance_decay",.7)
 	if game.call("block_at",leaf)!=0:
 		printerr("VOXEL FAIL: gradual leaf decay")
