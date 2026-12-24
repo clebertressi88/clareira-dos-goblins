@@ -57,6 +57,23 @@ const ITEM_STONE_AXE := 20
 const ITEM_WOOD_SHOVEL := 21
 const ITEM_STONE_SHOVEL := 22
 const ITEM_STONE_SWORD := 23
+const ITEM_HELMET := 50
+const ITEM_CHESTPLATE := 51
+const ITEM_LEGGINGS := 52
+const ITEM_BOOTS := 53
+const ITEM_SHIELD := 54
+const ITEM_BOW := 55
+const ITEM_ARROW := 56
+const ARMOR_ITEMS := [ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS]
+const GEAR_ITEMS := [ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]
+var worn_armor: Dictionary={}
+var armor_buttons: Array[Button]=[]
+var arrow_count:=0
+var bow_cooldown:=0.0
+var bow_projectiles: Array[Dictionary]=[]
+var arrow_drop_mesh: ArrayMesh
+var shot_mesh:=BoxMesh.new()
+var shot_material:=StandardMaterial3D.new()
 const DOOR := 24
 const DOOR_OPEN := 25
 const WOOD_FENCE := 26
@@ -69,6 +86,10 @@ const TORCH := 32
 const DOOR_TOP := 33
 const DOOR_TOP_OPEN := 34
 const WOOD_STAIRS := 35
+const BED := 37
+const BED_HEAD := 38
+const NO_BED_SPAWN := Vector3i(0,-999,0)
+var bed_respawn := NO_BED_SPAWN
 const ITEM_CHARCOAL := 36
 var charcoal_count:=0
 var chest_contents: Dictionary={}
@@ -86,15 +107,15 @@ var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
 var charcoal_mesh:=BoxMesh.new()
 var charcoal_material:=StandardMaterial3D.new()
-const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS]
-const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS]
+const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED]
+const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD]
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
 var torch_cells: Dictionary={}
 var torch_lights: Dictionary={}
 var torch_timer:=0.0
 var dropped_structure_meshes: Dictionary={}
-const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD]
+const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]
 var tool_durability: Dictionary={}
 var dropped_tool_meshes: Dictionary={}
 var dropped_tool_material:=StandardMaterial3D.new()
@@ -244,6 +265,18 @@ var goblin_model: Node3D
 var goblin_target := Vector3.ZERO
 var goblin_clock := 0.0
 var goblin_idle_phase := 0.0
+const GOBLIN_SWING_TIME := .42
+var goblin_attack_pending := false
+var goblin_nav_clock := 0.0
+var goblin_failed_steps: Dictionary = {}
+var goblin_blocked_seconds := 0.0
+var goblin_route_waiting := false
+var goblin_jump_step := Vector3i.ZERO
+var goblin_jump_attempts := 0
+var goblin_exit_probe := Vector3.INF
+var goblin_swim_probe := Vector3.INF
+var goblin_swim_waypoint := Vector3.INF
+var goblin_swim_refresh := 0.0
 var mob_manager: Node3D
 const CREATURES = preload("res://creatures.gd")
 var goblin_health := 100
@@ -286,16 +319,56 @@ var command_panel: PanelContainer
 var command_entry: LineEdit
 var command_hint: Label
 const SAVE_PATH := "user://voxel_lab_save.json"
+const BIOMES_SAVE_PATH := "user://voxel_lab_biomas_save.json"
+var world_biomes := false
+var biome_save_compatible := true
+var biome_cache: Dictionary={}
+var dynamic_camps: Dictionary={}
+var camp_centers: Dictionary={}
+var mission_index := 0
+const BIOME_MISSIONS := [{"title":"Lenha para o acampamento","need":WOOD,"amount":8,"reward":ITEM_APPLE,"reward_amount":4},{"title":"Reparos de pedra","need":STONE,"amount":12,"reward":TORCH,"reward_amount":4},{"title":"Alimento para a viagem","need":ITEM_CARROT,"amount":4,"reward":ITEM_SAPLING,"reward_amount":4}]
 const UPDATER = preload("res://updater.gd")
 const LAN_SESSION = preload("res://lan_session.gd")
 var lan_mode := false
+var lan_exit_pending := false
 var lan: Node
 
+
+func active_save_path() -> String:
+	return BIOMES_SAVE_PATH if world_biomes else SAVE_PATH
+
+func biome_at(x: int,z: int) -> int:
+	# The classic profile always follows the original height, ore and tree generation.
+	if not world_biomes or (absi(x)<32 and absi(z)<32): return 0
+	var pos:=Vector2i(x,z)
+	if biome_cache.has(pos): return int(biome_cache[pos])
+	var warmth:=sin(float(x)*.007)+cos(float(z)*.008)
+	var moisture:=cos(float(x)*.012)+sin(float(z)*.009)
+	var kind:=0
+	if warmth<-.65: kind=4
+	elif warmth>.75 and moisture<.15: kind=3
+	elif moisture>.50: kind=1
+	elif moisture<-.50: kind=2
+	if biome_cache.size()>16000: biome_cache.clear()
+	biome_cache[pos]=kind
+	return kind
+
+func biome_name(kind: int) -> String:
+	return ["Planície","Floresta","Serra","Campo seco","Campo gelado"][clampi(kind,0,4)]
+
+func biome_tint(kind: int) -> Color:
+	return [Color.WHITE,Color("#82b47b"),Color("#a4b1a0"),Color("#d4aa67"),Color("#adc5dc")][clampi(kind,0,4)]
 
 func height_at(x: int,z: int) -> int:
 	var p := Vector2i(x,z)
 	if height_cache.has(p): return int(height_cache[p])
 	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
+	if world_biomes:
+		match biome_at(x,z):
+			1: natural+=roundi(sin(float(x+z)*.09)*1.4)
+			2: natural+=3+roundi(sin(float(x)*.08)*2.5+cos(float(z)*.07)*2.5)
+			3: natural=mini(natural,2)
+			4: natural+=2+roundi(sin(float(x-z)*.075)*1.8)
 	var d := Vector2(x-POND.x,z-POND.y).length()
 	var result := natural
 	if d<2.7: result=mini(natural,-3)
@@ -345,10 +418,60 @@ func make_trees() -> void:
 		add_tree(pos)
 	for pos: Vector2i in planted_origins: add_tree(pos,int(planted_origins[pos]))
 
+func is_camp_sector(key: Vector2i) -> bool:
+	return world_biomes and (absi(key.x)>=3 or absi(key.y)>=3) and absi(hash(key+Vector2i(413,719)))%13==0
+
+func ensure_dynamic_camp(key: Vector2i) -> void:
+	if not is_camp_sector(key) or dynamic_camps.has(key): return
+	var x:=key.x*SIZE+8
+	var z:=key.y*SIZE+8
+	var y:=MIN_Y
+	for dx in range(-2,3):
+		for dz in range(-2,3):
+			y=maxi(y,height_at(x+dx,z+dz)+1)
+	if y+4>MAX_Y: return
+	var planned: Dictionary={}
+	for dx in range(-2,3):
+		for dz in range(-2,3):
+			planned[Vector3i(x+dx,y,z+dz)]=PLANKS
+			planned[Vector3i(x+dx,y+4,z+dz)]=PLANKS
+	for dx: int in [-2,2]:
+		for dz: int in [-2,2]:
+			for support in range(height_at(x+dx,z+dz)+1,y+4):
+				if support!=y: planned[Vector3i(x+dx,support,z+dz)]=WOOD
+	for dx in range(-1,2):
+		planned[Vector3i(x+dx,y+1,z+2)]=WOOD
+		planned[Vector3i(x+dx,y+2,z+2)]=PLANKS
+	var bench:=Vector3i(x,y+1,z)
+	planned[bench]=WORKBENCH
+	var cells: Array[Vector3i]=[]
+	for p: Vector3i in planned:
+		# Explicit edits are respected by solid_at. Never overwrite owned trees/plants.
+		if trunk_tree_owner.has(p) or leaf_tree_owner.has(p) or plantings.has(p) or crop_growth.has(p): continue
+		feature_blocks[p]=planned[p]
+		cells.append(p)
+	dynamic_camps[key]=cells
+	if feature_blocks.get(bench)==WORKBENCH: camp_centers[key]=bench
+
 func ensure_dynamic_tree(key: Vector2i) -> void:
 	if key.x>=-2 and key.x<2 and key.y>=-2 and key.y<2: return
 	if dynamic_trees.has(key): return
 	var h := absi(hash(key))
+	if world_biomes:
+		var region:=biome_at(key.x*SIZE+8,key.y*SIZE+8)
+		var positions: Array[Vector2i]=[]
+		if is_camp_sector(key):
+			dynamic_trees[key]=positions
+			ensure_dynamic_camp(key)
+			return
+		if region==1:
+			positions=[Vector2i(key.x*SIZE+3,key.y*SIZE+3),Vector2i(key.x*SIZE+12,key.y*SIZE+12)]
+		elif region==0 or region==4 or (region>=2 and h%3==0):
+			positions=[Vector2i(key.x*SIZE+4+h%8,key.y*SIZE+4+floori(float(h)/8.0)%8)]
+		dynamic_trees[key]=positions
+		for tree_pos: Vector2i in positions:
+			if not planted_origins.has(tree_pos): add_tree(tree_pos)
+		return
 	var pos := Vector2i(key.x*SIZE+4+h%8,key.y*SIZE+4+floori(float(h)/8.0)%8)
 	if planted_origins.has(pos): return
 	dynamic_trees[key]=pos
@@ -451,11 +574,19 @@ func change_stock(kind: int,delta: int) -> void:
 		COAL_ORE: coal_ore_count+=delta
 		IRON_ORE: iron_ore_count+=delta
 		ITEM_IRON_INGOT: iron_ingot_count+=delta
+		ITEM_ARROW: arrow_count=maxi(0,arrow_count+delta)
 		ITEM_CHARCOAL: charcoal_count+=delta
 		_: 
 			if kind in STRUCTURE_ITEMS: structure_counts[kind]=maxi(0,int(structure_counts.get(kind,0))+delta)
 
 func tool_max(kind: int) -> int:
+	match kind:
+		ITEM_HELMET: return 80
+		ITEM_CHESTPLATE: return 120
+		ITEM_LEGGINGS: return 100
+		ITEM_BOOTS: return 70
+		ITEM_SHIELD: return 55
+		ITEM_BOW: return 45
 	return 90 if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else 30
 
 func tool_remaining(kind: int) -> int:
@@ -568,7 +699,46 @@ func tool_box(st: SurfaceTool,center: Vector3,size: Vector3,col: Color) -> void:
 	bucket_quad(st,d,c,g,h,col.lightened(.1))
 	bucket_quad(st,e,f,b,a,col.darkened(.25))
 
+func make_gear_mesh(kind: int) -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var metal:=Color("#9caeb8")
+	var trim:=Color("#546976")
+	var wood:=Color("#a57b4c")
+	if kind==ITEM_HELMET:
+		tool_box(st,Vector3(0,.09,0),Vector3(.39,.18,.32),metal)
+		tool_box(st,Vector3(-.15,-.045,0),Vector3(.09,.18,.32),trim)
+		tool_box(st,Vector3(.15,-.045,0),Vector3(.09,.18,.32),trim)
+		tool_box(st,Vector3(0,-.06,.11),Vector3(.30,.18,.09),metal)
+	elif kind==ITEM_CHESTPLATE:
+		tool_box(st,Vector3(0,0,0),Vector3(.31,.37,.12),metal)
+		tool_box(st,Vector3(-.19,.13,0),Vector3(.14,.15,.15),trim)
+		tool_box(st,Vector3(.19,.13,0),Vector3(.14,.15,.15),trim)
+	elif kind in [ITEM_LEGGINGS,ITEM_BOOTS]:
+		var length:=.32 if kind==ITEM_LEGGINGS else .18
+		for side: float in [-1.0,1.0]:
+			tool_box(st,Vector3(.1*side,0,0),Vector3(.16,length,.13),metal)
+			if kind==ITEM_BOOTS: tool_box(st,Vector3(.1*side,-.05,-.06),Vector3(.17,.12,.22),trim)
+		if kind==ITEM_LEGGINGS: tool_box(st,Vector3(0,.16,0),Vector3(.36,.07,.15),trim)
+	elif kind==ITEM_SHIELD:
+		tool_box(st,Vector3.ZERO,Vector3(.33,.42,.08),wood)
+		tool_box(st,Vector3(0,.18,-.05),Vector3(.36,.065,.06),trim)
+		tool_box(st,Vector3(0,-.18,-.05),Vector3(.36,.065,.06),trim)
+		tool_box(st,Vector3(0,0,-.065),Vector3(.11,.12,.07),metal)
+	elif kind==ITEM_BOW:
+		# Stylized voxel silhouette; purely a cosmetic game item.
+		tool_box(st,Vector3(.12,0,0),Vector3(.065,.29,.065),wood)
+		tool_box(st,Vector3(.055,.17,0),Vector3(.19,.07,.065),wood)
+		tool_box(st,Vector3(.055,-.17,0),Vector3(.19,.07,.065),wood)
+		tool_box(st,Vector3(-.05,0,0),Vector3(.018,.35,.018),Color("#d0c49c"))
+	else:
+		tool_box(st,Vector3.ZERO,Vector3(.035,.30,.035),wood)
+		tool_box(st,Vector3(0,.16,0),Vector3(.09,.075,.055),metal)
+	st.generate_normals()
+	return st.commit()
+
 func make_tool_mesh(kind: int) -> ArrayMesh:
+	if kind in GEAR_ITEMS: return make_gear_mesh(kind)
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var head_color:=Color("#999da0") if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else Color("#bb925e")
@@ -589,6 +759,10 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 	return st.commit()
 
 func prepare_dropped_blocks() -> void:
+	arrow_drop_mesh=make_gear_mesh(ITEM_ARROW)
+	shot_mesh.size=Vector3(.04,.04,.32)
+	shot_material.albedo_color=Color("#ddc491")
+	shot_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 	iron_ingot_mesh.size=Vector3(.36,.12,.22)
 	iron_ingot_material.albedo_color=Color("#acb6bd")
 	iron_ingot_material.metallic=.65
@@ -612,6 +786,7 @@ func prepare_dropped_blocks() -> void:
 		var st:=SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		append_structure_mesh(st,Vector3i.ZERO,kind,0)
+		if kind==BED: append_structure_mesh(st,Vector3i.BACK,BED_HEAD,0)
 		var mesh:=st.commit()
 		dropped_structure_meshes[kind]=mesh
 		# Structure mesh shares the terrain atlas. Center/scale it in update_apples.
@@ -763,6 +938,10 @@ func update_apples(dt: float) -> void:
 			elif kind==ITEM_WOOD_SWORD:
 				node.mesh=dropped_sword_mesh
 				node.material_override=dropped_sword_material
+				node.rotation.z=PI/2.0
+			elif kind==ITEM_ARROW:
+				node.mesh=arrow_drop_mesh
+				node.material_override=dropped_tool_material
 				node.rotation.z=PI/2.0
 			elif kind==ITEM_IRON_INGOT:
 				node.mesh=iron_ingot_mesh
@@ -1027,8 +1206,15 @@ func underground_kind(p: Vector3i,top: int) -> int:
 	if deep_cavern(p,top): return AIR
 	var seam:=Vector3i(floori(float(p.x)*.5),floori(float(p.y)*.5),floori(float(p.z)*.5))
 	var mineral:=absi(hash(seam))%100
-	if mineral<3: return COAL_ORE
-	if p.y<=-5 and mineral<5: return IRON_ORE
+	var coal_limit:=3
+	var iron_limit:=5
+	if world_biomes:
+		match biome_at(p.x,p.z):
+			2: coal_limit=5; iron_limit=9
+			3: coal_limit=4; iron_limit=6
+			4: coal_limit=2; iron_limit=6
+	if mineral<coal_limit: return COAL_ORE
+	if p.y<=-5 and mineral<iron_limit: return IRON_ORE
 	return STONE
 
 func solid_at(p: Vector3i) -> int:
@@ -1292,7 +1478,7 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 		chunks[key] = body
 	return body
 
-func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int,turn: int=0) -> int:
+func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int,turn: int=0,tint: Color=Color.WHITE) -> int:
 	var midpoint: Vector3=(hi+lo)*.5
 	var extent:=hi-lo
 	var yaw:=float(turn)*PI*.5
@@ -1305,7 +1491,7 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 		var center:=midpoint+n*extent*.5
 		var corners: Array[Vector3]=[center-half_u-half_v,center+half_u-half_v,center+half_u+half_v,center-half_u+half_v]
 		var uv: Array[Vector2]=[Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
-		st.set_color(Color.WHITE)
+		st.set_color(tint)
 		st.set_normal(n.rotated(Vector3.UP,yaw))
 		for index in [0,2,1,0,3,2]:
 			var coord: Vector2=uv[index]
@@ -1347,6 +1533,16 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int) -> i
 	elif kind==TORCH:
 		faces+=structure_box(st,p,Vector3(.46,0,.46),Vector3(.54,.55,.54),6)
 		faces+=structure_box(st,p,Vector3(.42,.52,.42),Vector3(.58,.78,.58),8)
+	elif kind in [BED,BED_HEAD]:
+		# Both halves share a continuous wooden frame, red mattress and contrasting pillow.
+		faces+=structure_box(st,p,Vector3(.05,.13,.01),Vector3(.95,.29,.99),8,turn)
+		faces+=structure_box(st,p,Vector3(.08,.29,.015),Vector3(.92,.47,.985),8,turn,Color("#d75b61"))
+		for x in [.10,.77]:
+			var z:=.77 if kind==BED_HEAD else .10
+			faces+=structure_box(st,p,Vector3(x,0,z),Vector3(x+.13,.18,z+.13),6,turn)
+		if kind==BED_HEAD:
+			faces+=structure_box(st,p,Vector3(.13,.47,.55),Vector3(.87,.59,.91),8,turn,Color("#fff4dc"))
+			faces+=structure_box(st,p,Vector3(.04,.27,.94),Vector3(.96,.77,1.0),6,turn)
 	elif kind==WOOD_STAIRS:
 		faces+=structure_box(st,p,Vector3.ZERO,Vector3(1,.5,1),8,turn)
 		faces+=structure_box(st,p,Vector3(0,.5,.5),Vector3(1,1,1),8,turn)
@@ -1359,7 +1555,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
 				var kind := block_at(p)
-				if kind in [AIR,WATER]:
+				if kind==AIR or kind==WATER:
 					continue
 				if kind in STRUCTURE_BLOCKS:
 					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)))
@@ -1368,7 +1564,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
 					var neighbor:=block_at(p+n)
-					if neighbor not in [AIR,WATER] and neighbor not in STRUCTURE_BLOCKS:
+					if neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS:
 						continue
 					var normal := Vector3(n)
 					var u: Vector3 = face[1]
@@ -1376,7 +1572,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 					var center := Vector3(p)+Vector3.ONE*.5+normal*.5
 					var corners: Array[Vector3] = [center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
 					var texture_kind := kind
-					if kind in [COAL_ORE,IRON_ORE]: texture_kind=STONE
+					if kind==COAL_ORE or kind==IRON_ORE: texture_kind=STONE
 					if kind==WOOD: texture_kind=6
 					elif kind==LEAVES: texture_kind=7
 					elif kind==PLANKS: texture_kind=8
@@ -1385,6 +1581,8 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 						if n.y<0: texture_kind=DIRT
 						elif n.y==0: texture_kind=5
 					var ore_tint:=Color("#444a51") if kind==COAL_ORE else (Color("#c89865") if kind==IRON_ORE else Color.WHITE)
+					if world_biomes and kind in [GRASS,LEAVES] and n.y>=0:
+						ore_tint=biome_tint(biome_at(p.x,p.z))
 					st.set_color(Color(variation,variation,variation,1.0)*ore_tint)
 					st.set_normal(normal)
 					var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
@@ -1491,9 +1689,19 @@ func unload_sector(key: Vector2i) -> void:
 		water_meshes[key].queue_free()
 		water_meshes.erase(key)
 	if dynamic_trees.has(key):
-		var pos: Vector2i=dynamic_trees[key]
-		if not planted_origins.has(pos): remove_tree_record(pos)
+		var value: Variant=dynamic_trees[key]
+		if value is Array:
+			for pos: Vector2i in value:
+				if not planted_origins.has(pos): remove_tree_record(pos)
+		else:
+			var pos: Vector2i=value
+			if not planted_origins.has(pos): remove_tree_record(pos)
 		dynamic_trees.erase(key)
+	if dynamic_camps.has(key):
+		for p: Vector3i in dynamic_camps[key]:
+			if not trunk_tree_owner.has(p) and not leaf_tree_owner.has(p): feature_blocks.erase(p)
+		dynamic_camps.erase(key)
+		camp_centers.erase(key)
 
 func refresh_stream(center: Vector2i) -> void:
 	if center==stream_center: return
@@ -1601,9 +1809,79 @@ func rebuild_around(p: Vector3i) -> void:
 		if chunks.has(key):
 			build_sector(key)
 func structure_item(kind: int) -> int:
+	if kind==BED_HEAD: return BED
 	if kind in [DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]: return DOOR
 	if kind==WOOD_GATE_OPEN: return WOOD_GATE
 	return kind
+
+func bed_direction(turn: int) -> Vector3i:
+	return [Vector3i.BACK,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.LEFT][posmod(turn,4)]
+
+func bed_floor_ok(p: Vector3i) -> bool:
+	return block_at(p) in [GRASS,DIRT,STONE,BEDROCK,WOOD,PLANKS,COAL_ORE,IRON_ORE]
+
+func bed_base_for(p: Vector3i) -> Vector3i:
+	var kind:=block_at(p)
+	if kind not in [BED,BED_HEAD]: return NO_BED_SPAWN
+	var turn:=int(structure_orientation.get(p,-1))
+	if turn<0: return NO_BED_SPAWN
+	var base:=p if kind==BED else p-bed_direction(turn)
+	var head:=base+bed_direction(turn)
+	if block_at(base)!=BED or block_at(head)!=BED_HEAD or int(structure_orientation.get(base,-1))!=turn or int(structure_orientation.get(head,-1))!=turn:
+		return NO_BED_SPAWN
+	return base
+
+func bed_cell_free(p: Vector3i) -> bool:
+	if p.y<=MIN_Y or p.y>=MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z: return false
+	if block_at(p)!=AIR or not bed_floor_ok(p+Vector3i.DOWN): return false
+	var box:=AABB(Vector3(p),Vector3.ONE)
+	if is_instance_valid(player) and AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64)).intersects(box): return false
+	if is_instance_valid(goblin) and goblin_health>0 and AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58)).intersects(box): return false
+	if is_instance_valid(mob_manager) and mob_manager.call("occupies",p): return false
+	return true
+
+func bed_safe_position(base: Vector3i) -> Vector3:
+	if base==NO_BED_SPAWN or bed_base_for(base)!=base: return Vector3.INF
+	var head:=base+bed_direction(int(structure_orientation[base]))
+	if not bed_floor_ok(base+Vector3i.DOWN) or not bed_floor_ok(head+Vector3i.DOWN): return Vector3.INF
+	for half: Vector3i in [base,head]:
+		for side: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]:
+			var cell:=half+side
+			if cell==base or cell==head or block_at(cell)!=AIR or block_at(cell+Vector3i.UP)!=AIR or not bed_floor_ok(cell+Vector3i.DOWN): continue
+			var point:=Vector3(cell)+Vector3(.5,.05,.5)
+			if not position_is_clear(point): continue
+			if is_instance_valid(goblin) and goblin_health>0 and goblin.position.distance_to(point)<1.35: continue
+			if is_instance_valid(mob_manager) and (mob_manager.call("occupies",cell) or mob_manager.call("occupies",cell+Vector3i.UP)): continue
+			return point
+	return Vector3.INF
+
+func set_bed_spawn(p: Vector3i) -> bool:
+	if lan_mode: return false
+	var base:=bed_base_for(p)
+	if base==NO_BED_SPAWN or not bed_safe_position(base).is_finite():
+		hit_text="Cama sem local seguro para renascer. Libere dois espaços ao lado."
+		return false
+	bed_respawn=base
+	hit_text="Ponto de renascimento definido na cama!"
+	return true
+
+func respawn_position() -> Vector3:
+	if not lan_mode:
+		var near_bed:=bed_safe_position(bed_respawn)
+		if near_bed.is_finite(): return near_bed
+	return safe_spawn()
+
+func saved_bed_spawn() -> Array:
+	return [] if bed_respawn==NO_BED_SPAWN else [bed_respawn.x,bed_respawn.y,bed_respawn.z]
+
+func restore_bed_spawn(raw: Variant) -> void:
+	bed_respawn=NO_BED_SPAWN
+	if not raw is Array or raw.size()!=3: return
+	for component in raw:
+		if not component is int and not component is float: return
+	var p:=Vector3i(int(raw[0]),int(raw[1]),int(raw[2]))
+	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>=MAX_Y: return
+	if bed_base_for(p)==p: bed_respawn=p
 
 func dig_structure(p: Vector3i,kind: int) -> int:
 	var item:=structure_item(kind)
@@ -1617,7 +1895,21 @@ func dig_structure(p: Vector3i,kind: int) -> int:
 			return AIR
 	if item==CHEST: chest_contents.erase(p)
 	if item==FURNACE: furnace_states.erase(p)
-	if item==DOOR:
+	if item==BED:
+		var base:=bed_base_for(p)
+		if base==NO_BED_SPAWN: base=p
+		var head:=base+bed_direction(int(structure_orientation.get(base,0)))
+		var paired:=bed_base_for(base)==base
+		var cells: Array[Vector3i]=[]
+		cells.append(base if paired else p)
+		if paired: cells.append(head)
+		if bed_respawn==base or bed_respawn==p: bed_respawn=NO_BED_SPAWN
+		for cell: Vector3i in cells:
+			changes[cell]=AIR
+			structure_orientation.erase(cell)
+			grass_after_edit(cell)
+		for cell: Vector3i in cells: rebuild_around(cell)
+	elif item==DOOR:
 		var base:=p-Vector3i.UP if kind in [DOOR_TOP,DOOR_TOP_OPEN] else p
 		for cell: Vector3i in [base,base+Vector3i.UP]:
 			if block_at(cell) in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
@@ -1762,13 +2054,14 @@ func stock(kind: int) -> int:
 		COAL_ORE: return coal_ore_count
 		IRON_ORE: return iron_ore_count
 		ITEM_IRON_INGOT: return iron_ingot_count
+		ITEM_ARROW: return arrow_count
 	if kind in NEW_TOOLS: return tool_durability.get(kind,[]).size()
 	if kind in STRUCTURE_ITEMS: return int(structure_counts.get(kind,0))
 	if kind==ITEM_CHARCOAL: return charcoal_count
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
@@ -1787,6 +2080,16 @@ func place_block(p: Vector3i, kind: int) -> bool:
 	if is_instance_valid(goblin) and goblin_health>0:
 		var npc_bounds:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 		if npc_bounds.intersects(AABB(Vector3(p),Vector3.ONE)): return false
+	if kind==BED:
+		if lan_mode: return false
+		var turn:=structure_turn(kind)
+		var head:=p+bed_direction(turn)
+		if not bed_cell_free(p) or not bed_cell_free(head):
+			hit_text="A cama precisa de dois blocos secos e de chão firme."
+			return false
+		changes[head]=BED_HEAD
+		structure_orientation[head]=turn
+		grass_after_edit(head)
 	if kind==DOOR:
 		var top:=p+Vector3i.UP
 		if is_instance_valid(mob_manager) and mob_manager.call("occupies",top): return false
@@ -1823,6 +2126,7 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		_: 
 			if kind in STRUCTURE_ITEMS: change_stock(kind,-1)
 	rebuild_around(p)
+	if kind==BED: rebuild_around(p+bed_direction(int(structure_orientation[p])))
 	return true
 
 func structure_turn(kind: int) -> int:
@@ -2019,12 +2323,12 @@ func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 		player_knockback=Vector3.ZERO
 		health=100
 		reset_survival()
-		player.position=safe_spawn()
+		player.position=respawn_position()
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 		fall_tracking=false
 		edge_anchor=false
-		hit_text="Você morreu e voltou ao nascimento."
+		hit_text="Você renasceu na cama." if bed_safe_position(bed_respawn).is_finite() else "Você morreu e voltou ao nascimento."
 	update_health()
 
 func reset_survival() -> void:
@@ -2091,7 +2395,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.60"
+	title.text="Clareira Voxel 0.1.61"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2116,8 +2420,15 @@ func make_menu(canvas: CanvasLayer) -> void:
 	update_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	update_label.text="Atualizações do laboratório"
 	box.add_child(update_label)
+	if not lan_mode:
+		var world_button:=Button.new()
+		world_button.text="Voltar ao mundo clássico (save separado)" if world_biomes else "Mundo com biomas (save separado)"
+		world_button.pressed.connect(func():
+			var result:=world_command(PackedStringArray(["/mundo","classico" if world_biomes else "biomas"]))
+			if not result.is_empty(): hit_text=result; set_menu(false); hud_update())
+		box.add_child(world_button)
 	var quit_button := Button.new()
-	quit_button.text="Sair da LAN (sem salvar)" if lan_mode else "Salvar e sair"
+	quit_button.text="Salvar no host e sair" if lan_mode else "Salvar e sair"
 	quit_button.pressed.connect(_save_and_quit)
 	box.add_child(quit_button)
 	pause_panel.hide()
@@ -2126,6 +2437,15 @@ func make_menu(canvas: CanvasLayer) -> void:
 	make_storage_panel(root)
 
 func item_name(kind: int) -> String:
+	if kind in [BED,BED_HEAD]: return "Cama"
+	match kind:
+		ITEM_HELMET: return "Capacete de ferro"
+		ITEM_CHESTPLATE: return "Peitoral de ferro"
+		ITEM_LEGGINGS: return "Calças de ferro"
+		ITEM_BOOTS: return "Botas de ferro"
+		ITEM_SHIELD: return "Escudo"
+		ITEM_BOW: return "Arco"
+		ITEM_ARROW: return "Flecha"
 	if kind==ITEM_SEED: return "Semente"
 	if kind==ITEM_CARROT: return "Cenoura"
 	if kind==COAL_ORE: return "Minério de carvão"
@@ -2134,7 +2454,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW]
 
 func durable_item(kind: int) -> bool:
 	return kind==ITEM_CLUB or kind==ITEM_WOOD_SWORD or kind in NEW_TOOLS
@@ -2322,6 +2642,120 @@ func open_storage(cell: Vector3i,kind: int) -> void:
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
 	refresh_storage_panel()
 
+func toggle_armor(kind: int) -> bool:
+	if lan_mode or kind not in ARMOR_ITEMS: return false
+	if worn_armor.has(kind):
+		grant_tool(kind,int(worn_armor[kind]))
+		worn_armor.erase(kind)
+		hit_text=item_name(kind)+" removido"
+	elif stock(kind)>0:
+		var items: Array=tool_durability[kind]
+		worn_armor[kind]=int(items.pop_front())
+		hit_text=item_name(kind)+" equipado"
+	else: return false
+	hud_update()
+	return true
+
+func armor_protection() -> int:
+	var rating:=0
+	for kind: int in ARMOR_ITEMS:
+		if int(worn_armor.get(kind,0))<=0: continue
+		match kind:
+			ITEM_HELMET: rating+=10
+			ITEM_CHESTPLATE: rating+=20
+			ITEM_LEGGINGS: rating+=15
+			ITEM_BOOTS: rating+=5
+	return rating
+
+func refresh_armor_buttons() -> void:
+	for i in range(armor_buttons.size()):
+		var kind: int=ARMOR_ITEMS[i]
+		var remaining:=int(worn_armor.get(kind,0))
+		var label: String=["Capacete","Peitoral","Calças","Botas"][i]
+		armor_buttons[i].text=("%s: %d/%d · retirar" % [label,remaining,tool_max(kind)]) if remaining>0 else ("%s · equipar" % label)
+		armor_buttons[i].disabled=lan_mode or (remaining<=0 and stock(kind)<=0)
+		armor_buttons[i].tooltip_text=item_name(kind)+" · proteção contra ataques, não contra fome/queda/afogamento"
+
+func armor_button_pressed(kind: int) -> void:
+	if toggle_armor(kind): refresh_inventory()
+
+func shield_is_held() -> bool:
+	return not lan_mode and not menu_open and not command_open and not inventory_open and selected_material()==ITEM_SHIELD and tool_remaining(ITEM_SHIELD)>0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+
+func combat_damage_amount(amount: int,attacker: Vector3,blocking: bool) -> int:
+	if amount<=0 or lan_mode: return maxi(0,amount)
+	var reduced:=amount
+	var toward:=attacker-player.position
+	toward.y=0.0
+	var forward: Vector3=-player.basis.z
+	forward.y=0.0
+	if blocking and selected_material()==ITEM_SHIELD and tool_remaining(ITEM_SHIELD)>0 and toward.length_squared()>.001 and forward.normalized().dot(toward.normalized())>=.35:
+		reduced=maxi(1,ceili(float(reduced)*.30))
+		wear_tool(ITEM_SHIELD)
+	var rating:=armor_protection()
+	if rating>0:
+		reduced=maxi(1,ceili(float(reduced)*(1.0-float(rating)/100.0)))
+		for kind: int in ARMOR_ITEMS:
+			if not worn_armor.has(kind): continue
+			var uses:=int(worn_armor[kind])-1
+			if uses<=0: worn_armor.erase(kind)
+			else: worn_armor[kind]=uses
+	return reduced
+
+func apply_combat_damage(amount: int,attacker: Vector3,reason: String) -> void:
+	apply_damage(combat_damage_amount(amount,attacker,shield_is_held()),reason)
+
+func launch_bow(origin: Vector3,direction: Vector3) -> bool:
+	if lan_mode or selected_material()!=ITEM_BOW or tool_remaining(ITEM_BOW)<=0 or bow_cooldown>0.0: return false
+	if arrow_count<=0:
+		hit_text="Sem flechas"
+		return false
+	if not origin.is_finite() or not direction.is_finite() or direction.length_squared()<.001 or bow_projectiles.size()>=8: return false
+	var dir:=direction.normalized()
+	var node:=MeshInstance3D.new()
+	node.mesh=shot_mesh
+	node.material_override=shot_material
+	node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	node.global_position=origin+dir*.15
+	node.look_at(node.global_position+dir,Vector3.FORWARD if absf(dir.dot(Vector3.UP))>.95 else Vector3.UP)
+	bow_projectiles.append({"node":node,"dir":dir,"distance":0.0})
+	arrow_count-=1
+	wear_tool(ITEM_BOW)
+	bow_cooldown=.75
+	hit_text="Flecha lançada"
+	hud_update()
+	return true
+
+func resolve_bow_hit(body: Object) -> bool:
+	if not is_instance_valid(body): return false
+	if body==goblin: return damage_goblin(28)
+	if body.has_meta("creature_id") and is_instance_valid(mob_manager):
+		return bool(mob_manager.call("hurt_creature",body,28))
+	return false
+
+func advance_bow(dt: float) -> void:
+	bow_cooldown=maxf(0.0,bow_cooldown-dt)
+	for i in range(bow_projectiles.size()-1,-1,-1):
+		var shot: Dictionary=bow_projectiles[i]
+		var node: MeshInstance3D=shot["node"]
+		if not is_instance_valid(node):
+			bow_projectiles.remove_at(i)
+			continue
+		var start: Vector3=node.global_position
+		var dir: Vector3=shot["dir"]
+		var length:=minf(16.0-float(shot["distance"]),dt*25.0)
+		var end:=start+dir*length
+		var q:=PhysicsRayQueryParameters3D.create(start,end,3,[player.get_rid()])
+		var hit:=get_world_3d().direct_space_state.intersect_ray(q)
+		if not hit.is_empty(): resolve_bow_hit(hit.collider)
+		if not hit.is_empty() or float(shot["distance"])+length>=16.0:
+			node.queue_free()
+			bow_projectiles.remove_at(i)
+		else:
+			node.global_position=end
+			shot["distance"]=float(shot["distance"])+length
+
 func make_inventory(root: Control) -> void:
 	inventory_panel=PanelContainer.new()
 	root.add_child(inventory_panel)
@@ -2387,6 +2821,18 @@ func make_inventory(root: Control) -> void:
 	hint.text="Arraste os itens para os círculos.\nClique no resultado para fabricar.\nClique num círculo ocupado para limpar."
 	hint.add_theme_font_size_override("font_size",14)
 	right.add_child(hint)
+	var gear_title:=Label.new()
+	gear_title.text="Armadura · clique para equipar ou retirar (solo)"
+	box.add_child(gear_title)
+	var gear_row:=HBoxContainer.new()
+	box.add_child(gear_row)
+	for kind: int in ARMOR_ITEMS:
+		var gear_button:=Button.new()
+		gear_button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		gear_button.pressed.connect(armor_button_pressed.bind(kind))
+		gear_row.add_child(gear_button)
+		armor_buttons.append(gear_button)
+	refresh_armor_buttons()
 	var close:=Button.new()
 	close.text="Voltar (E)"
 	close.pressed.connect(func(): set_inventory(false))
@@ -2424,7 +2870,7 @@ func build_craft_grid(bench: bool) -> void:
 func _craft_accept(_pos: Vector2,data: Variant,slot: int) -> bool:
 	if not inventory_open or not data is Dictionary or not data.has("inventory_item") or slot<0 or slot>=craft_cells.size(): return false
 	var kind:=int(data["inventory_item"])
-	if kind not in [WOOD,PLANKS,ITEM_STICK]: return false
+	if kind not in [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT]: return false
 	var used:=0
 	for i in range(craft_cells.size()):
 		if i!=slot and craft_cells[i]==kind: used+=1
@@ -2439,8 +2885,36 @@ func _clear_craft_slot(slot: int) -> void:
 	craft_cells[slot]=0
 	refresh_craft_grid()
 
+func gear_pattern(kind: int) -> Array:
+	match kind:
+		ITEM_HELMET: return [ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,0,0]
+		ITEM_CHESTPLATE: return [ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT]
+		ITEM_LEGGINGS: return [ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT]
+		ITEM_BOOTS: return [ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,0,0]
+		ITEM_SHIELD: return [PLANKS,ITEM_IRON_INGOT,PLANKS,PLANKS,PLANKS,PLANKS,0,PLANKS,0]
+		ITEM_BOW: return [0,ITEM_STICK,LEAVES,ITEM_STICK,0,LEAVES,0,ITEM_STICK,LEAVES]
+		ITEM_ARROW: return [0,STONE,0,0,ITEM_STICK,0,0,LEAVES,0]
+	return []
+
+func gear_grid_result() -> Vector2i:
+	if not craft_at_bench or craft_cells.size()!=9: return Vector2i.ZERO
+	for kind: int in GEAR_ITEMS+[ITEM_ARROW]:
+		var pattern:=gear_pattern(kind)
+		var same:=true
+		for i in range(9):
+			if craft_cells[i]!=pattern[i]: same=false
+		if same: return Vector2i(kind,4 if kind==ITEM_ARROW else 1)
+	return Vector2i.ZERO
+
 func craft_grid_result() -> Vector2i:
-	if lan_mode: return Vector2i.ZERO
+	if lan_mode:
+		if not is_instance_valid(lan) or bool(lan.get("craft_pending")): return Vector2i.ZERO
+		var seen: Dictionary={}
+		for item: int in craft_cells:
+			if item==0: continue
+			seen[item]=int(seen.get(item,0))+1
+			if stock(item)<int(seen[item]): return Vector2i.ZERO
+		return LAN_SESSION.craft_preview(craft_cells)
 	var counts: Dictionary={}
 	var filled:=0
 	for item: int in craft_cells:
@@ -2451,7 +2925,13 @@ func craft_grid_result() -> Vector2i:
 		if stock(item)<int(counts[item]): return Vector2i.ZERO
 	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(PLANKS,0))==1 or int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
 	if craft_at_bench:
+		var new_gear:=gear_grid_result()
+		if new_gear.x!=0: return new_gear
 		if filled==6:
+			if int(counts.get(LEAVES,0))==3 and int(counts.get(PLANKS,0))==3:
+				for row in range(2):
+					var offset:int=row*3
+					if craft_cells[offset]==LEAVES and craft_cells[offset+1]==LEAVES and craft_cells[offset+2]==LEAVES and craft_cells[offset+3]==PLANKS and craft_cells[offset+4]==PLANKS and craft_cells[offset+5]==PLANKS: return Vector2i(BED,1)
 			if int(counts.get(PLANKS,0))==6:
 				for col in range(2):
 					var matched:=true
@@ -2510,6 +2990,10 @@ func refresh_craft_grid() -> void:
 func take_craft_result() -> void:
 	var result:=craft_grid_result()
 	if result.x==0: return
+	if lan_mode:
+		if is_instance_valid(lan): lan.call("request_craft",craft_cells.duplicate())
+		refresh_craft_grid()
+		return
 	if craft_recipe(result.x):
 		craft_cells.fill(0)
 		refresh_inventory()
@@ -2518,12 +3002,13 @@ func refresh_inventory() -> void:
 	for child in inventory_items.get_children():
 		inventory_items.remove_child(child)
 		child.queue_free()
-	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT]:
+	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW]:
 		if stock(item)<=0: continue
 		add_inventory_circle(item,stock(item))
 	while inventory_items.get_child_count()<12:
 		add_inventory_circle(0,0)
 	refresh_craft_grid()
+	refresh_armor_buttons()
 
 func craft_recipe(item: int) -> bool:
 	var amount:=4
@@ -2550,6 +3035,12 @@ func craft_recipe(item: int) -> bool:
 		stick_count-=1
 		change_stock(TORCH,4)
 		amount=4
+	elif item==BED and craft_at_bench:
+		if plank_count<3 or leaf_count<3: return false
+		plank_count-=3
+		leaf_count-=3
+		change_stock(BED,1)
+		amount=1
 	elif item in STRUCTURE_ITEMS and craft_at_bench and item!=TORCH:
 		var planks:=0
 		var sticks:=0
@@ -2567,7 +3058,20 @@ func craft_recipe(item: int) -> bool:
 		stick_count-=sticks
 		stone_count-=stones
 		change_stock(item,amount)
-	elif item in NEW_TOOLS and craft_at_bench:
+	elif (item in GEAR_ITEMS or item==ITEM_ARROW) and craft_at_bench and not lan_mode:
+		var ingredients: Dictionary={}
+		for kind: int in gear_pattern(item):
+			if kind>0: ingredients[kind]=int(ingredients.get(kind,0))+1
+		for kind: int in ingredients:
+			if stock(kind)<int(ingredients[kind]): return false
+		for kind: int in ingredients: change_stock(kind,-int(ingredients[kind]))
+		if item==ITEM_ARROW:
+			arrow_count+=4
+			amount=4
+		else:
+			grant_tool(item,tool_max(item))
+			amount=1
+	elif item in NEW_TOOLS and craft_at_bench and item not in GEAR_ITEMS:
 		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
 		var handle_count:=1 if item==ITEM_STONE_SWORD else 2
 		var stone:=item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD]
@@ -2643,7 +3147,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -2714,6 +3218,9 @@ func goblin_teleport(p: Vector3i) -> String:
 	goblin_target=target
 	goblin.velocity=Vector3.ZERO
 	goblin_rethink=0.0
+	reset_goblin_route_memory()
+	goblin_attack_pending=false
+	goblin_attack_flash=0.0
 	goblin_attack_timer=1.5
 	goblin.visible=target.distance_to(player.position)<36.0
 	return ""
@@ -2729,8 +3236,59 @@ func goblin_teleport_to_player() -> String:
 					if result.is_empty(): return ""
 	return "Não há espaço seguro ao lado do jogador."
 
+func nearest_camp(pos: Vector3) -> Vector3i:
+	var closest:=Vector3i(0,-999,0)
+	var best:=INF
+	for cell: Vector3i in camp_centers.values():
+		if block_at(cell)!=WORKBENCH: continue
+		var dist:=Vector3(cell).distance_squared_to(pos)
+		if dist<best:
+			best=dist
+			closest=cell
+	return closest
+
+func mission_status() -> String:
+	if not world_biomes or lan_mode: return "Missões disponíveis no mundo separado com biomas (/mundo biomas)."
+	if mission_index>=BIOME_MISSIONS.size(): return "Você concluiu as três missões de acampamento!"
+	var quest: Dictionary=BIOME_MISSIONS[mission_index]
+	var text: String="%d/%d — %s. Entregue %d %s (%d/%d no inventário), recompensa %d %s." % [mission_index+1,BIOME_MISSIONS.size(),quest["title"],quest["amount"],item_name(int(quest["need"])),mini(stock(int(quest["need"])),int(quest["amount"])),quest["amount"],quest["reward_amount"],item_name(int(quest["reward"]))]
+	if is_instance_valid(player):
+		var camp:=nearest_camp(player.position)
+		if camp.y>-999: text+=" Acampamento X:%d Z:%d." % [camp.x,camp.z]
+		else: text+=" Explore até encontrar um acampamento."
+	return text+" Use /missao entregar perto da bancada do local."
+
+func mission_command(parts: PackedStringArray) -> String:
+	if not world_biomes or lan_mode or parts.size()==1: return mission_status()
+	if parts.size()!=2 or parts[1].to_lower()!="entregar": return "Use /missao ou /missao entregar."
+	if mission_index>=BIOME_MISSIONS.size(): return mission_status()
+	var camp:=nearest_camp(player.position)
+	if camp.y<=-999 or player.position.distance_to(Vector3(camp)+Vector3(.5,.5,.5))>7.0:
+		return "Chegue perto da bancada de um acampamento."
+	var quest: Dictionary=BIOME_MISSIONS[mission_index]
+	if stock(int(quest["need"]))<int(quest["amount"]): return mission_status()
+	change_stock(int(quest["need"]),-int(quest["amount"]))
+	change_stock(int(quest["reward"]),int(quest["reward_amount"]))
+	mission_index+=1
+	hud_update()
+	return "Missão concluída! Recompensa: %d %s." % [quest["reward_amount"],item_name(int(quest["reward"]))]
+
+func world_command(parts: PackedStringArray) -> String:
+	if parts.size()!=2 or parts[1].to_lower() not in ["biomas","classico"]: return "Use /mundo biomas ou /mundo classico. Cada mundo tem seu próprio save."
+	if lan_mode: return "Saia da LAN antes de trocar o mundo solo."
+	var want_biomes:=parts[1].to_lower()=="biomas"
+	if want_biomes==world_biomes: return "Você já está neste mundo."
+	if OS.has_feature("editor") or DisplayServer.get_name()=="headless": return "Use o executável para alternar os mundos."
+	if not save_lab(): return "Não foi possível salvar o mundo atual. Troca cancelada."
+	var args:=PackedStringArray(["--","--biomas"]) if want_biomes else PackedStringArray()
+	if OS.create_process(OS.get_executable_path(),args)<=0: return "Não foi possível abrir o outro mundo."
+	get_tree().quit()
+	return ""
+
 func execute_command(raw: String) -> String:
 	var parts := raw.strip_edges().split(" ",false)
+	if not parts.is_empty() and parts[0].to_lower()=="/mundo": return world_command(parts)
+	if not parts.is_empty() and parts[0].to_lower() in ["/missao","/missão"]: return mission_command(parts)
 	if not parts.is_empty() and parts[0].to_lower()=="/lan":
 		return lan_command(parts)
 	if lan_mode and parts.size()>=2 and parts[1].to_lower()=="goblin":
@@ -2770,15 +3328,13 @@ func execute_command(raw: String) -> String:
 	return ""
 
 func lan_command(parts: PackedStringArray) -> String:
-	var help: String="LAN experimental: mapa novo, sem salvar; mundo solo preservado. Use /lan host IP [pvp], /lan join IP ou /lan sair. IPs locais: "+", ".join(LAN_SESSION.local_addresses())
+	var help: String="LAN: mapa compartilhado salvo no anfitrião; mundo solo preservado. Use /lan host IP [pvp], /lan join IP ou /lan sair. IPs locais: "+", ".join(LAN_SESSION.local_addresses())
 	if parts.size()<2: return help
 	var action:=parts[1].to_lower()
 	if action=="sair":
 		if not lan_mode: return "Você já está no modo solo."
 		if parts.size()!=2: return help
-		var pid:=OS.create_process(OS.get_executable_path(),[])
-		if pid<=0: return "Não foi possível abrir o modo solo."
-		get_tree().quit()
+		call_deferred("leave_lan_session",true)
 		return ""
 	if lan_mode: return "Use /lan sair antes de abrir outra sessão."
 	if action not in ["host","join"] or parts.size()<3 or parts.size()>4: return help
@@ -2844,8 +3400,116 @@ func on_update_state(state: Dictionary) -> void:
 	install_button.disabled=str(state.get("phase",""))!="ready"
 
 func _save_and_quit() -> void:
+	if lan_mode:
+		call_deferred("leave_lan_session",false)
+		return
 	if save_lab(): get_tree().quit()
 	else: update_label.text="Não foi possível salvar o laboratório."
+
+func leave_lan_session(return_solo: bool) -> void:
+	if lan_exit_pending: return
+	lan_exit_pending=true
+	if is_instance_valid(lan):
+		lan.call("begin_leave")
+		for i in range(30):
+			if bool(lan.get("leave_finished")) or not bool(lan.get("ready_for_play")): break
+			await get_tree().create_timer(.1).timeout
+		if bool(lan.get("ready_for_play")) and (not bool(lan.get("leave_finished")) or not bool(lan.get("leave_ok"))):
+			lan_exit_pending=false
+			hit_text="LAN: salvamento não confirmado; tente sair novamente."
+			if is_instance_valid(update_label): update_label.text=hit_text
+			return
+		if bool(lan.get("leave_finished")) and not bool(lan.get("leave_ok")):
+			lan_exit_pending=false
+			hit_text="LAN: não foi possível salvar; tente sair novamente."
+			if is_instance_valid(update_label): update_label.text=hit_text
+			return
+	if return_solo:
+		var pid:=OS.create_process(OS.get_executable_path(),[])
+		if pid<=0:
+			lan_exit_pending=false
+			hit_text="Não foi possível abrir o modo solo."
+			return
+	get_tree().quit()
+
+func lan_capture_profile() -> Dictionary:
+	var pos: Vector3=player.position
+	if not pos.is_finite() or pos.y<=-40.0 or pos.y>=80.0: pos=safe_spawn()
+	var slots: Array=[]
+	for i in range(6):
+		var kind:=slot_items[i]
+		slots.append(kind if kind in LAN_SESSION.ITEMS else LAN_SESSION.DEFAULT_SLOTS[i])
+	var inventory: Array=[]
+	for kind: int in LAN_SESSION.ITEMS:
+		if stock(kind)>0: inventory.append([kind,stock(kind)])
+	return {"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"slots":slots,"selected":clampi(selected,1,6),"inventory":inventory}
+
+func lan_apply_inventory(rows: Array) -> void:
+	var inv: Dictionary={}
+	for row in rows:
+		if row is Array and row.size()==2: inv[int(row[0])]=int(row[1])
+	for kind: int in LAN_SESSION.ITEMS:
+		change_stock(kind,int(inv.get(kind,0))-stock(kind))
+	hud_update()
+	if inventory_open: refresh_inventory()
+
+func lan_restore_profile(record: Dictionary) -> void:
+	var pose: Array=record["pose"]
+	var pos:=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
+	ensure_dynamic_tree(sector_at(Vector3i(floori(pos.x),0,floori(pos.z))))
+	if not position_is_clear(pos): pos=safe_spawn()
+	player.position=pos
+	ensure_near(player.position)
+	player.velocity=Vector3.ZERO
+	player.rotation.y=float(pose[3])
+	look_pitch=clampf(float(pose[4]),-1.52,1.52)
+	camera.rotation.x=look_pitch
+	fall_tracking=false
+	edge_anchor=false
+	health=clampi(int(record["health"]),1,100)
+	for i in range(6): slot_items[i]=int(record["slots"][i])
+	selected=clampi(int(record["selected"]),1,6)
+	lan_apply_inventory(record["inventory"])
+	update_health()
+
+func lan_craft_result(ok: bool,kind: int,amount: int) -> void:
+	if ok:
+		craft_cells.fill(0)
+		hit_text="LAN: fabricou %s × %d" % [item_name(kind),amount]
+	else: hit_text="LAN: receita recusada pelo anfitrião."
+	if inventory_open: refresh_inventory()
+	hud_update()
+
+func lan_set_health(hp: int) -> void:
+	health=clampi(hp,1,100)
+	update_health()
+	hit_text="LAN: cenoura recuperou vida."
+
+func lan_render_crops() -> void:
+	for p: Vector3i in crop_nodes.keys():
+		if not crop_growth.has(p) or not chunks.has(sector_at(p)): remove_crop_node(p)
+	for p: Vector3i in crop_growth:
+		if not chunks.has(sector_at(p)): continue
+		if not crop_nodes.has(p):
+			var node:=MeshInstance3D.new()
+			node.mesh=crop_mesh
+			node.material_override=crop_material
+			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(node)
+			node.position=Vector3(p)+Vector3(.5,.02,.5)
+			var selection:=StaticBody3D.new()
+			selection.collision_layer=4
+			selection.collision_mask=0
+			selection.set_meta("crop_cell",p)
+			var hitbox:=CollisionShape3D.new()
+			var shape:=BoxShape3D.new()
+			shape.size=Vector3(.56,.38,.56)
+			hitbox.shape=shape
+			hitbox.position.y=.18
+			selection.add_child(hitbox)
+			node.add_child(selection)
+			crop_nodes[p]=node
+		crop_nodes[p].scale=Vector3.ONE*(.40+.60*float(crop_growth[p])/40.0)
 
 func install_update() -> void:
 	if lan_mode:
@@ -2883,7 +3547,8 @@ func restored_player_position() -> Vector3:
 	return safe_spawn()
 
 func save_lab() -> bool:
-	if lan_mode: return true
+	if lan_mode: return not is_instance_valid(lan) or bool(lan.call("save_now"))
+	if world_biomes and not biome_save_compatible: return false
 	var entries: Array = []
 	for p: Vector3i in changes:
 		entries.append([p.x,p.y,p.z,changes[p]])
@@ -2913,17 +3578,28 @@ func save_lab() -> bool:
 		orientations.append([p.x,p.y,p.z,structure_orientation[p]])
 	var crops: Array=[]
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p]])
-	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
+	var file := FileAccess.open(active_save_path(),FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count}))
+	var payload: Dictionary={"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	if world_biomes:
+		payload["world_profile"]="biomes-v1"
+		payload["mission_index"]=mission_index
+	file.store_string(JSON.stringify(payload))
 	file.flush()
 	return file.get_error()==OK
 
 func load_lab() -> void:
 	if lan_mode: return
-	if DisplayServer.get_name()=="headless" or not FileAccess.file_exists(SAVE_PATH): return
-	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
-	if not data is Dictionary: return
+	if DisplayServer.get_name()=="headless" or not FileAccess.file_exists(active_save_path()): return
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(active_save_path()))
+	if not data is Dictionary:
+		if world_biomes: biome_save_compatible=false
+		return
+	if world_biomes:
+		if data.get("world_profile","")!="biomes-v1":
+			biome_save_compatible=false
+			return
+		mission_index=clampi(int(data.get("mission_index",0)),0,BIOME_MISSIONS.size())
 	day_clock=fposmod(float(data.get("day_clock",0.0)),DAY_SECONDS+NIGHT_SECONDS)
 	var pose: Variant=data.get("player_pose",[])
 	if pose is Array and pose.size()==5:
@@ -2932,6 +3608,12 @@ func load_lab() -> void:
 			saved_player_position=pos
 			saved_player_yaw=float(pose[3]) if is_finite(float(pose[3])) else 0.0
 			saved_player_pitch=clampf(float(pose[4]),-1.52,1.52) if is_finite(float(pose[4])) else 0.0
+	arrow_count=maxi(0,int(data.get("arrow_count",0)))
+	var saved_armor: Variant=data.get("worn_armor",{})
+	if saved_armor is Dictionary:
+		for key in saved_armor:
+			var kind:=int(key)
+			if kind in ARMOR_ITEMS and int(saved_armor[key])>0: worn_armor[kind]=clampi(int(saved_armor[key]),1,tool_max(kind))
 	var saved_tools: Variant=data.get("tool_durability",{})
 	if saved_tools is Dictionary:
 		for key in saved_tools:
@@ -2953,7 +3635,7 @@ func load_lab() -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD]:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -2989,6 +3671,7 @@ func load_lab() -> void:
 			if row is Array and row.size()==4:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=clampi(int(row[3]),0,3)
+	restore_bed_spawn(data.get("bed_spawn",[]))
 	var saved_structures: Variant=data.get("structure_counts",{})
 	if saved_structures is Dictionary:
 		for key in saved_structures:
@@ -3038,7 +3721,7 @@ func load_lab() -> void:
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT]: slot_items[i]=kind
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -3057,7 +3740,7 @@ func load_lab() -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
 					if row.size()>=8 and row[7] is Array and not row[7].is_empty(): drop_batches[id]=row[7]
@@ -3068,12 +3751,15 @@ func load_lab() -> void:
 
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(player):
-		save_lab()
+		if lan_mode: call_deferred("leave_lan_session",false)
+		else: save_lab()
 
 func _ready() -> void:
 	var lan_args:=OS.get_cmdline_user_args()
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.60"
+	if lan_mode: get_tree().auto_accept_quit=false
+	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.61"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -3297,12 +3983,20 @@ func setup_goblin() -> void:
 		var mesh_node:=child as MeshInstance3D
 		mesh_node.material_override=palette
 	goblin_head=model.find_child("Cabeca_girar",true,false) as Node3D
-	if is_instance_valid(goblin_head): goblin_head.scale=Vector3(.88,.97,.95)
+	# Preserve the signature pointed ears while reducing head width and excess depth.
+	if is_instance_valid(goblin_head): goblin_head.scale=Vector3(.78,.94,.92)
 	for suffix in ["E","D"]:
 		goblin_arms.append(model.find_child("Braco_"+suffix,true,false) as Node3D)
 		goblin_legs.append(model.find_child("Perna_"+suffix,true,false) as Node3D)
 		goblin_elbows.append(model.find_child("Cotovelo_"+suffix,true,false) as Node3D)
 		goblin_knees.append(model.find_child("Joelho_"+suffix,true,false) as Node3D)
+	for i in range(2):
+		# Bring the shoulders a little closer to the torso and tuck the upper arms.
+		var side: float=-1.0 if i==0 else 1.0
+		if is_instance_valid(goblin_arms[i]):
+			goblin_arms[i].position.x=side*.295
+			goblin_arms[i].rotation.z=-side*.09
+			goblin_arms[i].scale=Vector3(.96,1.035,.96)
 	if is_instance_valid(goblin_elbows[1]):
 		var club:=MeshInstance3D.new()
 		club.name="Porrete" # Model visual attached to the right forearm.
@@ -3341,6 +4035,7 @@ func goblin_reset() -> void:
 	goblin_target=goblin.position
 	goblin.velocity=Vector3.ZERO
 	goblin_rethink=0.0
+	reset_goblin_route_memory()
 	goblin_health=100
 	goblin_swimming=false
 	goblin_entry_timer=0.0
@@ -3350,6 +4045,9 @@ func goblin_reset() -> void:
 	if is_instance_valid(goblin_palette): goblin_palette.emission_enabled=false
 	goblin_respawn_timer=0.0
 	goblin_attack_timer=1.0
+	goblin_attack_pending=false
+	goblin_attack_flash=0.0
+	if is_instance_valid(goblin_head): goblin_head.rotation=Vector3.ZERO
 	goblin.collision_layer=2
 	if is_instance_valid(goblin_model):
 		goblin_model.rotation=Vector3.ZERO
@@ -3370,7 +4068,7 @@ func player_attack_creature(body: Node3D) -> bool:
 	var damage:=20
 	if kind==ITEM_CLUB and not club_durability.is_empty(): damage=30
 	elif kind==ITEM_WOOD_SWORD and not sword_durability.is_empty(): damage=25
-	elif kind in NEW_TOOLS and tool_remaining(kind)>0:
+	elif kind in NEW_TOOLS and kind not in GEAR_ITEMS and tool_remaining(kind)>0:
 		damage=35 if kind==ITEM_STONE_SWORD else (25 if kind==ITEM_STONE_AXE else 20)
 	if not mob_manager.call("hurt_creature",body,damage): return false
 	if kind==ITEM_CLUB and not club_durability.is_empty():
@@ -3379,7 +4077,7 @@ func player_attack_creature(body: Node3D) -> bool:
 	elif kind==ITEM_WOOD_SWORD and not sword_durability.is_empty():
 		sword_durability[0]-=1
 		if sword_durability[0]<=0: sword_durability.pop_front()
-	elif kind in NEW_TOOLS and tool_remaining(kind)>0: wear_tool(kind)
+	elif kind in NEW_TOOLS and kind not in GEAR_ITEMS and tool_remaining(kind)>0: wear_tool(kind)
 	return true
 
 func player_attack_goblin() -> bool:
@@ -3398,7 +4096,7 @@ func player_attack_goblin() -> bool:
 			hit_text="Espada quebrou!"
 		return true
 	var tool:=selected_material()
-	if tool in NEW_TOOLS and tool_remaining(tool)>0:
+	if tool in NEW_TOOLS and tool not in GEAR_ITEMS and tool_remaining(tool)>0:
 		var damage:=35 if tool==ITEM_STONE_SWORD else (25 if tool==ITEM_STONE_AXE else 20)
 		if not damage_goblin(damage): return false
 		wear_tool(tool)
@@ -3409,6 +4107,8 @@ func damage_goblin(amount: int) -> bool:
 	if goblin_health<=0 or amount<=0: return false
 	goblin_health=maxi(0,goblin_health-amount)
 	goblin_hurt_timer=.22
+	goblin_attack_pending=false
+	goblin_attack_flash=0.0
 	var away:=goblin.position-player.position
 	away.y=0.0
 	goblin_knockback=away.normalized()*2.8 if away.length_squared()>.001 else -goblin.basis.z*2.8
@@ -3433,7 +4133,7 @@ func goblin_attack_player() -> void:
 		away.y=0.0
 		player_knockback=away.normalized()*3.1 if away.length_squared()>.001 else goblin.basis.z*3.1
 		player_knockback_timer=.22
-	apply_damage(damage,"Ataque do goblin")
+	apply_combat_damage(damage,goblin.position,"Ataque do goblin")
 
 func goblin_clear_attack() -> bool:
 	if goblin.position.distance_to(player.position)>1.8: return false
@@ -3442,6 +4142,32 @@ func goblin_clear_attack() -> bool:
 	var q:=PhysicsRayQueryParameters3D.create(origin,end,1,[player.get_rid(),goblin.get_rid()])
 	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
 
+func reset_goblin_route_memory() -> void:
+	goblin_failed_steps.clear()
+	goblin_blocked_seconds=0.0
+	goblin_route_waiting=false
+	goblin_jump_attempts=0
+	goblin_exit_probe=Vector3.INF
+	goblin_swim_probe=Vector3.INF
+	goblin_swim_waypoint=Vector3.INF
+	goblin_swim_refresh=0.0
+
+func goblin_step_cell(target: Vector3) -> Vector3i:
+	return Vector3i(floori(target.x),floori(target.y-.08),floori(target.z))
+
+func goblin_step_recently_failed(step: Vector3i) -> bool:
+	return float(goblin_failed_steps.get(step,-INF))>goblin_nav_clock
+
+func goblin_avoid_target() -> void:
+	# A physically blocked next step is temporarily excluded from the next search.
+	goblin_failed_steps[goblin_step_cell(goblin_target)]=goblin_nav_clock+3.0
+	goblin_target=goblin.position
+	goblin_rethink=0.0
+	goblin_route_waiting=false
+	goblin_entry_timer=0.0
+	goblin_jump_attempts=0
+	goblin_blocked_seconds=0.0
+
 func goblin_next_steps(base: Vector3i) -> Array[Vector3i]:
 	var result: Array[Vector3i]=[]
 	for d: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
@@ -3449,6 +4175,7 @@ func goblin_next_steps(base: Vector3i) -> Array[Vector3i]:
 			var q:=base+d+Vector3i.UP*int(height)
 			if not chunks.has(sector_at(q)) or not goblin_ground(q): continue
 			if height==1 and block_at(base+Vector3i.UP*3)!=AIR: continue
+			if height==-1 and block_at(q+Vector3i.UP*3)!=AIR: continue
 			result.append(q)
 			break
 	return result
@@ -3460,7 +4187,7 @@ func goblin_water_entry(base: Vector3i,target: Vector3) -> Vector3:
 		var cell:=base+d
 		for dy in [0,-1,-2,-3,1]:
 			var p:=cell+Vector3i.UP*int(dy)
-			if block_at(p)!=WATER or solid_at(p+Vector3i.UP)!=AIR: continue
+			if block_at(p)!=WATER or solid_at(p+Vector3i.UP)!=AIR or goblin_step_recently_failed(p): continue
 			var entry:=Vector3(p)+Vector3(.5,surface_height(p)*.5,.5)
 			var score:=entry.distance_squared_to(target)
 			if score<best_score:
@@ -3470,10 +4197,13 @@ func goblin_water_entry(base: Vector3i,target: Vector3) -> Vector3:
 
 func goblin_player_wet() -> bool:
 	var p:=Vector3i(floori(player.position.x),floori(player.position.y),floori(player.position.z))
-	return swimming or in_water(player.position+Vector3.UP*.15) or in_water(camera.global_position) or block_at(p)==WATER
+	return swimming or in_water(player.position+Vector3.UP*.15) or in_water(camera.global_position) or (block_at(p)==WATER and in_water(player.position-Vector3.UP*.06))
 
 func goblin_choose_destination() -> void:
-	var base:=Vector3i(floori(goblin.position.x),floori(goblin.position.y-.08),floori(goblin.position.z))
+	var base:=goblin_step_cell(goblin.position)
+	goblin_route_waiting=false
+	for failed: Vector3i in goblin_failed_steps.keys():
+		if not goblin_step_recently_failed(failed): goblin_failed_steps.erase(failed)
 	if goblin_chasing:
 		var water_pursuit:=goblin_player_wet()
 		if water_pursuit:
@@ -3492,7 +4222,8 @@ func goblin_choose_destination() -> void:
 		var water_best:=base
 		var water_score:=INF
 		var cursor:=0
-		while cursor<queue.size() and cursor<100:
+		# Bounded breadth-first search finds useful detours around stair flights and walls.
+		while cursor<queue.size() and cursor<240:
 			var current:=queue[cursor]
 			cursor+=1
 			var dist:=Vector3(current-target).length_squared()
@@ -3508,7 +4239,8 @@ func goblin_choose_destination() -> void:
 						water_best=current
 			if dist<=1.0 and not water_pursuit: break
 			for q in goblin_next_steps(current):
-				if first.has(q) or maxi(absi(q.x-base.x),absi(q.z-base.z))>6: continue
+				if first.has(q) or maxi(absi(q.x-base.x),absi(q.z-base.z))>10: continue
+				if current==base and goblin_step_recently_failed(q): continue
 				first[q]=q if current==base else first[current]
 				queue.append(q)
 		if water_pursuit and water_best!=base: best=water_best
@@ -3517,40 +4249,52 @@ func goblin_choose_destination() -> void:
 			goblin_target=Vector3(step)+Vector3(.5,1.04,.5)
 			goblin_rethink=1.0
 			return
-		# No reachable improvement: stay rather than pace between stairs.
+		# No reachable improvement: wait before another bounded search, rather than pace every frame.
 		goblin_target=goblin.position
+		goblin_route_waiting=true
 		goblin_rethink=.6
 		return
 	var nearby_steps:=goblin_next_steps(base)
+	for failed: Vector3i in goblin_failed_steps.keys(): nearby_steps.erase(failed)
 	nearby_steps.shuffle()
 	if not nearby_steps.is_empty():
 		goblin_target=Vector3(nearby_steps[0])+Vector3(.5,1.04,.5)
 		goblin_rethink=1.4
 	else:
 		goblin_target=goblin.position
+		goblin_route_waiting=true
 		goblin_rethink=.6
 
 func animate_goblin(dt: float,walking: bool) -> void:
 	if not is_instance_valid(goblin_head): return
-	if walking: goblin_clock+=dt*9.0
+	if walking:
+		var speed:=Vector2(goblin.get_real_velocity().x,goblin.get_real_velocity().z).length()
+		goblin_clock+=dt*clampf(speed*5.8,4.5,10.0)
 	goblin_idle_phase+=dt*1.8
+	var swim_pose:=goblin_swimming
 	for i in range(2):
 		var stride:=sin(goblin_clock+float(i)*PI) if walking else 0.0
-		if is_instance_valid(goblin_arms[i]): goblin_arms[i].rotation.x=lerpf(goblin_arms[i].rotation.x,-stride*.42,minf(1.,dt*15.))
-		if is_instance_valid(goblin_legs[i]): goblin_legs[i].rotation.x=lerpf(goblin_legs[i].rotation.x,stride*.48,minf(1.,dt*15.))
-		if is_instance_valid(goblin_elbows[i]): goblin_elbows[i].rotation.x=-.15-.13*maxf(0.,-stride)
-		if is_instance_valid(goblin_knees[i]): goblin_knees[i].rotation.x=-.15*maxf(0.,stride)
+		var arm_swing: float=.58 if swim_pose else .38
+		var leg_swing: float=.24 if swim_pose else .47
+		if is_instance_valid(goblin_arms[i]): goblin_arms[i].rotation.x=lerpf(goblin_arms[i].rotation.x,-stride*arm_swing,minf(1.,dt*12.))
+		if is_instance_valid(goblin_legs[i]): goblin_legs[i].rotation.x=lerpf(goblin_legs[i].rotation.x,stride*leg_swing,minf(1.,dt*12.))
+		if is_instance_valid(goblin_elbows[i]): goblin_elbows[i].rotation.x=-.12-(.22 if swim_pose else .14)*maxf(0.,-stride)
+		if is_instance_valid(goblin_knees[i]): goblin_knees[i].rotation.x=-(.10 if swim_pose else .20)*maxf(0.,stride)
 	var to_player:=player.position-goblin.position
-	var yaw:=clampf(wrapf(atan2(to_player.x,to_player.z)-goblin.rotation.y,-PI,PI),-.65,.65)
+	var yaw:=sin(goblin_idle_phase*.65)*.19
+	var gaze_pitch:=0.0
+	if goblin_chasing:
+		yaw=clampf(wrapf(atan2(to_player.x,to_player.z)-goblin.rotation.y,-PI,PI),-.65,.65)
+		gaze_pitch=clampf(-atan2(to_player.y,maxf(.1,Vector2(to_player.x,to_player.z).length())),-.24,.24)
 	goblin_head.rotation.y=lerp_angle(goblin_head.rotation.y,yaw,minf(1.,dt*4.))
-	var gaze_pitch:=clampf(-atan2(to_player.y,maxf(.1,Vector2(to_player.x,to_player.z).length())),-.24,.24)
 	goblin_head.rotation.x=lerpf(goblin_head.rotation.x,gaze_pitch,minf(1.,dt*4.))
 	if is_instance_valid(goblin_model):
-		var bob:=absf(sin(goblin_clock))*.025 if walking else (sin(goblin_idle_phase)+1.0)*.006
+		var bob:=absf(sin(goblin_clock))*(.012 if swim_pose else .023) if walking else (sin(goblin_idle_phase)+1.0)*.006
 		goblin_model.position.y=lerpf(goblin_model.position.y,bob,minf(1.0,dt*8.0))
-		goblin_model.rotation.z=lerpf(goblin_model.rotation.z,sin(goblin_clock)*.025 if walking else sin(goblin_idle_phase)*.006,minf(1.0,dt*8.0))
+		goblin_model.rotation.x=lerpf(goblin_model.rotation.x,.12 if swim_pose else 0.0,minf(1.0,dt*8.0))
+		goblin_model.rotation.z=lerpf(goblin_model.rotation.z,sin(goblin_clock)*.022 if walking else sin(goblin_idle_phase)*.006,minf(1.0,dt*8.0))
 
-func find_goblin_shore(origin: Vector3) -> Vector3:
+func find_goblin_shore(origin: Vector3,excluded: Vector3=Vector3.INF) -> Vector3:
 	var cx:=floori(origin.x)
 	var cz:=floori(origin.z)
 	var best:=Vector3.INF
@@ -3570,20 +4314,66 @@ func find_goblin_shore(origin: Vector3) -> Vector3:
 						break
 				if not water_neighbor: continue
 				var target:=Vector3(floor_cell)+Vector3(.5,1.04,.5)
-				var score:=Vector2(target.x-origin.x,target.z-origin.z).length_squared()+absf(target.y-origin.y)*.3
+				if excluded.is_finite() and excluded.distance_squared_to(target)<.1: continue
+				var score:=Vector2(target.x-origin.x,target.z-origin.z).length_squared()+absf(target.y-origin.y)*.6
 				if score<best_score:
 					best_score=score
 					best=target
 	return best
 
+func goblin_swim_cell(p: Vector3i) -> bool:
+	return chunks.has(sector_at(p)) and block_at(p)==WATER and solid_at(p+Vector3i.UP)==AIR
+
+func goblin_swim_step(origin: Vector3,goal: Vector3) -> Vector3:
+	# Only needed after stalled direct pursuit. Search connected water cells, never through a solid block.
+	var base:=Vector3i(floori(origin.x),floori(origin.y+.15),floori(origin.z))
+	if not goblin_swim_cell(base): base+=Vector3i.DOWN
+	if not goblin_swim_cell(base): return Vector3.INF
+	var first: Dictionary={}
+	first[base]=base
+	var queue: Array[Vector3i]=[base]
+	var best:=base
+	var best_score: float=Vector3(base).distance_squared_to(goal)
+	var cursor:=0
+	while cursor<queue.size() and cursor<160:
+		var p: Vector3i=queue[cursor]
+		cursor+=1
+		var score: float=(Vector3(p)+Vector3(.5,.25,.5)).distance_squared_to(goal)
+		if score<best_score:
+			best_score=score
+			best=p
+		if score<.25: break
+		for dir: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK,Vector3i.UP,Vector3i.DOWN]:
+			var q:=p+dir
+			if first.has(q) or maxi(absi(q.x-base.x),absi(q.z-base.z))>7 or absi(q.y-base.y)>5 or not goblin_swim_cell(q): continue
+			first[q]=q if p==base else first[p]
+			queue.append(q)
+	if best==base: return Vector3.INF
+	var next: Vector3i=first[best]
+	return Vector3(next)+Vector3(.5,minf(.25,surface_height(next)*.5),.5)
+
+func goblin_is_wet() -> bool:
+	return in_water(goblin.position+Vector3.UP*.15) or in_water(goblin.position+Vector3.UP*.65) or (goblin_swimming and in_water(goblin.position-Vector3.UP*.15))
+
 func advance_goblin_swim(dt: float,chase_water: bool=false) -> bool:
-	var wet:=in_water(goblin.position+Vector3.UP*.15) or in_water(goblin.position+Vector3.UP*.65)
+	var wet:=goblin_is_wet()
 	if not wet and not goblin_swimming: return false
 	if wet and chase_water:
 		goblin_swimming=true
 		goblin_exit_refresh=0.0
 		goblin_exit_target=Vector3.INF
-		var pursuit:=player.position-goblin.position
+		goblin_exit_probe=Vector3.INF
+		goblin_swim_refresh-=dt
+		if goblin_swim_refresh<=0.0:
+			var stalled:=goblin_swim_probe.is_finite() and goblin.position.distance_to(goblin_swim_probe)<.22
+			goblin_swim_probe=goblin.position
+			if stalled or goblin_swim_waypoint.is_finite():
+				if stalled or goblin.position.distance_to(goblin_swim_waypoint)<.18:
+					goblin_swim_waypoint=goblin_swim_step(goblin.position,player.position)
+			goblin_swim_refresh=.8
+		var aim:=player.position
+		if goblin_swim_waypoint.is_finite() and goblin.position.distance_to(goblin_swim_waypoint)>.18: aim=goblin_swim_waypoint
+		var pursuit:=aim-goblin.position
 		var flat:=Vector3(pursuit.x,0,pursuit.z)
 		var direction:=flat.normalized() if flat.length()>.15 else Vector3.ZERO
 		goblin.velocity.x=direction.x*1.05
@@ -3594,18 +4384,27 @@ func advance_goblin_swim(dt: float,chase_water: bool=false) -> bool:
 		goblin.move_and_slide()
 		animate_goblin(dt,true)
 		return true
+	goblin_swim_probe=Vector3.INF
+	goblin_swim_waypoint=Vector3.INF
+	goblin_swim_refresh=0.0
 	if not goblin_swimming:
 		goblin_swimming=true
 		goblin_exit_refresh=0.0
+		goblin_exit_probe=Vector3.INF
 	goblin_exit_refresh-=dt
 	if goblin_exit_refresh<=0.0:
 		if wet:
 			var valid_target:=goblin_exit_target.is_finite()
 			if valid_target:
-				var floor_cell:=Vector3i(floori(goblin_exit_target.x),floori(goblin_exit_target.y-.08),floori(goblin_exit_target.z))
-				valid_target=goblin_ground(floor_cell)
-			if not valid_target: goblin_exit_target=find_goblin_shore(goblin.position)
-		goblin_exit_refresh=1.0
+				valid_target=goblin_ground(goblin_step_cell(goblin_exit_target))
+			var stalled:=goblin_exit_probe.is_finite() and goblin.position.distance_to(goblin_exit_probe)<.15
+			if not valid_target:
+				goblin_exit_target=find_goblin_shore(goblin.position)
+			elif stalled:
+				var alternative:=find_goblin_shore(goblin.position,goblin_exit_target)
+				if alternative.is_finite(): goblin_exit_target=alternative
+			goblin_exit_probe=goblin.position
+		goblin_exit_refresh=1.3
 	if not goblin_exit_target.is_finite():
 		if wet:
 			goblin.velocity=Vector3(0,1.6,0)
@@ -3645,7 +4444,10 @@ func pose_goblin_defeat(fall: float) -> void:
 	for i in range(2):
 		for joint in [goblin_arms[i],goblin_legs[i],goblin_elbows[i],goblin_knees[i]]:
 			if is_instance_valid(joint): joint.rotation.x=lerpf(joint.rotation.x,0.0,fall)
-	if is_instance_valid(goblin_head): goblin_head.rotation.y=lerpf(goblin_head.rotation.y,0.0,fall)
+	if is_instance_valid(goblin_head):
+		goblin_head.rotation.y=lerpf(goblin_head.rotation.y,0.0,fall)
+		goblin_head.rotation.x=lerpf(goblin_head.rotation.x,0.0,fall)
+	goblin_model.rotation.z=lerpf(goblin_model.rotation.z,0.0,fall)
 	goblin_model.rotation.x=-PI*.5*fall
 	goblin_model.position=Vector3.ZERO
 	# Rest the body bounding box on the foot plane. Do not let the held club lift the body.
@@ -3659,8 +4461,22 @@ func pose_goblin_defeat(fall: float) -> void:
 			min_y=minf(min_y,local_corner.y)
 	if is_finite(min_y): goblin_model.position.y=.02-min_y
 
+func advance_goblin_attack_motion() -> void:
+	# Start a readable wind-up; the damage lands once at the strike, not at animation start.
+	if goblin_attack_timer<=0.0:
+		goblin_attack_timer=1.4
+		goblin_attack_flash=GOBLIN_SWING_TIME
+		goblin_attack_pending=true
+	elif goblin_attack_pending and goblin_attack_flash<=.18:
+		goblin_attack_pending=false
+		goblin_attack_player()
+	if goblin_attack_flash>0.0 and is_instance_valid(goblin_arms[1]):
+		var progress:=1.0-goblin_attack_flash/GOBLIN_SWING_TIME
+		goblin_arms[1].rotation.x=-1.30*sin(PI*progress)
+
 func advance_goblin(dt: float) -> void:
 	if not is_instance_valid(goblin): return
+	goblin_nav_clock+=dt
 	goblin_player_hit_timer=maxf(0.0,goblin_player_hit_timer-dt)
 	goblin_attack_timer=maxf(0.0,goblin_attack_timer-dt)
 	goblin_attack_flash=maxf(0.0,goblin_attack_flash-dt)
@@ -3693,7 +4509,7 @@ func advance_goblin(dt: float) -> void:
 	var distance:=goblin.position.distance_to(player.position)
 	goblin_chasing=distance<20.0
 	var player_wet:=goblin_player_wet()
-	var npc_wet:=in_water(goblin.position+Vector3.UP*.15)
+	var npc_wet:=goblin_is_wet()
 	if goblin_chasing and goblin_clear_attack() and (not npc_wet or player_wet):
 		var facing:=player.position-goblin.position
 		goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(facing.x,facing.z),minf(1.,dt*12.))
@@ -3702,13 +4518,11 @@ func advance_goblin(dt: float) -> void:
 		goblin.velocity.y=clampf((player.position.y-goblin.position.y)*2.0,-1.0,1.2) if npc_wet else (-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt)
 		goblin.move_and_slide()
 		animate_goblin(dt,false)
-		if goblin_attack_timer<=0.0:
-			goblin_attack_timer=1.4
-			goblin_attack_flash=.32
-			goblin_attack_player()
-		if goblin_attack_flash>0 and is_instance_valid(goblin_arms[1]):
-			goblin_arms[1].rotation.x=-1.15*sin(PI*goblin_attack_flash/.32)
+		advance_goblin_attack_motion()
 		return
+	# A dodged or obstructed strike is cancelled rather than damaging from a distance.
+	goblin_attack_pending=false
+	goblin_attack_flash=0.0
 	if advance_goblin_swim(dt,goblin_chasing and player_wet):
 		goblin_entry_timer=0.0
 		return
@@ -3717,7 +4531,7 @@ func advance_goblin(dt: float) -> void:
 	goblin_rethink-=dt
 	var reached_step:=Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12 and absf(goblin.position.y-goblin_target.y)<.25
 	# Commit to a chosen jump until landing, instead of reconsidering the staircase in midair.
-	if goblin_entry_timer<=0.0 and goblin.is_on_floor() and (goblin_rethink<=0.0 or reached_step):
+	if goblin_entry_timer<=0.0 and goblin.is_on_floor() and (goblin_rethink<=0.0 or (reached_step and not goblin_route_waiting)):
 		goblin_choose_destination()
 	var delta:=goblin_target-goblin.position
 	var target_height:=delta.y
@@ -3728,11 +4542,26 @@ func advance_goblin(dt: float) -> void:
 	goblin.velocity.x=dir.x*speed
 	goblin.velocity.z=dir.z*speed
 	if moving and target_height>.45 and goblin.is_on_floor():
-		goblin.velocity.y=5.4
+		var jump_cell:=goblin_step_cell(goblin_target)
+		if jump_cell!=goblin_jump_step:
+			goblin_jump_step=jump_cell
+			goblin_jump_attempts=0
+		goblin_jump_attempts+=1
+		if goblin_jump_attempts<=2:
+			goblin.velocity.y=5.4
+		else:
+			goblin_avoid_target()
+			goblin.velocity=Vector3(0,-.05,0)
 	else:
 		goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
 	if moving: goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(dir.x,dir.z),minf(1.,dt*8.))
 	goblin.move_and_slide()
+	if moving and goblin.is_on_floor() and goblin.get_real_velocity().dot(dir)<.12:
+		goblin_blocked_seconds+=dt
+		if goblin_blocked_seconds>=.55: goblin_avoid_target()
+	else:
+		goblin_blocked_seconds=0.0
+	if reached_step: goblin_jump_attempts=0
 	animate_goblin(dt,moving and goblin.get_real_velocity().length()>.15)
 
 func daylight_factor(t: float) -> float:
@@ -3872,9 +4701,10 @@ func _physics_process(dt: float) -> void:
 	if not lan_mode: advance_goblin(dt)
 	if not lan_mode and is_instance_valid(mob_manager): mob_manager.call("advance",dt)
 	if not lan_mode: advance_mining(dt)
+	if not lan_mode: advance_bow(dt)
 	if not lan_mode: advance_torches(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
-		player.position=safe_spawn()
+		player.position=respawn_position()
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 		fall_tracking=false
@@ -3939,13 +4769,13 @@ func advance_mining(dt: float) -> void:
 		var result:=player_dig_block(mining_cell)
 		if result!=AIR:
 			hit_text="Coletou "+item_name(result).to_lower()
-			if mining_item in NEW_TOOLS: wear_tool(mining_item)
+			if mining_item in NEW_TOOLS and mining_item not in GEAR_ITEMS: wear_tool(mining_item)
 		cancel_mining()
 	else:
 		hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*mining_elapsed/duration)]
 
 func select_block_kind(kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE] or stock(kind)<=0:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED] or stock(kind)<=0:
 		hit_text="Você não tem esse bloco no inventário."
 		return false
 	var slot:=slot_items.find(kind)
@@ -3964,6 +4794,9 @@ func try_toggle_structure() -> bool:
 	var point: Vector3=hit.position-hit.normal*.015
 	var cell:=Vector3i(floori(point.x),floori(point.y),floori(point.z))
 	var kind:=block_at(cell)
+	if kind in [BED,BED_HEAD]:
+		set_bed_spawn(cell)
+		return true
 	if kind in [CHEST,FURNACE]:
 		open_storage(cell,kind)
 		return true
@@ -4043,18 +4876,35 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if lan_mode:
 			if not is_instance_valid(lan): return
+			if event.button_index==MOUSE_BUTTON_RIGHT and try_open_bench(): return
+			if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_CARROT:
+				lan.call("request_eat")
+				return
 			var start:=camera.global_position
-			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,3 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
+			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,7 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
 			var hit_lan:=get_world_3d().direct_space_state.intersect_ray(query_lan)
 			if hit_lan.is_empty(): return
 			if event.button_index==MOUSE_BUTTON_LEFT and hit_lan.collider.has_meta("lan_peer"):
 				lan.call("request_attack",int(hit_lan.collider.get_meta("lan_peer")))
 				return
+			if event.button_index==MOUSE_BUTTON_LEFT and hit_lan.collider.has_meta("crop_cell"):
+				lan.call("request_crop",false,hit_lan.collider.get_meta("crop_cell"))
+				return
 			var placing_lan: bool=event.button_index==MOUSE_BUTTON_RIGHT
 			var point_lan: Vector3=hit_lan.position+hit_lan.normal*(.015 if placing_lan else -.015)
 			var cell_lan:=Vector3i(floori(point_lan.x),floori(point_lan.y),floori(point_lan.z))
-			lan.call("request_block",placing_lan,cell_lan,selected_material())
+			if placing_lan and selected_material()==ITEM_SEED: lan.call("request_crop",true,cell_lan)
+			else: lan.call("request_block",placing_lan,cell_lan,selected_material())
 			return
+		var gear_selected:=selected_material()
+		if event.button_index==MOUSE_BUTTON_LEFT and gear_selected==ITEM_BOW:
+			cancel_mining()
+			launch_bow(camera.global_position,-camera.global_transform.basis.z)
+			return
+		if event.button_index==MOUSE_BUTTON_RIGHT and gear_selected in ARMOR_ITEMS:
+			toggle_armor(gear_selected)
+			return
+		if event.button_index==MOUSE_BUTTON_RIGHT and gear_selected==ITEM_SHIELD and stock(ITEM_SHIELD)>0: return
 		if event.button_index==MOUSE_BUTTON_RIGHT and (try_toggle_structure() or try_open_bench()): return
 		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_BUCKET:
 			pick_water_in_view()
@@ -4118,13 +4968,19 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.60 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.61 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
-		hud.text+="\nLAN experimental: apenas mineração e construção básicas; mapa temporário."
+		hud.text+="\nLAN: mundo persistente do host | construção, fabricação básica e cultivo | criaturas ainda desativadas."
 	else:
 		hud.text+="\nT: /lan para ver opções de jogo local"
+		if world_biomes:
+			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())
+			if not biome_save_compatible: hud.text+="\nSave de biomas incompatível: gravação bloqueada."
+	if not lan_mode and armor_protection()>0: hud.text+="\nArmadura: %d%% de proteção" % armor_protection()
+	if not lan_mode and selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
+	if not lan_mode and selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % sword_durability[0]
 	if selected_material() in NEW_TOOLS and tool_remaining(selected_material())>0: hud.text+="\n%s: %d/%d" % [item_name(selected_material()),tool_remaining(selected_material()),tool_max(selected_material())]
@@ -4142,5 +4998,5 @@ func hud_update() -> void:
 			fractions.append(f)
 		hotbar.call("set_durability",fractions)
 
-# 0.1.60: LAN experimental privada, sem alterações ao save solo.
+# 0.1.61: LAN persistente privada, biomas opcionais e equipamento solo.
 
