@@ -47,7 +47,7 @@ func _run() -> void:
 		return
 	game.call("advance_goblin",.8)
 	var fallen: Node3D=game.get("goblin_model")
-	if absf(fallen.rotation.x)<1.4 or not goblin.visible:
+	if absf(fallen.rotation.x)<1.4 or not goblin.visible or absf(limbs[0].rotation.x)>.001:
 		printerr("VOXEL FAIL: goblin death animation")
 		quit(1)
 		return
@@ -156,6 +156,19 @@ func _run() -> void:
 		printerr("VOXEL FAIL: isolated updater/menu")
 		quit(1)
 		return
+	var immutable: String="Clareira-Voxel-Lab-Windows-"+"a".repeat(40)+".zip"
+	release["body"]="commit "+"a".repeat(40)+"; asset "+immutable+"."
+	release["assets"].append({"name":immutable,"browser_download_url":"https://github.com/clebertressi88/clareira-dos-goblins/releases/download/laboratorio-voxel-escavavel/"+immutable,"size":12000000,"digest":"sha256:"+"c".repeat(64)})
+	if not updater.call("_parse_release",release) or updater.get("asset_name")!=immutable or updater.get("asset_sha256")!="c".repeat(64):
+		printerr("VOXEL FAIL: immutable updater asset")
+		quit(1)
+		return
+	release["assets"].pop_back()
+	if updater.call("_parse_release",release):
+		printerr("VOXEL FAIL: immutable updater must not use mutable fallback")
+		quit(1)
+		return
+	print("UPDATE ASSET OK: legacy and immutable; no unsafe fallback")
 	release["tag_name"]="jogo-windows"
 	if updater.call("_parse_release",release):
 		printerr("VOXEL FAIL: wrong release")
@@ -220,6 +233,38 @@ func _run() -> void:
 		printerr("VOXEL FAIL: goblin swim exit")
 		quit(1)
 		return
+	# Construct an elevated pool and dry bank in voxel data, outside the original lake.
+	var raised_bank:=Vector3i(35,15,35)
+	var raised_water:=raised_bank+Vector3i.RIGHT
+	edits[raised_bank]=3
+	var flood_cells: Dictionary=game.get("flooded")
+	flood_cells[raised_water]=true
+	var high_shore: Vector3=game.call("find_goblin_shore",Vector3(raised_water)+Vector3(.5,.15,.5))
+	if not high_shore.is_finite() or high_shore.y<15.9:
+		printerr("VOXEL FAIL: elevated pool swim exit")
+		quit(1)
+		return
+	edits.erase(raised_bank)
+	flood_cells.erase(raised_water)
+	# Isolated stair platform behind the goblin must not cause chasing to become random wandering.
+	var platform:=Vector3i(28,20,28)
+	edits[platform]=3
+	edits[platform+Vector3i.LEFT]=3
+	var prior_player_pos:=player_body.position
+	goblin.position=Vector3(platform)+Vector3(.5,1.04,.5)
+	player_body.position=goblin.position+Vector3(2,0,0)
+	game.set("goblin_chasing",true)
+	game.call("goblin_choose_destination")
+	if Vector3(game.get("goblin_target")).distance_to(goblin.position)>.01:
+		printerr("VOXEL FAIL: blocked chasing must not wander")
+		quit(1)
+		return
+	player_body.position=prior_player_pos
+	game.call("goblin_reset")
+	game.set("goblin_chasing",false)
+	edits.erase(platform)
+	edits.erase(platform+Vector3i.LEFT)
+	print("GOBLIN NAV OK: elevated pool and stable blocked pursuit")
 	var shore_floor:=Vector3i(floori(shore.x),floori(shore.y-.08),floori(shore.z))
 	var entry_water: Vector3=game.call("goblin_water_entry",shore_floor,Vector3(-9.5,-1.0,-6.5))
 	if not entry_water.is_finite() or not game.call("in_water",entry_water):
@@ -259,7 +304,9 @@ func _run() -> void:
 		printerr("VOXEL FAIL: sector not split into frames")
 		quit(1)
 		return
-	for frame in range(7): game.call("stream_step",.016)
+	for frame in range(15):
+		if chunks.size()>before_load: break
+		game.call("stream_step",.016)
 	if chunks.size()!=before_load+1:
 		printerr("VOXEL FAIL: streamed sector did not finish")
 		quit(1)
@@ -379,6 +426,10 @@ func _run() -> void:
 	var stopped: Vector3=game.call("safe_edge_velocity",Vector3(51.1,21.05,50.5),Vector3(2,0,0),.1)
 	var allowed: Vector3=game.call("safe_edge_velocity",Vector3(50.95,21.05,50.5),Vector3(2,0,0),.1)
 	var lean: Vector3=game.call("edge_lean_for",Vector3(51.1,21.05,50.5),Vector3.RIGHT)
+	if not game.call("has_edge_support",Vector3(51.1,21.05,51.1)) or game.call("has_edge_support",Vector3(51.2,21.05,51.2)):
+		printerr("VOXEL FAIL: safe diagonal corner")
+		quit(1)
+		return
 	if absf(stopped.x)>.001 or allowed.x<1.9 or lean.x<.2 or not game.call("crossed_water",Vector3(-9.5,20,-6.5),Vector3(-9.5,-2.5,-6.5)):
 		printerr("VOXEL FAIL: edge safety or water cushioning")
 		quit(1)
@@ -389,10 +440,17 @@ func _run() -> void:
 		return
 	game.set("stone_count",2)
 	player_body.position=Vector3(51.1,20.96,50.5)
+	game.set("airborne_support_placed",false)
 	if not game.call("place_block",Vector3i(51,20,50),3) or game.call("place_block",Vector3i(51,21,50),3):
 		printerr("VOXEL FAIL: bridge placement at feet / body obstruction")
 		quit(1)
 		return
+	player_body.position=Vector3(52.5,20.86,50.5)
+	if game.call("place_block",Vector3i(52,20,50),3):
+		printerr("VOXEL FAIL: block overlaps airborne feet")
+		quit(1)
+		return
+	print("EDGE AND JUMP OK: normal bridge preserved, foot overlap rejected")
 	game.call("apply_damage",100)
 	if int(game.get("stone_count"))!=1:
 		printerr("VOXEL FAIL: inventory lost on death")
@@ -660,6 +718,22 @@ func _run() -> void:
 		quit(1)
 		return
 	print("WATER SOURCE OK: 1x3, 2x2 and repeat collection")
+	var indexed_flood_cells: Dictionary=game.get("flooded")
+	var indexed_cells: Dictionary=game.get("flooded_by_sector")
+	var indexed_count: int=0
+	for key: Vector2i in indexed_cells:
+		var cells_in_sector: Dictionary=indexed_cells[key]
+		for indexed_water_cell: Vector3i in cells_in_sector:
+			if not indexed_flood_cells.has(indexed_water_cell) or game.call("sector_at",indexed_water_cell)!=key:
+				printerr("VOXEL FAIL: water sector index mismatch")
+				quit(1)
+				return
+			indexed_count+=1
+	if indexed_count!=indexed_flood_cells.size():
+		printerr("VOXEL FAIL: water sector index incomplete")
+		quit(1)
+		return
+	print("STREAM OPTIMIZATION OK: adaptive slices and exact water sector index")
 	var empty_mesh: ArrayMesh=game.get("dropped_bucket_mesh")
 	var full_mesh: ArrayMesh=game.get("dropped_full_bucket_mesh")
 	if empty_mesh.get_surface_count()!=1 or full_mesh.get_surface_count()!=1 or full_mesh.surface_get_array_len(0)<=empty_mesh.surface_get_array_len(0):
