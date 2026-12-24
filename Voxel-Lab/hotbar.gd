@@ -163,6 +163,14 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_line(p+Vector2(-11,0),p+Vector2(9,10),side,2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Meia laje" if item==48 else "Telhado",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item==57 and amount>0:
+		var p:=center+Vector2(0,-3)
+		draw_rect(Rect2(p+Vector2(-3,-2),Vector2(6,23)),Color("#8d6038"))
+		draw_rect(Rect2(p+Vector2(-21,-20),Vector2(42,25)),Color("#c9a672"))
+		draw_rect(Rect2(p+Vector2(-21,-20),Vector2(42,25)),Color("#765431"),false,2)
+		for y in [-13,-6]: draw_line(p+Vector2(-13,y),p+Vector2(12,y),Color("#493623"),2.5,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Placa",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==8 and amount>0:
 		var p:=center+Vector2(0,1)
 		draw_circle(p+Vector2(2,3),17,Color("#592220"))
