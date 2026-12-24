@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 12
+const PROTOCOL := 13
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -17,6 +17,11 @@ var shared_chests: Dictionary={}
 var shared_furnaces: Dictionary={}
 var shared_signs:Dictionary={}
 var furnace_tick:=0.0
+# Authoritative material drops. Clients receive visual snapshots/deltas only.
+var ground_drops: Dictionary={}
+var ground_item_total:=0
+var next_ground_drop_id:=1
+var ground_tick:=0.0
 const ITEMS := STORE.ITEMS
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
 const MAX_EDITS := STORE.MAX_EDITS
@@ -28,6 +33,8 @@ var pvp := false
 var hosting := false
 var status := "LAN: desconectado"
 var avatars: Dictionary = {}
+# One cached mesh per slot: blocky silhouette without extra draw calls.
+var avatar_meshes: Dictionary = {}
 var positions: Dictionary = {}
 var rotations: Dictionary = {}
 var inventories: Dictionary = {}
@@ -103,6 +110,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				game.ensure_dynamic_tree(game.sector_at(cell))
 				game.changes[cell]=int(row[3])
 				if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[3]))
+			if game.has_method("lan_resume_tree_decay"): game.lan_resume_tree_decay()
 			for row in data.get("orientations",[]):
 				_set_turn(Vector3i(int(row[0]),int(row[1]),int(row[2])),int(row[3]))
 			for row in data.get("chests",[]):
@@ -116,6 +124,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				game.crop_growth[crop_cell]=float(row[3])
 				game.crop_kinds[crop_cell]=int(row[4]) if row.size()==5 else 44
 			game.day_clock=float(data["day_clock"])
+			_restore_ground_drops(data.get("drops",[]))
 			_rebuild_snapshot()
 		else:
 			world_id=STORE.token()
@@ -166,6 +175,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	multiplayer.multiplayer_peer=peer
 	if host:
 		ready_for_play=true
+		_publish_ground_drops(ground_drops.keys(),[],1)
 		status="LAN: mundo %s em %s:%d | 1/%d jogadores | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,MAX_PLAYERS,"ligado" if pvp else "desligado"]
 		discovery=DISCOVERY.new()
 		add_child(discovery)
@@ -210,7 +220,7 @@ func save_now() -> bool:
 	var signs:Array=[]
 	for cell:Vector3i in shared_signs: signs.append([cell.x,cell.y,cell.z,str(shared_signs[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces,"signs":signs}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows()}
 	if not STORE.write_atomic(world_path,data):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -336,6 +346,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 		var f:Dictionary=shared_furnaces[cell]
 		_furnace_sync.rpc_id(id,cell,float(f["remaining"]),int(f["output"]))
 	for cell:Vector3i in shared_signs: _sign_sync.rpc_id(id,cell,str(shared_signs[cell]))
+	_publish_ground_drops(ground_drops.keys(),[],id)
 	_snapshot_end.rpc_id(id,pvp,record,float(game.day_clock))
 	_host_count_status()
 	_refresh_capacity()
@@ -415,6 +426,11 @@ func _process(dt: float) -> void:
 	if not ready_for_play: return
 	_advance_avatars(dt)
 	if hosting:
+		_advance_leaf_decay(dt)
+		ground_tick+=dt
+		if ground_tick>=.2:
+			_advance_ground_drops(ground_tick)
+			ground_tick=0.0
 		furnace_tick+=dt
 		if furnace_tick>=.25:
 			_advance_shared_furnaces(furnace_tick)
@@ -447,6 +463,16 @@ func _process(dt: float) -> void:
 			if id!=1: _render_poses.rpc_id(id,snapshot,float(game.day_clock))
 	else:
 		_submit_pose.rpc_id(1,game.lan_capture_profile())
+
+# Only the host calculates decay. Air commits also persist through the normal
+# world save and snapshot, without awarding mined items or touching tool wear.
+func _advance_leaf_decay(dt: float) -> void:
+	if not hosting or save_failed or game.changes.size()>=MAX_EDITS or not game.has_method("lan_next_leaf_decay"): return
+	var cell: Variant=game.lan_next_leaf_decay(dt)
+	if not cell is Vector3i or not STORE.valid_cell(cell.x,cell.y,cell.z) or game.block_at(cell)!=6: return
+	_apply_block(cell,0,0,0,0)
+	for peer: int in participants:
+		if peer!=1: _commit_block.rpc_id(peer,cell,0,0,0,0)
 
 func pose_valid(pos: Vector3, yaw: float) -> bool:
 	return pos.is_finite() and is_finite(yaw) and absf(pos.x)<100000.0 and absf(pos.z)<100000.0 and pos.y>-40.0 and pos.y<80.0
@@ -487,6 +513,85 @@ func _render_poses(snapshot: Array,day: float) -> void:
 		if not active.has(id): _remove_avatar(id)
 	status="LAN: %d/%d jogadores | PvP %s | Você: %s" % [active.size()+1,MAX_PLAYERS,"ligado" if pvp else "desligado",local_label]
 
+# Each box contributes flat normals and per-vertex colors to one surface.
+func _avatar_box(surface: SurfaceTool, center: Vector3, size: Vector3, tint: Color) -> void:
+	var box:=BoxMesh.new()
+	box.size=size
+	var arrays:=box.get_mesh_arrays()
+	var vertices: PackedVector3Array=arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array=arrays[Mesh.ARRAY_NORMAL]
+	var indices: PackedInt32Array=arrays[Mesh.ARRAY_INDEX]
+	for index in indices:
+		surface.set_normal(normals[index])
+		surface.set_color(tint)
+		surface.add_vertex(vertices[index]+center)
+
+# Faceted bevels evoke the existing low-poly goblin's silhouette without the
+# long ears or club. Three rings taper shoulders, chin and limb joints.
+func _avatar_beveled(surface: SurfaceTool, center: Vector3, size: Vector3, tint: Color, bevel: float) -> void:
+	var half:=size*.5
+	var cut:=minf(bevel,minf(half.x,half.z)*.65)
+	var height_cut:=minf(cut,half.y*.45)
+	var profile: Array[Vector2]=[Vector2(-half.x+cut,-half.z),Vector2(half.x-cut,-half.z),Vector2(half.x,-half.z+cut),Vector2(half.x,half.z-cut),Vector2(half.x-cut,half.z),Vector2(-half.x+cut,half.z),Vector2(-half.x,half.z-cut),Vector2(-half.x,-half.z+cut)]
+	var rings: Array=[]
+	for y in [-half.y,-half.y+height_cut,half.y-height_cut,half.y]:
+		var ring: Array[Vector3]=[]
+		var shrink:=.82 if absf(y)>=half.y-.00001 else 1.0
+		for corner in profile:
+			ring.append(center+Vector3(corner.x*shrink,y,corner.y*shrink))
+		rings.append(ring)
+	for r in range(3):
+		for side in range(8):
+			var next: int=(side+1)%8
+			_avatar_triangle(surface,rings[r][side],rings[r+1][side],rings[r+1][next],tint)
+			_avatar_triangle(surface,rings[r][side],rings[r+1][next],rings[r][next],tint)
+	for side in range(1,7):
+		_avatar_triangle(surface,rings[0][0],rings[0][side],rings[0][side+1],tint)
+		_avatar_triangle(surface,rings[3][0],rings[3][side+1],rings[3][side],tint)
+
+func _avatar_triangle(surface: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,tint: Color) -> void:
+	# Godot uses clockwise front-facing triangles. Keep the outward normal.
+	var normal: Vector3=(b-a).cross(c-a).normalized()
+	surface.set_color(tint)
+	surface.set_normal(normal)
+	surface.add_vertex(a)
+	surface.add_vertex(c)
+	surface.add_vertex(b)
+
+func _avatar_mesh(slot: int) -> ArrayMesh:
+	var key:=clampi(slot-1,0,MAX_PLAYERS-1)
+	if avatar_meshes.has(key): return avatar_meshes[key]
+	var shirt: Color=SLOT_COLORS[key]
+	var skin:=Color("#d7ab7f")
+	var hair:=Color("#49342c")
+	var trousers:=Color("#37404b")
+	var boots:=Color("#242326")
+	var eyes:=Color("#27252a")
+	var surface:=SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# The player faces -Z, as does the camera. Limbs have a visible gap.
+	for side in [-1.0,1.0]:
+		_avatar_beveled(surface,Vector3(side*.118,.105,-.05),Vector3(.215,.21,.335),boots,.027)
+		_avatar_beveled(surface,Vector3(side*.118,.385,0),Vector3(.19,.48,.25),trousers,.04)
+		_avatar_beveled(surface,Vector3(side*.292,1.085,0),Vector3(.19,.25,.23),shirt,.04)
+		_avatar_beveled(surface,Vector3(side*.287,.87,0),Vector3(.155,.23,.19),shirt.darkened(.10),.029)
+		_avatar_beveled(surface,Vector3(side*.283,.70,-.012),Vector3(.145,.15,.18),skin,.032)
+	_avatar_beveled(surface,Vector3(0,.94,0),Vector3(.48,.62,.29),shirt,.065)
+	_avatar_box(surface,Vector3(0,.65,0),Vector3(.43,.06,.27),shirt.darkened(.30))
+	_avatar_beveled(surface,Vector3(0,1.27,0),Vector3(.17,.13,.17),skin,.029)
+	_avatar_beveled(surface,Vector3(0,1.50,0),Vector3(.39,.41,.34),skin,.065)
+	_avatar_beveled(surface,Vector3(0,1.68,.01),Vector3(.40,.14,.35),hair,.039)
+	_avatar_beveled(surface,Vector3(0,1.57,.151),Vector3(.39,.21,.08),hair,.022)
+	for side in [-1.0,1.0]:
+		_avatar_box(surface,Vector3(side*.093,1.54,-.171),Vector3(.075,.042,.012),Color("#f2eee3"))
+		_avatar_box(surface,Vector3(side*.093,1.54,-.179),Vector3(.035,.036,.009),eyes)
+		_avatar_box(surface,Vector3(side*.093,1.592,-.166),Vector3(.068,.017,.012),hair)
+	_avatar_beveled(surface,Vector3(0,1.48,-.181),Vector3(.057,.08,.065),skin.darkened(.06),.015)
+	_avatar_box(surface,Vector3(0,1.41,-.161),Vector3(.087,.018,.012),Color("#805546"))
+	var model:=surface.commit()
+	avatar_meshes[key]=model
+	return model
+
 func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) -> void:
 	var avatar: StaticBody3D
 	if not avatars.has(id):
@@ -503,19 +608,17 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) 
 		collider.shape=shape
 		collider.position.y=.825
 		avatar.add_child(collider)
-		var body_mesh:=CapsuleMesh.new()
-		body_mesh.radius=.29
-		body_mesh.height=1.65
 		var mesh:=MeshInstance3D.new()
-		mesh.mesh=body_mesh
-		mesh.position.y=.825
+		mesh.name="PlayerVisual"
+		mesh.mesh=_avatar_mesh(slot)
 		var material:=StandardMaterial3D.new()
-		material.albedo_color=SLOT_COLORS[clampi(slot-1,0,MAX_PLAYERS-1)]
+		material.vertex_color_use_as_albedo=true
+		material.roughness=.9
 		mesh.material_override=material
 		avatar.add_child(mesh)
 		var tag:=Label3D.new()
 		tag.text=_slot_label(slot,nickname)
-		tag.position.y=1.95
+		tag.position.y=2.08
 		tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED
 		tag.font_size=32
 		avatar.add_child(tag)
@@ -674,6 +777,141 @@ func request_block(placing: bool,cell: Vector3i,kind: int) -> void:
 func _block_request(placing: bool,cell: Vector3i,kind: int) -> void:
 	if multiplayer.is_server(): _apply_request(multiplayer.get_remote_sender_id(),placing,cell,kind)
 
+func _ground_save_rows() -> Array:
+	var rows: Array=[]
+	for id: int in ground_drops:
+		var record: Dictionary=ground_drops[id]
+		var pos: Vector3=record["pos"]
+		rows.append([id,pos.x,pos.y,pos.z,record["kind"],record["delay"],record["batches"]])
+	return rows
+
+func _restore_ground_drops(rows: Array) -> void:
+	# STORE.valid_world has already validated the full snapshot.
+	ground_drops.clear()
+	ground_item_total=0
+	next_ground_drop_id=1
+	for row in rows:
+		var id:=int(row[0])
+		var amount:=0
+		for batch in row[6]: amount+=int(batch[0])
+		ground_drops[id]={"pos":Vector3(float(row[1]),float(row[2]),float(row[3])),"kind":int(row[4]),"delay":float(row[5]),"amount":amount,"batches":row[6].duplicate(true)}
+		ground_item_total+=amount
+		next_ground_drop_id=maxi(next_ground_drop_id,id+1)
+
+func _can_spawn_ground(amount: int) -> bool:
+	return amount>0 and ground_item_total+amount<=STORE.MAX_GROUND_ITEMS
+
+func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
+	# Caller checked capacity BEFORE editing the world or spending durability.
+	var dirty: Array=[]
+	for kind: int in kinds:
+		if next_ground_drop_id>2000000000: next_ground_drop_id=1
+		while ground_drops.has(next_ground_drop_id): next_ground_drop_id+=1
+		var id:=next_ground_drop_id
+		next_ground_drop_id+=1
+		ground_drops[id]={"pos":Vector3(cell)+Vector3(.5,.65,.5),"kind":kind,"delay":.65,"amount":1,"batches":[[1,300.0]]}
+		ground_item_total+=1
+		dirty.append(id)
+	_publish_ground_drops(dirty,[])
+
+func _publish_ground_drops(dirty: Array,removed: Array,only_peer: int=0) -> void:
+	var rows: Array=[]
+	for id: int in dirty:
+		if not ground_drops.has(id): continue
+		var r: Dictionary=ground_drops[id]
+		rows.append([id,r["pos"],r["kind"],r["amount"]])
+	# Bound each reliable message, including a large restored snapshot.
+	for start in range(0,maxi(rows.size(),removed.size()),128):
+		var up:=rows.slice(start,start+128)
+		var gone:=removed.slice(start,start+128)
+		if only_peer==0 or only_peer==1: _ground_drop_sync(up,gone)
+		for peer: int in participants:
+			if peer!=1 and (only_peer==0 or only_peer==peer): _ground_drop_sync.rpc_id(peer,up,gone)
+
+@rpc("authority","call_remote","reliable")
+func _ground_drop_sync(rows: Array,removed: Array) -> void:
+	if game.has_method("lan_sync_ground_drops"): game.lan_sync_ground_drops(rows,removed)
+
+func _ground_rest_y(pos: Vector3) -> float:
+	# Same logical floor and rest height as solo dropped items. This works
+	# even if the host is outside the guest's rendered region.
+	var x:=floori(pos.x)
+	var z:=floori(pos.z)
+	game.ensure_dynamic_tree(game.sector_at(Vector3i(x,0,z)))
+	for y in range(mini(24,floori(pos.y-.2)),-13,-1):
+		if game.solid_at(Vector3i(x,y,z))!=0: return float(y)+1.2
+	return -10.8
+
+func _advance_ground_drops(dt: float) -> void:
+	if not hosting or save_failed or ground_drops.is_empty(): return
+	var dirty: Dictionary={}
+	var removed: Array=[]
+	var stacks: Dictionary={}
+	for id: int in ground_drops.keys():
+		var record: Dictionary=ground_drops[id]
+		var remaining_batches: Array=[]
+		var amount:=0
+		for batch in record["batches"]:
+			var remaining:=float(batch[1])-dt
+			if remaining<=0.0: continue
+			var count:=int(batch[0])
+			remaining_batches.append([count,remaining])
+			amount+=count
+		if amount!=int(record["amount"]):
+			ground_item_total-=int(record["amount"])-amount
+			dirty[id]=true
+		if amount<=0:
+			ground_drops.erase(id)
+			removed.append(id)
+			continue
+		record["batches"]=remaining_batches
+		record["amount"]=amount
+		record["delay"]=maxf(0.0,float(record["delay"])-dt)
+		var pos: Vector3=record["pos"]
+		var rest:=_ground_rest_y(pos)
+		var next_y:=move_toward(pos.y,rest,dt*4.5)
+		if not is_equal_approx(pos.y,next_y):
+			pos.y=next_y
+			record["pos"]=pos
+			dirty[id]=true
+		if absf(pos.y-rest)<.01:
+			var key:=Vector4i(floori(pos.x),floori(pos.y),floori(pos.z),int(record["kind"]))
+			if stacks.has(key):
+				var keep: int=stacks[key]
+				var first: Dictionary=ground_drops[keep]
+				first["batches"].append_array(remaining_batches)
+				first["amount"]=int(first["amount"])+amount
+				first["delay"]=maxf(float(first["delay"]),float(record["delay"]))
+				dirty[keep]=true
+				ground_drops.erase(id)
+				removed.append(id)
+			else: stacks[key]=id
+	# Pickup is an authority-only transaction, with no RPC from a guest.
+	# Nearest eligible participant wins; exact ties use the stable player slot.
+	var collected: Dictionary={}
+	for id: int in ground_drops.keys():
+		var record: Dictionary=ground_drops[id]
+		if float(record["delay"])>0.0: continue
+		var pos: Vector3=record["pos"]
+		var candidates: Array=[]
+		for peer: int in participants:
+			if not positions.has(peer): continue
+			var foot: Vector3=game.player.position if peer==1 else positions[peer]
+			var feet:=foot.distance_squared_to(pos)
+			var body: float=(foot+Vector3.UP*.8).distance_squared_to(pos)
+			if feet<1.35*1.35 or body<1.2*1.2: candidates.append([peer,minf(feet,body),int(participant_slots.get(peer,MAX_PLAYERS))])
+		candidates.sort_custom(func(a: Array,b: Array): return a[2]<b[2] if is_equal_approx(float(a[1]),float(b[1])) else float(a[1])<float(b[1]))
+		for candidate: Array in candidates:
+			var peer:=int(candidate[0])
+			if not _stock_add(peer,int(record["kind"]),int(record["amount"])): continue
+			ground_item_total-=int(record["amount"])
+			ground_drops.erase(id)
+			removed.append(id)
+			collected[peer]=true
+			break
+	for peer: int in collected: _send_stock(peer)
+	_publish_ground_drops(dirty.keys(),removed)
+
 func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id) or (not placing and kind in STORE.TOOL_IDS): return
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
@@ -688,7 +926,9 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	var natural_grass: bool=old==1 and not game.changes.has(cell)
 	var next:=0
 	var stock_kind:=old
-	var delta:=1
+	var delta:=0
+	var materials: Array[int]=[]
+	var above:=cell+Vector3i.UP
 	if placing:
 		if kind not in BLOCKS or old!=0 or game.crop_growth.has(cell): return
 		var bounds:=AABB(Vector3(cell),Vector3.ONE)
@@ -697,23 +937,24 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 		next=kind
 		stock_kind=kind
 		delta=-1
-	elif old not in BLOCKS: return
-	if not _stock_add(id,stock_kind,delta): return
+		if not _stock_add(id,stock_kind,delta): return
+	else:
+		if old not in BLOCKS or old not in ITEMS: return
+		materials.append(old)
+		if old==1 and absi(hash(cell))%5==0: materials.append(44)
+		if natural_grass:
+			if absi(hash(cell+Vector3i(89,3,19)))%7==0: materials.append(58)
+			if absi(hash(cell+Vector3i(-57,7,41)))%9==0: materials.append(60)
+		if game.crop_growth.has(above): materials.append(int(game.crop_kinds.get(above,44)))
+		if not _can_spawn_ground(materials.size()): return
 	_apply_block(cell,next,id,stock_kind,delta)
 	for peer: int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,next,id,stock_kind,delta)
 	if not placing:
-		var extra:=false
-		if old==1 and absi(hash(cell))%5==0: extra=_stock_add(id,44,1)
-		if natural_grass:
-			if absi(hash(cell+Vector3i(89,3,19)))%7==0: extra=_stock_add(id,58,1) or extra
-			if absi(hash(cell+Vector3i(-57,7,41)))%9==0: extra=_stock_add(id,60,1) or extra
-		var above:=cell+Vector3i.UP
 		if game.crop_growth.has(above):
 			var seed:=int(game.crop_kinds.get(above,44))
 			_send_crop(above,-1.0,seed)
-			extra=_stock_add(id,seed,1) or extra
-		if extra: _send_stock(id)
+		_spawn_ground_materials(cell,materials)
 
 func _set_turn(cell: Vector3i,turn: int) -> void:
 	if turn<0: orientations.erase(cell)
@@ -764,9 +1005,10 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 			if not _valid_door(base): return
 			rows.append([base+Vector3i.UP,0,-1])
 			item=24
-		if not _stock_add(id,item,1): return
+		if not _can_spawn_ground(1): return
 		if old==57: _broadcast_sign(base,"")
-		_commit_structure_rows(rows,id,item,1)
+		_commit_structure_rows(rows,id,item,0)
+		_spawn_ground_materials(base,[item])
 
 func request_toggle(cell: Vector3i) -> void:
 	if not ready_for_play: return
@@ -934,12 +1176,13 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 			if mine_tickets[peer]["cell"]==cell: mine_tickets.erase(peer)
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	game.changes[cell]=kind
+	if hosting and kind==0 and game.has_method("lan_queue_tree_decay_after_edit"): game.lan_queue_tree_decay_after_edit(cell)
 	if kind==0 and game.has_method("lan_chest_removed"): game.lan_chest_removed(cell)
 	if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,kind)
 	game.rebuild_around(cell)
 	if id==multiplayer.get_unique_id():
-		game.change_stock(stock_kind,delta)
-		game.hit_text="LAN: colocou bloco." if delta<0 else "LAN: coletou "+game.item_name(stock_kind)
+		if delta!=0: game.change_stock(stock_kind,delta)
+		game.hit_text="LAN: colocou bloco." if delta<0 else "LAN: quebrou "+game.item_name(stock_kind)+". Recolha no chão."
 		game.hud_update()
 
 static func craft_preview(cells: Array) -> Vector2i:
