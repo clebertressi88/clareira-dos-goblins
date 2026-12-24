@@ -234,6 +234,34 @@ func run() -> void:
 	await create_timer(.15).timeout
 	first.request_block(true,door,24)
 	await create_timer(.25).timeout
+	# Shared chest transfers, bounded capacity and simultaneous withdrawal.
+	if not check(host_lan._stock_add(zico_id,10,8) and host_lan._stock_add(zico_id,5,70),"shared chest fixture resources"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_craft([10,10,10,10,0,10,10,10,10])
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(30)==1,"shared chest crafted by host"): return
+	var chest:=Vector3i(1,0,3)
+	first.request_block(true,chest,30)
+	await create_timer(.25).timeout
+	if not check(host.changes.get(chest)==30 and int(first.game.inventory.get(30,0))==0,"shared chest placed once"): return
+	first.request_chest_transfer(chest,5,true,64)
+	await create_timer(.25).timeout
+	first.request_chest_transfer(chest,5,true,6)
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(5,0))==6 and host_lan.shared_chests[chest][5]==64,"chest stack is bounded"): return
+	first.request_block(false,chest,30)
+	await create_timer(.25).timeout
+	if not check(host.changes.get(chest)==30,"cannot break nonempty chest"): return
+	guests[1].request_chest_transfer(chest,5,false,64)
+	guests[2].request_chest_transfer(chest,5,false,64)
+	await create_timer(.4).timeout
+	var withdrawn:=int(guests[1].game.inventory.get(5,0))+int(guests[2].game.inventory.get(5,0))
+	if not check(withdrawn==64 and not host_lan.shared_chests.has(chest),"concurrent withdrawals conserve exact inventory"): return
+	first.request_chest_transfer(chest,5,true,6)
+	await create_timer(.25).timeout
+	for guest in guests:
+		if not check(guest.shared_chests[chest][5]==6,"all clients see shared chest balance"): return
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
@@ -262,6 +290,7 @@ func run() -> void:
 	if not check(host_lan.save_now(),"save eight-player map"): return
 	if not check(restored.game.changes.get(fence)==26 and restored.game.torch_cells.has(torch),"reconnect receives construction and light"): return
 	if not check(restored.game.changes.get(door)==24 and restored.game.changes.get(top)==33 and restored.game.changes.get(gate)==28 and restored.orientations.get(top)==host_lan.orientations.get(top),"reconnect receives both structures and orientation"): return
+	if not check(restored.shared_chests[chest][5]==6,"reconnecting client receives shared chest"): return
 	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
 	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
 	for guest in guests:
@@ -275,6 +304,10 @@ func run() -> void:
 	var malformed:Dictionary=data.duplicate(true)
 	malformed["orientations"]=[]
 	if not check(not STORE.valid_world(malformed),"save rejects unpaired or unoriented structure"): return
+	var bad_chest:Dictionary=data.duplicate(true)
+	bad_chest["chests"][0][3][0][1]=65
+	if not check(not STORE.valid_world(bad_chest),"save rejects invalid chest balances"): return
+	print("LAN CHEST OK: recipe, shared storage, stack bound, protection, race conserved, reconnect and validation")
 	print("LAN DOOR GATE OK: recipes, paired edits, opening, occupancy, no duplicate, persistent orientations")
 	print("LAN CONSTRUCTION OK: recipes, stock, fence and torch synchronize, recover after reconnect")
 	print("LAN CAPACITY OK: eight real ENet players; ninth excluded; distinct labels/colors; Zico reconnect; authority and discovery capacity/expiry")
