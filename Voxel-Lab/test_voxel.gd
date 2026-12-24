@@ -179,5 +179,46 @@ func _run() -> void:
 		printerr("VOXEL FAIL: protect player construction")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected")
+	game.get("grass_queue").clear()
+	game.get("grass_marked").clear()
+	game.set("grass_timer",0.0)
+	game.set("grass_count",2)
+	game.set("dirt_count",1)
+	var g:=Vector3i(20,20,20)
+	var d:=g+Vector3i.RIGHT
+	if not game.call("place_block",g,1) or not game.call("place_block",d,2):
+		printerr("VOXEL FAIL: grass setup")
+		quit(1)
+		return
+	game.call("advance_grass",1.0)
+	if game.call("block_at",d)!=2:
+		printerr("VOXEL FAIL: instant grass spread")
+		quit(1)
+		return
+	game.call("advance_grass",2.1)
+	if game.call("block_at",d)!=1 or not game.call("place_block",g+Vector3i.UP,1) or game.call("block_at",g)!=2:
+		printerr("VOXEL FAIL: spreading or covered grass")
+		quit(1)
+		return
+	if game.call("fall_damage",2.5)!=0 or game.call("fall_damage",5.0)!=20:
+		printerr("VOXEL FAIL: fall damage values")
+		quit(1)
+		return
+	game.set("health",100)
+	player_body.position=Vector3(4.5,float(game.call("height_at",4,4))+7.05,4.5)
+	player_body.velocity=Vector3.ZERO
+	game.set("fall_tracking",false)
+	for frame in range(150):
+		await physics_frame
+		if player_body.is_on_floor() and int(game.get("health"))<100: break
+	if int(game.get("health"))>=100 or int(game.get("health"))<=0:
+		printerr("VOXEL FAIL: physical fall damage")
+		quit(1)
+		return
+	game.call("apply_damage",100)
+	if int(game.get("health"))!=100 or player_body.position.y<float(-12):
+		printerr("VOXEL FAIL: recover after death")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn")
 	quit(0)
