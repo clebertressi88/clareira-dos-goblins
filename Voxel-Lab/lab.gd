@@ -2339,7 +2339,12 @@ func lan_apply_chest_state(cell: Vector3i,rows: Array) -> void:
 
 func lan_chest_removed(cell: Vector3i) -> void:
 	chest_contents.erase(cell)
-	if inventory_open and active_storage_kind==CHEST and active_storage_cell==cell: set_inventory(false)
+	if inventory_open and active_storage_kind in [CHEST,FURNACE] and active_storage_cell==cell: set_inventory(false)
+
+func lan_apply_furnace_state(cell: Vector3i,remaining: float,output: int) -> void:
+	if output==0: furnace_states.erase(cell)
+	else: furnace_states[cell]={"remaining":remaining,"output":output}
+	if inventory_open and active_storage_kind==FURNACE and active_storage_cell==cell: refresh_storage_panel()
 
 func lan_set_structure_orientation(cell: Vector3i,turn: int) -> void:
 	if turn<0: structure_orientation.erase(cell)
@@ -2616,7 +2621,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.69"
+	title.text="Reino Goblin 0.1.70"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2880,6 +2885,7 @@ func furnace_output(raw: int) -> int:
 	return AIR
 
 func furnace_start(cell: Vector3i,raw: int,fuel: int) -> bool:
+	if lan_mode: return false
 	var output:=furnace_output(raw)
 	if block_at(cell)!=FURNACE or output==AIR or fuel not in [PLANKS,ITEM_CHARCOAL,COAL_ORE] or furnace_states.has(cell) or stock(raw)<1 or stock(fuel)<1: return false
 	if raw==fuel and stock(raw)<2: return false
@@ -2890,6 +2896,7 @@ func furnace_start(cell: Vector3i,raw: int,fuel: int) -> bool:
 	return true
 
 func furnace_take(cell: Vector3i) -> bool:
+	if lan_mode: return false
 	if block_at(cell)!=FURNACE or not furnace_states.has(cell): return false
 	var state: Dictionary=furnace_states[cell]
 	if float(state.get("remaining",0.0))>0.0: return false
@@ -2950,6 +2957,9 @@ func make_storage_panel(root: Control) -> void:
 	var start_button:=Button.new()
 	start_button.text="Fundir"
 	start_button.pressed.connect(func():
+		if lan_mode:
+			if is_instance_valid(lan): lan.call("request_furnace",active_storage_cell,true,furnace_input_select.get_selected_id(),furnace_fuel_select.get_selected_id())
+			return
 		if furnace_start(active_storage_cell,furnace_input_select.get_selected_id(),furnace_fuel_select.get_selected_id()): hit_text="Fornalha em funcionamento"
 		else: hit_text="Faltam materiais ou há produção em andamento"
 		refresh_storage_panel())
@@ -2957,6 +2967,9 @@ func make_storage_panel(root: Control) -> void:
 	var take_button:=Button.new()
 	take_button.text="Recolher"
 	take_button.pressed.connect(func():
+		if lan_mode:
+			if is_instance_valid(lan): lan.call("request_furnace",active_storage_cell,false)
+			return
 		furnace_take(active_storage_cell)
 		refresh_storage_panel())
 	furnace_buttons.add_child(take_button)
@@ -3844,7 +3857,7 @@ func lan_apply_inventory(rows: Array) -> void:
 		change_stock(kind,int(inv.get(kind,0))-stock(kind))
 	hud_update()
 	if inventory_open:
-		if active_storage_kind==CHEST: refresh_storage_panel()
+		if active_storage_kind in [CHEST,FURNACE]: refresh_storage_panel()
 		else: refresh_inventory()
 
 func lan_restore_profile(record: Dictionary) -> void:
@@ -4160,7 +4173,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.69"
+	get_window().title = "Reino Goblin 0.1.70"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -4999,7 +5012,7 @@ func day_label() -> String:
 	return "%s %02d:%02d" % [label,floori(float(minutes)/60.0),minutes%60]
 
 func _physics_process(dt: float) -> void:
-	if not lan_mode and is_instance_valid(player): advance_furnaces(dt)
+	if is_instance_valid(player): advance_furnaces(dt)
 	if not is_instance_valid(player) or menu_open or command_open or inventory_open:
 		return
 	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))):
@@ -5292,8 +5305,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.button_index==MOUSE_BUTTON_RIGHT and not Input.is_physical_key_pressed(KEY_SHIFT):
 				var inside:Vector3=hit_lan.position-hit_lan.normal*.015
 				var target_cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
-				if block_at(target_cell)==CHEST:
-					open_storage(target_cell,CHEST)
+				if block_at(target_cell) in [CHEST,FURNACE]:
+					open_storage(target_cell,block_at(target_cell))
 					return
 				if block_at(target_cell) in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN]:
 					lan.call("request_toggle",target_cell)
@@ -5301,6 +5314,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			var placing_lan: bool=event.button_index==MOUSE_BUTTON_RIGHT
 			var point_lan: Vector3=hit_lan.position+hit_lan.normal*(.015 if placing_lan else -.015)
 			var cell_lan:=Vector3i(floori(point_lan.x),floori(point_lan.y),floori(point_lan.z))
+			if not placing_lan and block_at(cell_lan)==FURNACE and furnace_states.has(cell_lan):
+				hit_text="Recolha o produto antes de quebrar a fornalha."
+				hud_update()
+				return
 			if not placing_lan and block_at(cell_lan)==CHEST and not chest_contents.get(cell_lan,{}).is_empty():
 				hit_text="Esvazie o baú antes de quebrar."
 				hud_update()
@@ -5380,7 +5397,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.69 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.70 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
