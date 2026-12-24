@@ -220,5 +220,9 @@ func _run() -> void:
 		printerr("VOXEL FAIL: recover after death")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn")
+	if game.call("swim_vertical_target",false,false)!=-2.0 or game.call("swim_vertical_target",false,true)!=-4.0 or game.call("swim_vertical_target",true,true)!=3.5:
+		printerr("VOXEL FAIL: swim controls")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls")
 	quit(0)
