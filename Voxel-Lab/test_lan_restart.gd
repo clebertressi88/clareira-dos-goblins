@@ -1,0 +1,145 @@
+extends SceneTree
+const STORE=preload("res://lan_store.gd")
+const SOLO: String="user://voxel_lab_save.json"
+const HOST: String="user://voxel_lan_host_v1.json"
+const IDENTITY: String="user://voxel_lan_identity_v1.json"
+const SENTINEL: String="OFFLINE SAVE SENTINEL - CI ONLY"
+
+func _initialize() -> void: run.call_deferred()
+func fail(reason: String) -> void:
+	printerr("LAN RESTART FAIL: "+reason)
+	quit(1)
+func run() -> void:
+	var args:=OS.get_cmdline_user_args()
+	if args.size()<3 or args[1]!="127.0.0.1" or args[2] not in ["phase1","phase2"]:
+		fail("test expects explicit loopback phase")
+		return
+	var host: bool=args[0]=="--lan-host"
+	var first: bool=args[2]=="phase1"
+	if first:
+		# This test MUST use a fresh XDG_DATA_HOME / user profile. Refuse existing data.
+		if FileAccess.file_exists(SOLO) or FileAccess.file_exists(HOST) or FileAccess.file_exists(IDENTITY):
+			fail("refusing nonempty test profile")
+			return
+		var sentinel:=FileAccess.open(SOLO,FileAccess.WRITE)
+		if sentinel==null:
+			fail("cannot prepare sentinel")
+			return
+		sentinel.store_string(SENTINEL)
+		sentinel.close()
+	else:
+		if FileAccess.get_file_as_string(SOLO)!=SENTINEL:
+			fail("missing isolated test sentinel")
+			return
+	var previous:=STORE.load_recovery(HOST if host else IDENTITY,not host)
+	var game: Node=load("res://lab.tscn").instantiate()
+	root.add_child(game)
+	var lan: Node=game.get("lan")
+	if not bool(game.get("lan_mode")) or not is_instance_valid(lan):
+		fail("CLI did not activate actual LAN scene")
+		return
+	var host_cell:=Vector3i(1,int(game.call("height_at",1,0)),0)
+	var guest_cell:=Vector3i(4,int(game.call("height_at",4,3)),3)
+	var guest_pose:=Vector3(3.5,float(game.call("height_at",3,3))+1.05,3.5)
+	for i in range(200):
+		await create_timer(.1).timeout
+		var participants: Dictionary=lan.get("participants")
+		var avatars: Dictionary=lan.get("avatars")
+		if bool(lan.get("ready_for_play")) and ((host and participants.size()==2) or (not host and avatars.has(1))): break
+	if not bool(lan.get("ready_for_play")):
+		fail("connection never ready: "+str(lan.get("status")))
+		return
+	if host and lan.get("participants").size()!=2:
+		fail("host did not see visitor")
+		return
+	if not host and not lan.get("avatars").has(1):
+		fail("visitor did not see host")
+		return
+	if first:
+		if host:
+			lan.call("request_block",false,host_cell,1)
+			if game.call("block_at",host_cell)!=0 or int(game.call("stock",1))<1:
+				fail("host excavation not committed")
+				return
+			game.set("health",83)
+			game.set("selected",2)
+			for i in range(100):
+				var profiles: Dictionary=lan.get("profiles")
+				var done:=false
+				for id in profiles:
+					if id!="host" and int(profiles[id]["selected"])==4 and int(profiles[id]["health"])==76 and STORE.inventory_from_rows(profiles[id]["inventory"]).get(1,0)>=1:
+						done=true
+						break
+				if done and game.call("block_at",guest_cell)==0: break
+				await create_timer(.1).timeout
+			if game.call("block_at",guest_cell)!=0:
+				fail("host never received remote edit")
+				return
+			await create_timer(1.0).timeout
+		else:
+			if not bool(game.call("position_is_clear",guest_pose)):
+				fail("fixture position not clear")
+				return
+			game.get("player").position=guest_pose
+			game.call("ensure_near",guest_pose)
+			game.get("player").rotation.y=.5
+			game.set("health",76)
+			game.set("selected",4)
+			await create_timer(.4).timeout
+			lan.call("request_block",false,guest_cell,1)
+			for i in range(30):
+				if game.call("block_at",guest_cell)==0: break
+				await create_timer(.1).timeout
+			if game.call("block_at",guest_cell)!=0 or int(game.call("stock",1))<1:
+				fail("visitor edit and stock not confirmed")
+				return
+			lan.call("begin_leave")
+			for i in range(30):
+				if bool(lan.get("leave_finished")): break
+				await create_timer(.1).timeout
+			if not bool(lan.get("leave_finished")) or not bool(lan.get("leave_ok")):
+				fail("host did not acknowledge guest progress")
+				return
+	else:
+		if not bool(previous.get("exists",false)):
+			fail("persistent local file missing on restart")
+			return
+		if game.call("block_at",host_cell)!=0 or game.call("block_at",guest_cell)!=0:
+			fail("shared world edits lost after host restart")
+			return
+		if int(game.call("stock",1))<1:
+			fail("own inventory lost after restart")
+			return
+		if host:
+			if int(game.get("health"))!=83 or int(game.get("selected"))!=2 or lan.get("world_id")!=previous["data"]["world_id"]:
+				fail("host profile or world identity lost")
+				return
+			for i in range(150):
+				if lan.get("participants").size()==1: break
+				await create_timer(.1).timeout
+			if lan.get("participants").size()!=1:
+				fail("guest did not complete restart handshake before host exit")
+				return
+		else:
+			if int(game.get("health"))!=76 or int(game.get("selected"))!=4 or lan.get("device_identity")!=previous["data"]["id"]:
+				fail("guest identity/health/hotbar lost")
+				return
+			var actual: Vector3=game.get("player").position
+			if actual.distance_to(guest_pose)>.6 or absf(float(game.get("player").rotation.y)-.5)>.02:
+				fail("guest position or yaw lost")
+				return
+			lan.call("begin_leave")
+			for i in range(30):
+				if bool(lan.get("leave_finished")): break
+				await create_timer(.1).timeout
+			if not bool(lan.get("leave_finished")) or not bool(lan.get("leave_ok")):
+				fail("restart guest progress not acknowledged")
+				return
+	if not bool(game.call("save_lab")) or FileAccess.get_file_as_string(SOLO)!=SENTINEL:
+		fail("solo save overwritten")
+		return
+	if not host and FileAccess.file_exists(HOST):
+		fail("guest wrote host world save")
+		return
+	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, edits, identity, stock, profile and solo sentinel")
+	quit(0)
