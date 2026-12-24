@@ -9,8 +9,8 @@ var atlas: Texture2D
 var inventory_icon := false
 var inventory_id := 0
 var inventory_amount := 0
-const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda"]
-const TILES := [0,0,1,2,3,5,6,0,0,0]
+const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos"]
+const TILES := [0,0,1,2,3,5,6,0,0,0,7,0]
 
 func set_atlas(tex: Texture2D) -> void:
 	atlas=tex
@@ -39,8 +39,8 @@ func refresh(slot: int, counts: PackedInt32Array, ids: PackedInt32Array) -> void
 	queue_redraw()
 
 func textured_face(points: PackedVector2Array,tile: int,shade: float) -> void:
-	var u0: float=(tile*32.0+.5)/224.0
-	var u1: float=(tile*32.0+31.5)/224.0
+	var u0: float=(tile*32.0+.5)/256.0
+	var u1: float=(tile*32.0+31.5)/256.0
 	var uv := PackedVector2Array([Vector2(u0,.015625),Vector2(u1,.015625),Vector2(u1,.984375),Vector2(u0,.984375)])
 	draw_polygon(points,PackedColorArray([Color(shade,shade,shade,1)]),uv,atlas)
 
@@ -81,7 +81,7 @@ func _draw() -> void:
 
 func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> void:
 	var font := ThemeDB.fallback_font
-	if item in [1,2,3,5,6] and amount>0:
+	if item in [1,2,3,5,6,10] and amount>0:
 		var top: int=TILES[item]
 		var side: int=4 if item==1 else top
 		var p := center+Vector2(0,-10)
@@ -112,5 +112,13 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-8),p+Vector2(9,-22),p+Vector2(21,-23),p+Vector2(16,-10)]),Color("#79ad54"))
 		draw_line(p+Vector2(0,-8),p+Vector2(20,-22),Color("#b6d67c"),1.5,true)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-20),p+Vector2(-9,-24),p+Vector2(-5,-13)]),Color("#a5c66a"))
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+	elif item==11 and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_line(p+Vector2(-15,15),p+Vector2(12,-18),Color("#473520"),7,true)
+		draw_line(p+Vector2(-15,15),p+Vector2(12,-18),Color("#bc965f"),4.5,true)
+		draw_line(p+Vector2(-5,17),p+Vector2(19,-9),Color("#795532"),5,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
