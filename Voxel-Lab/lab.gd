@@ -44,7 +44,11 @@ var stream_center := Vector2i(999999,999999)
 var stream_timer := 0.0
 var water_overlay: ColorRect
 var water_meshes: Dictionary = {}
-var water_material := StandardMaterial3D.new()
+var water_material := ShaderMaterial.new()
+var flooded: Dictionary = {}
+var void_overlay: ColorRect
+var void_red := 0.0
+const WATER_RANGE := 16
 var material := StandardMaterial3D.new()
 var player: CharacterBody3D
 var camera: Camera3D
@@ -150,7 +154,7 @@ func selected_material() -> int:
 func in_water(pos: Vector3) -> bool:
 	return block_at(Vector3i(floori(pos.x),floori(pos.y),floori(pos.z)))==WATER
 
-func block_at(p: Vector3i) -> int:
+func solid_at(p: Vector3i) -> int:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<MIN_Y or p.y>MAX_Y:
 		return AIR
 	if changes.has(p):
@@ -161,13 +165,45 @@ func block_at(p: Vector3i) -> int:
 		return BEDROCK
 	var top := height_at(p.x,p.z)
 	if p.y>top:
-		if p.y<=0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8: return WATER
 		return AIR
 	if p.y==top:
 		return GRASS
 	if p.y>=top-3:
 		return DIRT
 	return STONE
+
+func block_at(p: Vector3i) -> int:
+	var solid := solid_at(p)
+	if solid==AIR and flooded.has(p): return WATER
+	return solid
+
+func water_region(p: Vector3i) -> bool:
+	return p.y>MIN_Y and p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE
+
+func recompute_water(dirty: Dictionary) -> void:
+	var next_water: Dictionary = {}
+	var queue: Array[Vector3i] = []
+	# Fixed sources are the original lake; solids can displace sources.
+	for z in range(POND.y-4,POND.y+5):
+		for x in range(POND.x-4,POND.x+5):
+			var p:=Vector3i(x,0,z)
+			if Vector2(x-POND.x,z-POND.y).length()<4.8 and height_at(x,z)<0 and solid_at(p)==AIR:
+				next_water[p]=true
+				queue.append(p)
+	var i := 0
+	while i<queue.size():
+		var p: Vector3i=queue[i]
+		i+=1
+		for direction: Vector3i in [Vector3i.DOWN,Vector3i.UP,Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+			var q := p+direction
+			if water_region(q) and not next_water.has(q) and solid_at(q)==AIR:
+				next_water[q]=true
+				queue.append(q)
+	for p: Vector3i in flooded:
+		if not next_water.has(p): dirty[sector_at(p)]=true
+	for p: Vector3i in next_water:
+		if not flooded.has(p): dirty[sector_at(p)]=true
+	flooded=next_water
 
 func sector_at(p: Vector3i) -> Vector2i:
 	return Vector2i(floori(float(p.x)/SIZE),floori(float(p.z)/SIZE))
@@ -318,6 +354,7 @@ func rebuild_around(p: Vector3i) -> void:
 	var keys: Dictionary = {sector_at(p):true}
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
 		keys[sector_at(p+Vector3i(offset))]=true
+	if water_region(p): recompute_water(keys)
 	for key: Vector2i in keys:
 		if chunks.has(key):
 			build_sector(key)
@@ -478,7 +515,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.13"
+	title.text="Clareira Voxel 0.1.14"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -635,16 +672,28 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.13"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.14"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	load_lab()
 	make_trees()
-	water_material.albedo_color=Color(.22,.52,.72,.68)
-	water_material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
-	water_material.roughness=.35
-	water_material.cull_mode=BaseMaterial3D.CULL_DISABLED
+	recompute_water({})
+	var water_shader := Shader.new()
+	water_shader.code = """
+shader_type spatial;
+render_mode blend_mix, cull_disabled, depth_draw_never;
+varying vec3 water_pos;
+void vertex() { water_pos=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz; }
+void fragment() {
+    float w=sin(water_pos.x*2.8+water_pos.z*1.7+TIME*1.1)+sin(water_pos.z*3.1-water_pos.x*1.4-TIME*.8);
+    float ripple=smoothstep(.4,1.8,w);
+    ALBEDO=mix(vec3(.13,.40,.65),vec3(.32,.67,.80),ripple*.55);
+    ALPHA=.66+ripple*.08;
+    ROUGHNESS=.35;
+}
+"""
+	water_material.shader=water_shader
 	material.roughness=1.0
 	var environment := Environment.new()
 	environment.background_mode=Environment.BG_COLOR
@@ -689,6 +738,11 @@ func _ready() -> void:
 	water_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	water_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	water_overlay.color=Color(.04,.24,.45,0)
+	void_overlay=ColorRect.new()
+	canvas.add_child(void_overlay)
+	void_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	void_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	void_overlay.color=Color(.55,.04,.04,0)
 	hud=Label.new()
 	hud.position=Vector2(15,12)
 	hud.add_theme_font_size_override("font_size",20)
@@ -738,6 +792,9 @@ func _physics_process(dt: float) -> void:
 	var head_under := in_water(camera.global_position)
 	if is_instance_valid(water_overlay):
 		water_overlay.color=Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0)
+	var red_target := clampf((float(MIN_Y)-player.position.y)/14.0,0.0,1.0)*.7
+	void_red=move_toward(void_red,red_target,dt*1.2)
+	if is_instance_valid(void_overlay): void_overlay.color=Color(.55,.04,.04,void_red)
 	stream_step(dt)
 	advance_decay(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
@@ -813,7 +870,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.13\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.14\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
