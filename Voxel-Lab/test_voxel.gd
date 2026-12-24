@@ -19,11 +19,40 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.66" or game.get_window().title!="Reino Goblin 0.1.66" or menu_title.text!="Reino Goblin 0.1.66" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.66") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.67" or game.get_window().title!="Reino Goblin 0.1.67" or menu_title.text!="Reino Goblin 0.1.67" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.67") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
 	print("BRAND OK: Reino Goblin; legacy user directory preserved")
+	var fence_test:=Vector3i(40,20,40)
+	game.changes[fence_test]=game.WOOD_FENCE
+	var st_fence:=SurfaceTool.new()
+	st_fence.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var isolated:int=game.append_structure_mesh(st_fence,fence_test,game.WOOD_FENCE,0,true)
+	game.changes[fence_test+Vector3i.RIGHT]=game.WOOD_FENCE
+	var st_join:=SurfaceTool.new()
+	st_join.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var joined:int=game.append_structure_mesh(st_join,fence_test,game.WOOD_FENCE,0,true)
+	if isolated!=6 or joined!=18:
+		printerr("BUILD FAIL: fence mesh does not connect by side")
+		quit(1)
+		return
+	game.changes.erase(fence_test)
+	game.changes.erase(fence_test+Vector3i.RIGHT)
+	var torch_cell:=Vector3i(floori(game.player.position.x)+1,floori(game.player.position.y),floori(game.player.position.z))
+	game.lan_update_torch_cell(torch_cell,game.TORCH)
+	game.advance_torches(.8)
+	if not game.torch_lights.has(torch_cell):
+		printerr("BUILD FAIL: torch did not create real light")
+		quit(1)
+		return
+	game.lan_update_torch_cell(torch_cell,game.AIR)
+	if game.torch_lights.has(torch_cell):
+		printerr("BUILD FAIL: torch light leaked after removal")
+		quit(1)
+		return
+	print("BUILD VISUAL OK: connected fence mesh and bounded torch light")
+
 	var goblin: CharacterBody3D=game.get("goblin")
 	var limbs: Array=game.get("goblin_arms")
 	if not is_instance_valid(goblin) or not is_instance_valid(game.get("goblin_head")) or limbs.size()!=2 or not is_instance_valid(limbs[0]) or not is_instance_valid(limbs[1]):
@@ -1332,4 +1361,5 @@ func _run() -> void:
 	print("ITEM VISUAL OK: 43 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
+
 
