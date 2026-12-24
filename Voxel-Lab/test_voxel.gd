@@ -113,14 +113,33 @@ func _run() -> void:
 		quit(1)
 		return
 	var opening := Vector3i(-5,0,-7)
-	if game.call("dig_block",opening)==0 or game.call("block_at",opening)!=7:
-		printerr("VOXEL FAIL: water fills opened bank")
+	if game.call("dig_block",opening)==0 or game.call("block_at",opening)!=0:
+		printerr("VOXEL FAIL: water must not instantly fill")
 		quit(1)
 		return
-	if not game.call("place_block",opening,3) or game.call("block_at",opening)!=3 or game.call("dig_block",opening)!=3 or game.call("block_at",opening)!=7:
-		printerr("VOXEL FAIL: water returns after removing block")
+	for step in range(100):
+		game.call("advance_water",.2)
+		if game.call("block_at",opening)==7: break
+	if game.call("block_at",opening)!=7 or float(game.call("surface_height",opening))>=.9:
+		printerr("VOXEL FAIL: water reaches bank gradually and shallow")
 		quit(1)
 		return
+	if not game.call("place_block",opening,3) or game.call("block_at",opening)!=3 or game.call("dig_block",opening)!=3 or game.call("block_at",opening)!=0:
+		printerr("VOXEL FAIL: block displaces flowing water")
+		quit(1)
+		return
+	for step in range(100):
+		game.call("advance_water",.2)
+		if game.call("block_at",opening)==7: break
+	if game.call("block_at",opening)!=7:
+		printerr("VOXEL FAIL: water returns gradually")
+		quit(1)
+		return
+	for distance in game.get("target_levels").values():
+		if int(distance)>6:
+			printerr("VOXEL FAIL: flow range")
+			quit(1)
+			return
 	var construction := Vector2i(12,12)
 	var cb:=int(game.call("height_at",12,12))+1
 	edits[Vector3i(12,cb,12)]=3
@@ -129,5 +148,5 @@ func _run() -> void:
 		printerr("VOXEL FAIL: protect player construction")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, connected water, construction protected")
+	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, construction protected")
 	quit(0)
