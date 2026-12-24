@@ -2,7 +2,7 @@ name: Prototipo voxel escavavel (isolado)
 on:
   push:
     branches: [lab/terreno-voxel-mina]
-    paths: ['Voxel-Lab/**', '.github/workflows/voxel-lab.yml']
+    paths: ['Voxel-Lab/lab.gd']
   workflow_dispatch:
 permissions:
   contents: write
@@ -123,7 +123,7 @@ jobs:
           }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.11' --notes "Protótipo independente commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.12' --notes "Protótipo independente commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
