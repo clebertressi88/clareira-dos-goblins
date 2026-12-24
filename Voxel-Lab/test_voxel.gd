@@ -46,6 +46,14 @@ func _run() -> void:
 		quit(1)
 		return
 	game.call("goblin_reset")
+	game.set("health",100)
+	game.call("goblin_attack_player")
+	if int(game.get("health"))!=90 or float(game.get("player_knockback_timer"))<=0.0:
+		printerr("VOXEL FAIL: player attack reaction")
+		quit(1)
+		return
+	game.set("health",100)
+	game.set("player_knockback_timer",0.0)
 	game.set("stone_count",1)
 	var occupied:=Vector3i(floori(goblin.position.x),floori(goblin.position.y+.25),floori(goblin.position.z))
 	if game.call("place_block",occupied,3) or int(game.get("stone_count"))!=1:
