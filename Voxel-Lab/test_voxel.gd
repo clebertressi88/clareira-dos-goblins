@@ -112,5 +112,14 @@ func _run() -> void:
 		printerr("VOXEL FAIL: return and persistent edits")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits")
+	var opening := Vector3i(-5,0,-7)
+	if game.call("dig_block",opening)==0 or game.call("block_at",opening)!=7:
+		printerr("VOXEL FAIL: water fills opened bank")
+		quit(1)
+		return
+	if not game.call("place_block",opening,3) or game.call("block_at",opening)!=3 or game.call("dig_block",opening)!=3 or game.call("block_at",opening)!=7:
+		printerr("VOXEL FAIL: water returns after removing block")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, connected water")
 	quit(0)
