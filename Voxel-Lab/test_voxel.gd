@@ -133,6 +133,15 @@ func _run() -> void:
 		printerr("VOXEL FAIL: teleport safe bounds")
 		quit(1)
 		return
+	if game.call("execute_command","/tp goblin 7 20 11")!="" or floori(goblin.position.x)!=7 or floori(goblin.position.y)!=20 or game.call("execute_command","/tp goblin 7 -12 11")=="":
+		printerr("VOXEL FAIL: goblin coordinate teleport")
+		quit(1)
+		return
+	if game.call("execute_command","/tp goblin player")!="" or goblin.position.distance_to(player_body.position)>4.2:
+		printerr("VOXEL FAIL: goblin teleport near player")
+		quit(1)
+		return
+	game.call("goblin_reset")
 	if game.call("block_at",Vector3i(-10,0,-7))!=7 or not game.call("in_water",Vector3(-9.5,.2,-6.5)) or game.get("water_meshes").is_empty():
 		printerr("VOXEL FAIL: lake")
 		quit(1)
@@ -350,6 +359,18 @@ func _run() -> void:
 	var grid: GridContainer=game.get("inventory_items")
 	if grid.columns!=4 or grid.get_child_count()!=12 or grid.get_child(0).get_child_count()!=1:
 		printerr("VOXEL FAIL: circular inventory grid, sapling mesh, item dropping and expiry")
+		quit(1)
+		return
+	var drag_position:=Vector2((bar.size.x-468.0)/2.0+39.0+78.0*5.0,72.0)
+	game.set("inventory_open",true)
+	if not game.call("_hotbar_accept_drop",drag_position,{"inventory_item":9}):
+		printerr("VOXEL FAIL: hotbar drag target")
+		quit(1)
+		return
+	game.call("_hotbar_receive_drop",drag_position,{"inventory_item":9})
+	game.set("inventory_open",false)
+	if game.call("selected_material")!=9 or int(game.get("sapling_count"))!=1:
+		printerr("VOXEL FAIL: inventory drag preserves stock")
 		quit(1)
 		return
 	var preserved_apples:=int(game.get("apple_count"))
