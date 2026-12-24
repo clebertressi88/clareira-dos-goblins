@@ -2874,3 +2874,5 @@ func hud_update() -> void:
 		var slot_counts:=PackedInt32Array()
 		for item: int in slot_items: slot_counts.append(stock(item))
 		hotbar.call("refresh",selected,slot_counts,PackedInt32Array(slot_items))
+
+# 0.1.56: validação no runner alternativo, sem mudar o jogo.
