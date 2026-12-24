@@ -1279,7 +1279,7 @@ func _run() -> void:
 			printerr("VOXEL FAIL: ground alignment for item ",kind)
 			quit(1)
 			return
-		if kind in [8,12,13,14,16,32,36,43,44,45,54,55,56]:
+		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56]:
 			var arrays:=visual.mesh.surface_get_arrays(0)
 			var colors: PackedColorArray=arrays[Mesh.ARRAY_COLOR]
 			var distinct: Dictionary={}
