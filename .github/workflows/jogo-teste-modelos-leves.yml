@@ -114,6 +114,25 @@ jobs:
           Write-Host 'Modelo original incorporado ao projeto para importacao. O arquivo bruto nao sera publicado isoladamente.'
       - name: Gerar malhas leves e aplicar aos controladores do jogo
         run: |
+          function Invoke-Godot([string]$arguments) {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            [void]$proc.Start()
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(240000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot excedeu 240 segundos.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host "Godot exit code: $rc"
+            return [PSCustomObject]@{Code=$rc;Text=$output}
+          }
           $ErrorActionPreference = 'Stop'
           $base = 'Projeto-Godot/experimentos/modelos_leves'
           $source = @'
@@ -167,12 +186,14 @@ jobs:
           '@
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE "$base/bake_game.gd"),$source,(New-Object Text.UTF8Encoding($false)))
           $ErrorActionPreference = 'Continue'
-          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --import 2>&1 | Out-String
-          $rc = $LASTEXITCODE
+          $result = Invoke-Godot '--headless --path Projeto-Godot --import'
+          $log = $result.Text
+          $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao falhou.' }
-          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://experimentos/modelos_leves/bake_game.gd 2>&1 | Out-String
-          $rc = $LASTEXITCODE
+          $result = Invoke-Godot '--headless --path Projeto-Godot --script res://experimentos/modelos_leves/bake_game.gd'
+          $log = $result.Text
+          $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -notmatch 'JOGO LIGHT BAKE OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Malhas leves nao validadas.' }
           $ErrorActionPreference = 'Stop'
@@ -224,28 +245,70 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE "$base/smoke_game.gd"),$smoke,(New-Object Text.UTF8Encoding($false)))
       - name: Testar controladores e entrada do jogo completo
         run: |
+          function Invoke-Godot([string]$arguments) {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            [void]$proc.Start()
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(240000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot excedeu 240 segundos.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host "Godot exit code: $rc"
+            return [PSCustomObject]@{Code=$rc;Text=$output}
+          }
           $ErrorActionPreference = 'Continue'
-          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --import 2>&1 | Out-String
-          $rc = $LASTEXITCODE
+          $result = Invoke-Godot '--headless --path Projeto-Godot --import'
+          $log = $result.Text
+          $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao final falhou.' }
-          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://experimentos/modelos_leves/smoke_game.gd 2>&1 | Out-String
-          $rc = $LASTEXITCODE
+          $result = Invoke-Godot '--headless --path Projeto-Godot --script res://experimentos/modelos_leves/smoke_game.gd'
+          $log = $result.Text
+          $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -notmatch 'JOGO LIGHT CONTROLLERS OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Controladores nao validados.' }
-          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --quit-after 120 2>&1 | Out-String
-          $rc = $LASTEXITCODE
+          $result = Invoke-Godot '--headless --path Projeto-Godot --quit-after 120'
+          $log = $result.Text
+          $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Jogo completo nao iniciou.' }
       - name: Exportar jogo completo Windows
         run: |
+          function Invoke-Godot([string]$arguments) {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            [void]$proc.Start()
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(240000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot excedeu 240 segundos.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host "Godot exit code: $rc"
+            return [PSCustomObject]@{Code=$rc;Text=$output}
+          }
           $ErrorActionPreference = 'Stop'
           $dist = Join-Path $env:GITHUB_WORKSPACE 'teste-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
           $exe = Join-Path $dist 'Clareira-dos-Goblins.exe'
           $ErrorActionPreference = 'Continue'
-          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --export-release 'Windows Desktop' $exe 2>&1 | Out-String
-          $rc = $LASTEXITCODE
+          $result = Invoke-Godot "--headless --path Projeto-Godot --export-release `"Windows Desktop`" `"$exe`""
+          $log = $result.Text
+          $rc = $result.Code
           Write-Host $log
           $ErrorActionPreference = 'Stop'
           if ($rc -ne 0 -or -not (Test-Path $exe) -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Exportacao do jogo falhou.' }
