@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 7
+const PROTOCOL := 8
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
@@ -731,7 +731,7 @@ func _furnace_request(cell: Vector3i,start: bool,raw: int,fuel: int) -> void:
 func _apply_furnace_request(id: int,cell: Vector3i,start: bool,raw: int,fuel: int) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=31: return
 	if start:
-		var output:=36 if raw==5 else 43 if raw==41 else 0
+		var output:=36 if raw==5 else 43 if raw==41 else 47 if raw==46 else 0
 		if output==0 or fuel not in [10,36,40] or shared_furnaces.has(cell) or shared_furnaces.size()>=STORE.MAX_FURNACES: return
 		var inv:Dictionary=inventories[id]
 		if int(inv.get(raw,0))<1 or int(inv.get(fuel,0))<1: return
@@ -793,7 +793,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,45): return Vector2i.ZERO
+		if not STORE.whole(kind,0,47): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -802,6 +802,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if int(kind)==3: stones+=1
 		if int(kind) in [36,40]: fuel_items+=1
 	if filled==1 and wood==1: return Vector2i(10,4)
+	if filled==1 and stones==1: return Vector2i(46,2)
 	if filled==2 and planks==2:
 		for index in range(n-cols):
 			if cells[index]==10 and cells[index+cols]==10: return Vector2i(11,4)
