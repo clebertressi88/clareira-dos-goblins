@@ -15,9 +15,10 @@ func _run() -> void:
 	if distant==null or distant.mesh==null or distant.material_override==null:
 		fail("Malha visual do horizonte nao foi criada")
 		return
-	if distant.get_child_count()!=0:
-		fail("Horizonte nao pode gerar colisoes ou objetos jogaveis")
-		return
+	for child in distant.get_children():
+		if not child is MeshInstance3D or child.name!="RioDistanteVisual":
+			fail("Horizonte nao pode gerar colisoes ou objetos jogaveis")
+			return
 	var material := distant.material_override as StandardMaterial3D
 	if material==null or material.transparency!=BaseMaterial3D.TRANSPARENCY_ALPHA:
 		fail("Horizonte nao possui transparencia para se fundir ao ceu")
@@ -67,6 +68,21 @@ func _run() -> void:
 	if camera.far < 180.0:
 		fail("Plano distante da camera corta o horizonte antecipadamente")
 		return
+	game.set("visible_chunk_radius",1)
+	game.call("load_chunks")
+	var loaded: Dictionary = game.get("chunks")
+	var visible_count: int = game.call("rendered_chunk_count")
+	if visible_count!=9 or loaded.size()<visible_count:
+		fail("Modo 3x3 nao limita setores visuais")
+		return
+	var hidden_physics := false
+	for chunk in loaded.values():
+		if not chunk.visible and chunk.get_node_or_null("TerrenoFisico")!=null:
+			hidden_physics = true
+	if loaded.size()>visible_count and not hidden_physics:
+		fail("Setores ocultos perderam colisao")
+		return
+	print("VISUAL CHUNKS OK: ",visible_count," / ",loaded.size())
 	var first_center: Vector2i = game.get("distant_horizon_center")
 	player.global_position = Vector3(144.0,TERRAIN.height_at(144.0,80.0)+.8,80.0)
 	game.call("load_chunks")
