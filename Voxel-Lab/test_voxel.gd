@@ -615,5 +615,28 @@ func _run() -> void:
 		quit(1)
 		return
 	print("WORKBENCH OK: circular 2x2, placeable bench and 3x3 sword recipe")
+	var line_left:=Vector3i(30,20,30)
+	var line_middle:=line_left+Vector3i.RIGHT
+	var line_right:=line_middle+Vector3i.RIGHT
+	for pos in [line_left,line_middle,line_right]: edits[pos+Vector3i.DOWN]=3
+	game.set("water_bucket_count",2)
+	if not game.call("place_water",line_left) or not game.call("place_water",line_right) or not game.get("renewable_water_sources").has(line_middle):
+		printerr("VOXEL FAIL: three-block renewable water")
+		quit(1)
+		return
+	game.call("recompute_water",{},true)
+	game.set("bucket_count",2)
+	if not game.call("collect_water",line_middle) or not game.call("collect_water",line_middle) or int(game.get("water_bucket_count"))!=2:
+		printerr("VOXEL FAIL: repeatedly collect renewable source")
+		quit(1)
+		return
+	var corner:=Vector3i(40,20,40)
+	for x in range(2):
+		for z in range(2): edits[corner+Vector3i(x,-1,z)]=3
+	if not game.call("place_water",corner) or not game.call("place_water",corner+Vector3i(1,0,1)) or not game.get("renewable_water_sources").has(corner+Vector3i.RIGHT) or not game.get("renewable_water_sources").has(corner+Vector3i.BACK):
+		printerr("VOXEL FAIL: 2x2 diagonal renewable water")
+		quit(1)
+		return
+	print("WATER SOURCE OK: 1x3, 2x2 and repeat collection")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
