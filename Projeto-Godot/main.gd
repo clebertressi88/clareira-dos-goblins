@@ -227,7 +227,7 @@ const BREATH_RECOVERY_PAUSE := 0.8
 var breath := 100.0
 var breath_recovery_delay := 0.0
 var drowning_damage_clock := 0.0
-const WALK_SPEED := 4.4
+const WALK_SPEED := 2.9
 const RUN_SPEED := 6.7
 const RABBIT_ESCAPE_SPEED := 3.45
 var panel: PanelContainer
