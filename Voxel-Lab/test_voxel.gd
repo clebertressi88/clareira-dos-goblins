@@ -200,7 +200,7 @@ func _run() -> void:
 		printerr("VOXEL FAIL: spreading or covered grass")
 		quit(1)
 		return
-	if game.call("fall_damage",2.5)!=0 or game.call("fall_damage",5.0)!=20:
+	if game.call("fall_damage",2.5)!=0 or game.call("fall_damage",3.0)!=0 or game.call("fall_damage",5.0)!=20:
 		printerr("VOXEL FAIL: fall damage values")
 		quit(1)
 		return
@@ -211,7 +211,7 @@ func _run() -> void:
 	for frame in range(150):
 		await physics_frame
 		if player_body.is_on_floor() and int(game.get("health"))<100: break
-	if int(game.get("health"))>=100 or int(game.get("health"))<=0:
+	if int(game.get("health"))>=100 or int(game.get("health"))<=0 or int(bar.get("health"))!=int(game.get("health")) or bar.get("atlas")==null:
 		printerr("VOXEL FAIL: physical fall damage")
 		quit(1)
 		return
@@ -224,5 +224,5 @@ func _run() -> void:
 		printerr("VOXEL FAIL: swim controls")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls")
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health")
 	quit(0)
