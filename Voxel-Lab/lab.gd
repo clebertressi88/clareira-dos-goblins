@@ -38,7 +38,8 @@ var mesh_ms := 0.0
 var hit_text := ""
 var hud_timer := 0.0
 var selected := GRASS
-var hotbar: Label
+var hotbar: Control
+const HOTBAR = preload("res://hotbar.gd")
 var pause_panel: PanelContainer
 var update_label: Label
 var install_button: Button
@@ -198,17 +199,14 @@ func make_menu(canvas: CanvasLayer) -> void:
 	canvas.add_child(root)
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter=Control.MOUSE_FILTER_IGNORE
-	hotbar=Label.new()
+	hotbar=HOTBAR.new()
 	root.add_child(hotbar)
+	hotbar.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	hotbar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	hotbar.offset_left=-300
-	hotbar.offset_right=300
-	hotbar.offset_top=-90
-	hotbar.offset_bottom=-10
-	hotbar.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	hotbar.add_theme_font_size_override("font_size",22)
-	hotbar.add_theme_color_override("font_outline_color",Color.BLACK)
-	hotbar.add_theme_constant_override("outline_size",6)
+	hotbar.offset_left=-250
+	hotbar.offset_right=250
+	hotbar.offset_top=-100
+	hotbar.offset_bottom=-12
 	pause_panel=PanelContainer.new()
 	root.add_child(pause_panel)
 	pause_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -219,7 +217,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.3"
+	title.text="Clareira Voxel 0.1.4"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -299,7 +297,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.3"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.4"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -388,6 +386,9 @@ func _physics_process(dt: float) -> void:
 		hud_timer=0.0
 		hud_update()
 
+func scroll_slot(slot: int, direction: int) -> int:
+	return posmod(slot-1+direction,6)+1
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_instance_valid(camera):
 		return
@@ -402,6 +403,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_1: selected=GRASS
 			KEY_2: selected=DIRT
 			KEY_3: selected=STONE
+			KEY_4: selected=4
+			KEY_5: selected=5
+			KEY_6: selected=6
+		hud_update()
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_WHEEL_UP:
+			selected=scroll_slot(selected,-1)
+			hud_update()
+			return
+		if event.button_index==MOUSE_BUTTON_WHEEL_DOWN:
+			selected=scroll_slot(selected,1)
+			hud_update()
+			return
 	if event is InputEventMouseMotion and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
 		player.rotate_y(-event.relative.x*.0025)
 		look_pitch=clampf(look_pitch-event.relative.y*.0025,-1.52,1.52)
@@ -427,12 +441,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func hud_update() -> void:
 	if not is_instance_valid(hud):
 		return
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.3\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.4\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
 
 	if is_instance_valid(hotbar):
-		var parts: PackedStringArray = []
-		for k: int in [GRASS,DIRT,STONE]:
-			var name_text: String = ["","Grama","Terra","Pedra"][k]
-			var label_text := "%d %s: %d" % [k,name_text,stock(k)]
-			parts.append("[ "+label_text+" ]" if selected==k else label_text)
-		hotbar.text="  |  ".join(parts)+"\n1/2/3 selecionar • Clique direito colocar"
+		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
