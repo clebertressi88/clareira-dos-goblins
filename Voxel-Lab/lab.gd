@@ -1033,6 +1033,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	hotbar.offset_top=-140
 	hotbar.offset_bottom=-12
 	hotbar.call("set_atlas",material.albedo_texture)
+	hotbar.set_drag_forwarding(Callable(),_hotbar_accept_drop,_hotbar_receive_drop)
 	update_health()
 	pause_panel=PanelContainer.new()
 	root.add_child(pause_panel)
@@ -1044,7 +1045,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.34"
+	title.text="Clareira Voxel 0.1.35"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1091,7 +1092,7 @@ func make_inventory(root: Control) -> void:
 	var box:=VBoxContainer.new()
 	inventory_panel.add_child(box)
 	var title:=Label.new()
-	title.text="Inventário · clique para colocar na hotbar"
+	title.text="Inventário · arraste para a hotbar"
 	box.add_child(title)
 	inventory_slot=OptionButton.new()
 	for i in range(1,7): inventory_slot.add_item("Espaço %d" % i,i)
@@ -1126,6 +1127,7 @@ func add_inventory_circle(item: int, amount: int) -> void:
 	if item>0:
 		button.tooltip_text="%s × %d" % [item_name(item),amount]
 		button.pressed.connect(_assign_inventory_item.bind(item))
+		button.set_drag_forwarding(_inventory_drag.bind(item,button),Callable(),Callable())
 	else:
 		button.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	inventory_items.add_child(button)
@@ -1135,6 +1137,34 @@ func add_inventory_circle(item: int, amount: int) -> void:
 	icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	icon.call("set_atlas",material.albedo_texture)
 	icon.call("set_inventory_icon",item,amount)
+
+func _inventory_drag(_at: Vector2,item: int,source: Control) -> Variant:
+	if stock(item)<=0: return null
+	var preview: Control=HOTBAR.new()
+	preview.size=Vector2(76,76)
+	preview.call("set_atlas",material.albedo_texture)
+	preview.call("set_inventory_icon",item,stock(item))
+	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	source.set_drag_preview(preview)
+	return {"inventory_item":item}
+
+func hotbar_slot_at(pos: Vector2) -> int:
+	var start: float=(hotbar.size.x-78.0*6.0)/2.0
+	var slot:=floori((pos.x-start)/78.0)
+	if slot<0 or slot>=6: return 0
+	var center:=Vector2(start+39.0+78.0*slot,72.0)
+	if center.distance_to(pos)>38.0: return 0
+	return slot+1
+
+func _hotbar_accept_drop(pos: Vector2,data: Variant) -> bool:
+	return inventory_open and data is Dictionary and data.has("inventory_item") and stock(int(data["inventory_item"]))>0 and hotbar_slot_at(pos)>0
+
+func _hotbar_receive_drop(pos: Vector2,data: Variant) -> void:
+	if not _hotbar_accept_drop(pos,data): return
+	var slot:=hotbar_slot_at(pos)
+	if assign_slot(slot,int(data["inventory_item"])):
+		inventory_slot.select(slot-1)
+		refresh_inventory()
 
 func _assign_inventory_item(item: int) -> void:
 	assign_slot(inventory_slot.get_selected_id(),item)
@@ -1152,6 +1182,7 @@ func assign_slot(slot: int,item: int) -> bool:
 func set_inventory(open: bool) -> void:
 	inventory_open=open
 	inventory_panel.visible=open
+	hotbar.mouse_filter=Control.MOUSE_FILTER_STOP if open else Control.MOUSE_FILTER_IGNORE
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	if open:
 		inventory_slot.select(selected-1)
@@ -1161,14 +1192,14 @@ func make_command_panel(root: Control) -> void:
 	command_panel=PanelContainer.new()
 	root.add_child(command_panel)
 	command_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	command_panel.offset_left=-340
-	command_panel.offset_right=340
+	command_panel.offset_left=-420
+	command_panel.offset_right=420
 	command_panel.offset_top=-200
 	command_panel.offset_bottom=-110
 	var box := VBoxContainer.new()
 	command_panel.add_child(box)
 	command_hint=Label.new()
-	command_hint.text="/tp X Y Z | /spawn | ESC fechar"
+	command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn"
 	box.add_child(command_hint)
 	command_entry=LineEdit.new()
 	command_entry.placeholder_text="/tp 5 3 10"
@@ -1182,10 +1213,39 @@ func set_command(open: bool) -> void:
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	if open:
 		command_entry.clear()
-		command_hint.text="/tp X Y Z | /spawn | ESC fechar"
+		command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn"
 		command_entry.call_deferred("grab_focus")
 	else:
 		command_entry.release_focus()
+
+func goblin_teleport(p: Vector3i) -> String:
+	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y+1:
+		return "Destino fora do mapa."
+	ensure_dynamic_tree(sector_at(p))
+	if block_at(p)!=AIR or block_at(p+Vector3i.UP)!=AIR:
+		return "Destino ocupado. Escolha um espaço livre."
+	var target:=Vector3(p)+Vector3(.5,.05,.5)
+	if target.distance_to(player.position)<.8:
+		return "Escolha um lugar ao lado do jogador."
+	if goblin_health<=0: goblin_reset()
+	goblin.position=target
+	goblin_target=target
+	goblin.velocity=Vector3.ZERO
+	goblin_rethink=0.0
+	goblin_attack_timer=1.5
+	goblin.visible=target.distance_to(player.position)<36.0
+	return ""
+
+func goblin_teleport_to_player() -> String:
+	var base:=Vector3i(floori(player.position.x),floori(player.position.y),floori(player.position.z))
+	for radius in range(1,4):
+		for d: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
+			for dy in [0,-1,1]:
+				var p:=base+d*radius+Vector3i.UP*int(dy)
+				if goblin_ground(p+Vector3i.DOWN):
+					var result:=goblin_teleport(p)
+					if result.is_empty(): return ""
+	return "Não há espaço seguro ao lado do jogador."
 
 func execute_command(raw: String) -> String:
 	var parts := raw.strip_edges().split(" ",false)
@@ -1197,6 +1257,12 @@ func execute_command(raw: String) -> String:
 		fall_tracking=false
 		edge_anchor=false
 		return ""
+	if parts[0].to_lower()=="/tp" and parts.size()>=2 and parts[1].to_lower()=="goblin":
+		if parts.size()==3 and parts[2].to_lower()=="player": return goblin_teleport_to_player()
+		if parts.size()!=5: return "Use /tp goblin X Y Z ou /tp goblin player"
+		for i in range(2,5):
+			if not parts[i].is_valid_int(): return "As coordenadas precisam ser inteiras."
+		return goblin_teleport(Vector3i(int(parts[2]),int(parts[3]),int(parts[4])))
 	if parts[0].to_lower()!="/tp" or parts.size()!=4:
 		return "Use /tp X Y Z (números inteiros) ou /spawn"
 	for i in range(1,4):
@@ -1335,7 +1401,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.34"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.35"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1865,7 +1931,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.34\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.35\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
