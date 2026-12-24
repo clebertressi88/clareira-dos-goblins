@@ -1,0 +1,126 @@
+name: Prototipo voxel escavavel (isolado)
+on:
+  push:
+    branches: [lab/terreno-voxel-mina]
+    paths: ['Voxel-Lab/**', '.github/workflows/voxel-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  lab:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 15
+    concurrency:
+      group: clareira-voxel-lab
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_win64.exe.zip" -OutFile $archive
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_export_templates.tpz" -OutFile $templateZip
+              $extractDir = Join-Path $toolsDir 'template-files'
+              Expand-Archive -Path $templateZip -DestinationPath $extractDir -Force
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              $files = Get-ChildItem $extractDir -Filter 'windows_*_x86_64.exe' -File -Recurse
+              foreach ($file in $files) { Copy-Item $file.FullName (Join-Path $templateDir $file.Name) -Force }
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Importar testar e exportar laboratorio independente
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Run-Godot([string]$arguments) {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            [void]$proc.Start()
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(180000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot timeout.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host $output
+            if ($rc -ne 0 -or $output -match 'SCRIPT ERROR:|Parse Error') { throw "Godot falhou: $rc" }
+            return $output
+          }
+          $null = Run-Godot '--headless --path Voxel-Lab --import'
+          $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd'
+          if ($test -notmatch 'VOXEL LAB OK') { throw 'Teste de escavacao nao passou.' }
+          $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $exe = Join-Path $dist 'Clareira-Voxel-Lab.exe'
+          $null = Run-Godot "--headless --path Voxel-Lab --export-release `"Windows Desktop`" `"$exe`""
+          if (-not (Test-Path $exe)) { throw 'EXE ausente.' }
+          Compress-Archive -Path (Join-Path $dist '*') -DestinationPath 'Clareira-Voxel-Lab-Windows.zip' -Force
+      - name: Publicar somente prototipo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'laboratorio-voxel-escavavel'
+          gh release view $tag
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - prototipo voxel escavavel 0.1.0' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
+            if ($LASTEXITCODE -ne 0) { throw 'Erro ao criar release.' }
+          }
+          gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
+          gh release edit $tag --notes "Protótipo independente do commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
+          if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
+          gh release view $tag --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
