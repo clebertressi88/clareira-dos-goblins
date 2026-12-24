@@ -5,6 +5,7 @@ const WALK_SPEED := 5.7
 const RUN_SPEED := 7.5
 const AIR_SPEED := 3.3
 const SIZE := 16
+const ATLAS_WIDTH := 384
 const MIN_X := -100000
 const MAX_X := 100000
 const MIN_Z := -100000
@@ -38,15 +39,15 @@ var crop_nodes: Dictionary={}
 var crop_tick := 0.0
 var crop_mesh: ArrayMesh
 var crop_material:=StandardMaterial3D.new()
-var seed_drop_mesh:=SphereMesh.new()
+var seed_drop_mesh: ArrayMesh
 var seed_drop_material:=StandardMaterial3D.new()
-var carrot_drop_mesh:=CapsuleMesh.new()
+var carrot_drop_mesh: ArrayMesh
 var carrot_drop_material:=StandardMaterial3D.new()
 const COAL_ORE := 40
 const IRON_ORE := 41
 const ITEM_IRON_INGOT := 43
 var iron_ingot_count := 0
-var iron_ingot_mesh:=BoxMesh.new()
+var iron_ingot_mesh: ArrayMesh
 var iron_ingot_material:=StandardMaterial3D.new()
 var coal_ore_count := 0
 var iron_ore_count := 0
@@ -105,7 +106,7 @@ var furnace_fuel_select: OptionButton
 var active_storage_cell:=Vector3i(0,-999,0)
 var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
-var charcoal_mesh:=BoxMesh.new()
+var charcoal_mesh: ArrayMesh
 var charcoal_material:=StandardMaterial3D.new()
 const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED]
 const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD]
@@ -125,7 +126,7 @@ var mining_item:=0
 var mining_kind:=0
 var workbench_count := 0
 var sword_durability: Array[int]=[]
-var dropped_sword_mesh:=BoxMesh.new()
+var dropped_sword_mesh: ArrayMesh
 var dropped_sword_material:=StandardMaterial3D.new()
 var craft_at_bench := false
 var craft_cells: Array[int]=[]
@@ -137,7 +138,7 @@ var craft_heading: Label
 const CLUB_MAX_DURABILITY := 40
 var club_durability: Array[int]=[]
 var drop_club_durability: Dictionary={}
-var dropped_club_mesh:=CylinderMesh.new()
+var dropped_club_mesh: ArrayMesh
 var dropped_club_material:=StandardMaterial3D.new()
 var bucket_count := 0
 var water_bucket_count := 0
@@ -245,7 +246,9 @@ var airborne_support_placed := false
 var apple_drops: Dictionary = {}
 var apple_nodes: Dictionary = {}
 var next_apple_id := 1
-var apple_mesh := SphereMesh.new()
+var apple_mesh: ArrayMesh
+var torch_drop_mesh: ArrayMesh
+var dropped_block_meshes: Dictionary={}
 var apple_material := StandardMaterial3D.new()
 var swimming := false
 var look_pitch := 0.0
@@ -319,6 +322,10 @@ var command_panel: PanelContainer
 var command_entry: LineEdit
 var command_hint: Label
 const SAVE_PATH := "user://voxel_lab_save.json"
+const SOLO_STORE = preload("res://solo_store.gd")
+var solo_save_compatible := true
+var solo_save_notice := ""
+var unsaved_exit_button: Button
 const BIOMES_SAVE_PATH := "user://voxel_lab_biomas_save.json"
 var world_biomes := false
 var biome_save_compatible := true
@@ -713,6 +720,113 @@ func tool_box(st: SurfaceTool,center: Vector3,size: Vector3,col: Color) -> void:
 	bucket_quad(st,d,c,g,h,col.lightened(.1))
 	bucket_quad(st,e,f,b,a,col.darkened(.25))
 
+
+func drop_ring_point(center: Vector3,ring: Vector2,angle: float,aspect: float,rough: float) -> Vector3:
+	var r:=ring.x*(1.0+rough*sin(angle*3.0+ring.y*12.0))
+	return center+Vector3(cos(angle)*r,ring.y,sin(angle)*r*aspect)
+
+func drop_lathe(st: SurfaceTool,center: Vector3,rings: PackedVector2Array,bands: PackedColorArray,segments: int=10,aspect: float=1.0,rough: float=0.0) -> void:
+	# Compact low-poly closed item, with intentional color variation rather than an unmarked primitive.
+	for j in range(rings.size()-1):
+		for i in range(segments):
+			var a:=float(i)*TAU/float(segments)
+			var b:=float(i+1)*TAU/float(segments)
+			var col:=bands[mini(j,bands.size()-1)].darkened(float(i%3)*.055)
+			bucket_quad(st,drop_ring_point(center,rings[j],a,aspect,rough),drop_ring_point(center,rings[j],b,aspect,rough),drop_ring_point(center,rings[j+1],b,aspect,rough),drop_ring_point(center,rings[j+1],a,aspect,rough),col)
+	for i in range(segments):
+		var a:=float(i)*TAU/float(segments)
+		var b:=float(i+1)*TAU/float(segments)
+		var top:=rings.size()-1
+		sprout_triangle(st,center+Vector3.UP*rings[0].y,drop_ring_point(center,rings[0],b,aspect,rough),drop_ring_point(center,rings[0],a,aspect,rough),bands[0].darkened(.16))
+		sprout_triangle(st,center+Vector3.UP*rings[top].y,drop_ring_point(center,rings[top],a,aspect,rough),drop_ring_point(center,rings[top],b,aspect,rough),bands[bands.size()-1].lightened(.08))
+
+func drop_prism(st: SurfaceTool,outline: PackedVector2Array,z: float,depth: float,col: Color) -> void:
+	# Convex 2D shape extruded for visible blade, arrowhead, shield and fletching.
+	var near:=z-depth*.5
+	var far:=z+depth*.5
+	for i in range(1,outline.size()-1):
+		sprout_triangle(st,Vector3(outline[0].x,outline[0].y,near),Vector3(outline[i].x,outline[i].y,near),Vector3(outline[i+1].x,outline[i+1].y,near),col)
+		sprout_triangle(st,Vector3(outline[0].x,outline[0].y,far),Vector3(outline[i+1].x,outline[i+1].y,far),Vector3(outline[i].x,outline[i].y,far),col.lightened(.07))
+	for i in range(outline.size()):
+		var a:=outline[i]
+		var b:=outline[(i+1)%outline.size()]
+		bucket_quad(st,Vector3(a.x,a.y,near),Vector3(a.x,a.y,far),Vector3(b.x,b.y,far),Vector3(b.x,b.y,near),col.darkened(.18))
+
+func drop_bar(st: SurfaceTool,a: Vector2,b: Vector2,width: float,depth: float,col: Color) -> void:
+	var d:=(b-a).normalized()
+	var side:=Vector2(-d.y,d.x)*width*.5
+	drop_prism(st,PackedVector2Array([a-side,b-side,b+side,a+side]),0.0,depth,col)
+
+func make_small_drop(kind: int) -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	if kind==ITEM_APPLE:
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.065,-.14),Vector2(.15,-.105),Vector2(.18,.01),Vector2(.155,.105),Vector2(.075,.14)]),PackedColorArray([Color("#8f2825"),Color("#cd3b32"),Color("#e65343"),Color("#be382f")]),12,1.0,.035)
+		tool_box(st,Vector3(0,.175,0),Vector3(.028,.091,.028),Color("#694728"))
+		sprout_triangle(st,Vector3(0,.185,0),Vector3(.065,.238,.015),Vector3(.13,.215,.035),Color("#82b55a"))
+		sprout_triangle(st,Vector3(0,.185,0),Vector3(.13,.215,.035),Vector3(.045,.205,.068),Color("#548d43"))
+	elif kind==ITEM_CARROT:
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.012,-.20),Vector2(.038,-.115),Vector2(.062,.015),Vector2(.077,.10)]),PackedColorArray([Color("#c56e24"),Color("#ef8732"),Color("#ff993d")]),9,1.0,.05)
+		for i in range(4):
+			var a:=float(i)*TAU/4.0
+			var dir:=Vector3(cos(a),0,sin(a))
+			var tangent:=Vector3(-dir.z,0,dir.x)
+			var base:=Vector3(0,.10,0)
+			var mid:=base+dir*.045+Vector3.UP*.07
+			var tip:=base+dir*.105+Vector3.UP*.15
+			sprout_triangle(st,base,mid+tangent*.025,tip,Color("#619942"))
+			sprout_triangle(st,base,tip,mid-tangent*.025,Color("#a0c967"))
+	elif kind==ITEM_SEED:
+		for pos: Vector3 in [Vector3(-.08,0,0),Vector3(.075,-.008,.035),Vector3(.015,.01,-.075)]:
+			drop_lathe(st,pos,PackedVector2Array([Vector2(.025,-.026),Vector2(.055,-.009),Vector2(.057,.015),Vector2(.025,.035)]),PackedColorArray([Color("#9d8550"),Color("#dabb79"),Color("#bd9f60")]),7,.68,.05)
+	elif kind==ITEM_CHARCOAL:
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.065,-.10),Vector2(.14,-.055),Vector2(.158,.035),Vector2(.08,.105)]),PackedColorArray([Color("#2b2826"),Color("#3e3935"),Color("#655b52")]),7,.87,.16)
+	elif kind==ITEM_IRON_INGOT:
+		var lo: Array[Vector3]=[Vector3(-.19,-.065,-.115),Vector3(.19,-.065,-.115),Vector3(.19,-.065,.115),Vector3(-.19,-.065,.115)]
+		var hi: Array[Vector3]=[Vector3(-.145,.065,-.086),Vector3(.145,.065,-.086),Vector3(.145,.065,.086),Vector3(-.145,.065,.086)]
+		for i in range(4):
+			bucket_quad(st,lo[i],lo[(i+1)%4],hi[(i+1)%4],hi[i],Color("#91a4ac").darkened(float(i%2)*.11))
+		bucket_quad(st,hi[0],hi[1],hi[2],hi[3],Color("#d2dce1"))
+		bucket_quad(st,lo[3],lo[2],lo[1],lo[0],Color("#758790"))
+	elif kind==ITEM_CLUB:
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.034,-.29),Vector2(.038,-.21),Vector2(.051,.025),Vector2(.088,.175),Vector2(.101,.235),Vector2(.065,.29)]),PackedColorArray([Color("#604326"),Color("#916238"),Color("#9a6b3f"),Color("#ba8955"),Color("#94693f")]),9,1.0,.025)
+	elif kind==TORCH:
+		tool_box(st,Vector3(0,-.075,0),Vector3(.048,.29,.048),Color("#91603a"))
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.042,.045),Vector2(.067,.11),Vector2(.05,.17),Vector2(.012,.235)]),PackedColorArray([Color("#b66131"),Color("#f69238"),Color("#ffe083")]),8,1.0,.07)
+	st.generate_normals()
+	return st.commit()
+
+func make_drop_block_mesh(kind: int) -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for face: Array in FACE_DATA:
+		var n: Vector3i=face[0]
+		var normal:=Vector3(n)
+		var u: Vector3=face[1]
+		var v: Vector3=face[2]
+		var center:=normal*.16
+		var corners: Array[Vector3]=[center-u*.16-v*.16,center+u*.16-v*.16,center+u*.16+v*.16,center-u*.16+v*.16]
+		var coords: Array[Vector2]=[Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
+		var tile:=voxel_texture_kind(kind,n)
+		st.set_normal(normal)
+		st.set_color(Color.WHITE)
+		for i in [0,2,1,0,3,2]:
+			st.set_uv(Vector2((float(tile-1)*32.0+.5+coords[i].x*31.0)/float(ATLAS_WIDTH),(.5+coords[i].y*31.0)/32.0))
+			st.add_vertex(corners[i])
+	return st.commit()
+
+func drop_visual_offset(mesh: Mesh,basis: Basis) -> Vector3:
+	var box:=mesh.get_aabb()
+	var lo:=Vector3(INF,INF,INF)
+	var hi:=Vector3(-INF,-INF,-INF)
+	for i in range(8):
+		var p:=basis*box.get_endpoint(i)
+		lo=lo.min(p)
+		hi=hi.max(p)
+	var center: Vector3=(lo+hi)*.5
+	# Logical drop rest is top of floor + .20. Keep the mesh .02 above the floor.
+	return Vector3(-center.x,-.18-lo.y,-center.z)
+
 func make_gear_mesh(kind: int) -> ArrayMesh:
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -735,19 +849,22 @@ func make_gear_mesh(kind: int) -> ArrayMesh:
 			if kind==ITEM_BOOTS: tool_box(st,Vector3(.1*side,-.05,-.06),Vector3(.17,.12,.22),trim)
 		if kind==ITEM_LEGGINGS: tool_box(st,Vector3(0,.16,0),Vector3(.36,.07,.15),trim)
 	elif kind==ITEM_SHIELD:
-		tool_box(st,Vector3.ZERO,Vector3(.33,.42,.08),wood)
-		tool_box(st,Vector3(0,.18,-.05),Vector3(.36,.065,.06),trim)
-		tool_box(st,Vector3(0,-.18,-.05),Vector3(.36,.065,.06),trim)
-		tool_box(st,Vector3(0,0,-.065),Vector3(.11,.12,.07),metal)
+		var rim:=PackedVector2Array([Vector2(-.19,.20),Vector2(.19,.20),Vector2(.15,-.08),Vector2(0,-.23),Vector2(-.15,-.08)])
+		drop_prism(st,rim,0.0,.065,trim)
+		var panel:=PackedVector2Array()
+		for p: Vector2 in rim: panel.append(p*.80)
+		drop_prism(st,panel,-.043,.035,wood)
+		tool_box(st,Vector3(0,0,-.073),Vector3(.10,.105,.05),metal)
 	elif kind==ITEM_BOW:
-		# Stylized voxel silhouette; purely a cosmetic game item.
-		tool_box(st,Vector3(.12,0,0),Vector3(.065,.29,.065),wood)
-		tool_box(st,Vector3(.055,.17,0),Vector3(.19,.07,.065),wood)
-		tool_box(st,Vector3(.055,-.17,0),Vector3(.19,.07,.065),wood)
-		tool_box(st,Vector3(-.05,0,0),Vector3(.018,.35,.018),Color("#d0c49c"))
+		var arc:=PackedVector2Array([Vector2(-.10,-.22),Vector2(.035,-.17),Vector2(.12,-.075),Vector2(.14,.075),Vector2(.035,.17),Vector2(-.10,.22)])
+		for i in range(arc.size()-1): drop_bar(st,arc[i],arc[i+1],.055,.055,wood)
+		for i in range(1,arc.size()-1): tool_box(st,Vector3(arc[i].x,arc[i].y,0),Vector3(.044,.044,.055),wood)
+		drop_bar(st,arc[0],arc[arc.size()-1],.014,.018,Color("#ded6b8"))
 	else:
-		tool_box(st,Vector3.ZERO,Vector3(.035,.30,.035),wood)
-		tool_box(st,Vector3(0,.16,0),Vector3(.09,.075,.055),metal)
+		tool_box(st,Vector3(0,-.025,0),Vector3(.025,.30,.025),wood)
+		drop_prism(st,PackedVector2Array([Vector2(-.048,.115),Vector2(.048,.115),Vector2(0,.22)]),0.0,.035,metal)
+		for side: float in [-1.0,1.0]:
+			drop_prism(st,PackedVector2Array([Vector2(0,-.17),Vector2(side*.045,-.185),Vector2(side*.035,-.10),Vector2(0,-.08)]),0.0,.018,Color("#d8c4a1"))
 	st.generate_normals()
 	return st.commit()
 
@@ -757,6 +874,12 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var head_color:=Color("#999da0") if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else Color("#bb925e")
 	var handle_color:=Color("#765332")
+	if kind in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]:
+		tool_box(st,Vector3(0,-.20,0),Vector3(.065,.20,.065),handle_color)
+		tool_box(st,Vector3(0,-.075,0),Vector3(.22,.065,.075),handle_color)
+		drop_prism(st,PackedVector2Array([Vector2(-.048,-.043),Vector2(.048,-.043),Vector2(.048,.275),Vector2(0,.355),Vector2(-.048,.275)]),0.0,.055,head_color)
+		st.generate_normals()
+		return st.commit()
 	tool_box(st,Vector3(0,-.08,0),Vector3(.055,.46,.055),handle_color)
 	if kind in [ITEM_WOOD_PICK,ITEM_STONE_PICK]:
 		tool_box(st,Vector3(0,.18,0),Vector3(.38,.07,.08),head_color)
@@ -777,22 +900,19 @@ func prepare_dropped_blocks() -> void:
 	shot_mesh.size=Vector3(.04,.04,.32)
 	shot_material.albedo_color=Color("#ddc491")
 	shot_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
-	iron_ingot_mesh.size=Vector3(.36,.12,.22)
-	iron_ingot_material.albedo_color=Color("#acb6bd")
-	iron_ingot_material.metallic=.65
-	iron_ingot_material.roughness=.35
-	seed_drop_mesh.radius=.075
-	seed_drop_mesh.height=.15
-	seed_drop_mesh.radial_segments=6
-	seed_drop_mesh.rings=3
-	seed_drop_material.albedo_color=Color("#89864c")
-	carrot_drop_mesh.radius=.065
-	carrot_drop_mesh.height=.31
-	carrot_drop_mesh.radial_segments=8
-	carrot_drop_mesh.rings=3
-	carrot_drop_material.albedo_color=Color("#ef8336")
-	charcoal_mesh.size=Vector3(.28,.17,.23)
-	charcoal_material.albedo_color=Color("#302b27")
+	iron_ingot_mesh=make_small_drop(ITEM_IRON_INGOT)
+	iron_ingot_material.metallic=.35
+	iron_ingot_material.roughness=.46
+	seed_drop_mesh=make_small_drop(ITEM_SEED)
+	carrot_drop_mesh=make_small_drop(ITEM_CARROT)
+	charcoal_mesh=make_small_drop(ITEM_CHARCOAL)
+	apple_mesh=make_small_drop(ITEM_APPLE)
+	torch_drop_mesh=make_small_drop(TORCH)
+	for mat: StandardMaterial3D in [iron_ingot_material,seed_drop_material,carrot_drop_material,charcoal_material,apple_material,dropped_club_material,dropped_sword_material]:
+		mat.vertex_color_use_as_albedo=true
+		mat.cull_mode=BaseMaterial3D.CULL_DISABLED
+		mat.roughness=.78
+	iron_ingot_material.roughness=.46
 	dropped_tool_material.vertex_color_use_as_albedo=true
 	dropped_tool_material.cull_mode=BaseMaterial3D.CULL_DISABLED
 	for kind: int in NEW_TOOLS: dropped_tool_meshes[kind]=make_tool_mesh(kind)
@@ -801,6 +921,7 @@ func prepare_dropped_blocks() -> void:
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		append_structure_mesh(st,Vector3i.ZERO,kind,0)
 		if kind==BED: append_structure_mesh(st,Vector3i.BACK,BED_HEAD,0)
+		if kind==DOOR: append_structure_mesh(st,Vector3i.UP,DOOR_TOP,0)
 		var mesh:=st.commit()
 		dropped_structure_meshes[kind]=mesh
 		# Structure mesh shares the terrain atlas. Center/scale it in update_apples.
@@ -813,13 +934,10 @@ func prepare_dropped_blocks() -> void:
 		mat.vertex_color_use_as_albedo=true
 		mat.cull_mode=BaseMaterial3D.CULL_DISABLED
 		mat.roughness=.85
-	dropped_club_mesh.top_radius=.095
-	dropped_club_mesh.bottom_radius=.035
-	dropped_club_mesh.height=.54
-	dropped_club_mesh.radial_segments=8
-	dropped_club_material.albedo_color=Color("#795332")
-	dropped_sword_mesh.size=Vector3(.11,.62,.055)
-	dropped_sword_material.albedo_color=Color("#c39d67")
+	dropped_club_mesh=make_small_drop(ITEM_CLUB)
+	dropped_sword_mesh=make_tool_mesh(ITEM_WOOD_SWORD)
+	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE]:
+		dropped_block_meshes[kind]=make_drop_block_mesh(kind)
 	var atlas:=material.albedo_texture.get_image()
 	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH]:
 		var tile: int=8 if kind==WORKBENCH else (7 if kind==PLANKS else (kind-1 if kind<=STONE else kind))
@@ -831,8 +949,8 @@ func prepare_dropped_blocks() -> void:
 		dropped_block_materials[kind]=mat
 	for kind: int in [COAL_ORE,IRON_ORE]:
 		var ore_mat:=StandardMaterial3D.new()
-		ore_mat.albedo_texture=dropped_block_materials[STONE].albedo_texture
-		ore_mat.albedo_color=Color("#444a51") if kind==COAL_ORE else Color("#c89865")
+		var tile: int=10 if kind==COAL_ORE else 11
+		ore_mat.albedo_texture=ImageTexture.create_from_image(atlas.get_region(Rect2i(tile*32,0,32,32)))
 		ore_mat.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 		dropped_block_materials[kind]=ore_mat
 
@@ -952,24 +1070,30 @@ func update_apples(dt: float) -> void:
 			elif kind==ITEM_WOOD_SWORD:
 				node.mesh=dropped_sword_mesh
 				node.material_override=dropped_sword_material
-				node.rotation.z=PI/2.0
+				node.rotation.x=PI/2.0
 			elif kind==ITEM_ARROW:
 				node.mesh=arrow_drop_mesh
 				node.material_override=dropped_tool_material
-				node.rotation.z=PI/2.0
+				node.rotation.x=PI/2.0
 			elif kind==ITEM_IRON_INGOT:
 				node.mesh=iron_ingot_mesh
 				node.material_override=iron_ingot_material
 			elif kind==ITEM_CHARCOAL:
 				node.mesh=charcoal_mesh
 				node.material_override=charcoal_material
+			elif kind==TORCH:
+				node.mesh=torch_drop_mesh
+				node.material_override=dropped_tool_material
+				node.rotation.x=PI/2.0
 			elif kind in STRUCTURE_ITEMS:
 				node.mesh=dropped_structure_meshes[kind]
 				node.material_override=material
+				var extent:=node.mesh.get_aabb().size
+				node.scale=Vector3.ONE*minf(.35,.60/maxf(extent.x,maxf(extent.y,extent.z)))
 			elif kind in NEW_TOOLS:
 				node.mesh=dropped_tool_meshes.get(kind,dropped_sword_mesh)
 				node.material_override=dropped_tool_material
-				node.rotation.z=PI/2.0
+				if kind not in [ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS]: node.rotation.x=PI/2.0
 			elif kind==ITEM_CLUB:
 				node.mesh=dropped_club_mesh
 				node.material_override=dropped_club_material
@@ -978,15 +1102,14 @@ func update_apples(dt: float) -> void:
 				node.mesh=dropped_full_bucket_mesh if kind==ITEM_WATER_BUCKET else dropped_bucket_mesh
 				node.material_override=full_bucket_mat if kind==ITEM_WATER_BUCKET else empty_bucket_mat
 			else:
-				node.mesh=dropped_block_mesh
-				node.material_override=dropped_block_materials[kind]
+				node.mesh=dropped_block_meshes.get(kind,dropped_block_mesh)
+				node.material_override=material if dropped_block_meshes.has(kind) else dropped_block_materials.get(kind,material)
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			node.set_meta("drop_visual_offset",drop_visual_offset(node.mesh,node.transform.basis))
 			add_child(node)
 			apple_nodes[id]=node
-		if int(drop_kinds.get(id,ITEM_APPLE)) in STRUCTURE_ITEMS:
-			node.scale=Vector3.ONE*.35
-			node.position=pos-Vector3(.175,.12,.175)
-		else: node.position=pos
+		var offset: Vector3=node.get_meta("drop_visual_offset",Vector3.ZERO)
+		node.position=pos+offset
 
 func tree_space_clear(p: Vector3i) -> bool:
 	if p.y>=MAX_Y-6 or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]: return false
@@ -1492,6 +1615,17 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 		chunks[key] = body
 	return body
 
+func voxel_texture_kind(kind: int,n: Vector3i) -> int:
+	match kind:
+		COAL_ORE: return 11
+		IRON_ORE: return 12
+		WOOD: return 6
+		LEAVES: return 7
+		PLANKS: return 8
+		WORKBENCH: return 10 if n.y>0 else (8 if n.y<0 else 9)
+		GRASS: return DIRT if n.y<0 else (5 if n.y==0 else GRASS)
+	return kind
+
 func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int,turn: int=0,tint: Color=Color.WHITE) -> int:
 	var midpoint: Vector3=(hi+lo)*.5
 	var extent:=hi-lo
@@ -1510,7 +1644,7 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 		for index in [0,2,1,0,3,2]:
 			var coord: Vector2=uv[index]
 			var vertex: Vector3=(corners[index]-Vector3(.5,0,.5)).rotated(Vector3.UP,yaw)+Vector3(.5,0,.5)+Vector3(p)
-			st.set_uv(Vector2((float(tile-1)*32.0+.5+coord.x*31.0)/320.0,(.5+coord.y*31.0)/32.0))
+			st.set_uv(Vector2((float(tile-1)*32.0+.5+coord.x*31.0)/float(ATLAS_WIDTH),(.5+coord.y*31.0)/32.0))
 			st.add_vertex(vertex)
 	return 6
 
@@ -1585,16 +1719,8 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 					var v: Vector3 = face[2]
 					var center := Vector3(p)+Vector3.ONE*.5+normal*.5
 					var corners: Array[Vector3] = [center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
-					var texture_kind := kind
-					if kind==COAL_ORE or kind==IRON_ORE: texture_kind=STONE
-					if kind==WOOD: texture_kind=6
-					elif kind==LEAVES: texture_kind=7
-					elif kind==PLANKS: texture_kind=8
-					elif kind==WORKBENCH: texture_kind=10 if n.y>0 else (8 if n.y<0 else 9)
-					if kind==GRASS:
-						if n.y<0: texture_kind=DIRT
-						elif n.y==0: texture_kind=5
-					var ore_tint:=Color("#444a51") if kind==COAL_ORE else (Color("#c89865") if kind==IRON_ORE else Color.WHITE)
+					var texture_kind:=voxel_texture_kind(kind,n)
+					var ore_tint:=Color.WHITE
 					if world_biomes and kind in [GRASS,LEAVES] and n.y>=0:
 						ore_tint=biome_tint(biome_at(p.x,p.z))
 					st.set_color(Color(variation,variation,variation,1.0)*ore_tint)
@@ -1605,7 +1731,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 						var coord := uv[index]
 						if orientation%2==1: coord.x=1.0-coord.x
 						if n.y!=0 and orientation>=2: coord.y=1.0-coord.y
-						var tex_u := (float(texture_kind-1)*32.0+0.5+coord.x*31.0)/320.0
+						var tex_u := (float(texture_kind-1)*32.0+0.5+coord.x*31.0)/float(ATLAS_WIDTH)
 						var tex_v := (0.5+coord.y*31.0)/32.0
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
@@ -2206,7 +2332,7 @@ func player_on_ladder() -> bool:
 	return false
 
 func make_texture() -> ImageTexture:
-	var atlas := Image.create(320,32,false,Image.FORMAT_RGB8)
+	var atlas := Image.create(ATLAS_WIDTH,32,false,Image.FORMAT_RGB8)
 	var tiles: Array[Image] = []
 	var organic := FastNoiseLite.new()
 	organic.seed=7919
@@ -2268,8 +2394,21 @@ func make_texture() -> ImageTexture:
 			var top:=wood.lightened(.06)
 			if x==3 or x==28 or y==3 or y==28: top=wood.darkened(.30)
 			atlas.set_pixel(288+x,y,top)
+	# Ores use stone with fractured embedded clusters, not a uniform painted cube.
+	for tile in range(10,12):
+		atlas.blit_rect(tiles[2],Rect2i(0,0,32,32),Vector2i(tile*32,0))
+		var mineral:=Color("#3e4246") if tile==10 else Color("#b98352")
+		for point: Vector2i in [Vector2i(7,9),Vector2i(21,7),Vector2i(15,19),Vector2i(25,24),Vector2i(5,26)]:
+			for dy in range(-3,4):
+				for dx in range(-4,5):
+					if absi(dx)+absi(dy)>4+absi(hash(Vector3i(point.x+dx,point.y+dy,tile)))%2: continue
+					var x:=point.x+dx
+					var y:=point.y+dy
+					if x<=0 or y<=0 or x>=31 or y>=31: continue
+					var v:=.82+float(absi(hash(Vector3i(x,y,tile)))%15)*.025
+					atlas.set_pixel(tile*32+x,y,mineral*Color(v,v,v,1))
 	# One-pixel perimeter and a subtle inner highlight; no extra mesh geometry.
-	for k in range(10):
+	for k in range(12):
 		for y in range(32):
 			for x in range(32):
 				var px := k*32+x
@@ -2308,20 +2447,35 @@ func update_target() -> void:
 		var kind := block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z)))
 		target_text=item_name(kind)
 
+func dry_spawn_column(x: int,z: int) -> Vector3:
+	for y in range(MAX_Y,MIN_Y-1,-1):
+		var floor_cell:=Vector3i(x,y,z)
+		var floor_kind:=block_at(floor_cell)
+		if floor_kind in [AIR,WATER]: continue
+		# Thin doors, ladders, beds, gates and other partial structures are not safe floors.
+		if floor_kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,FURNACE,COAL_ORE,IRON_ORE] and block_at(floor_cell+Vector3i.UP)==AIR and block_at(floor_cell+Vector3i.UP*2)==AIR:
+			var point:=Vector3(x+.5,y+1.05,z+.5)
+			if position_is_clear(point): return point
+		break
+	return Vector3.INF
+
 func safe_spawn() -> Vector3:
-	var fallback := Vector3(.5,float(MAX_Y)+1.05,.5)
-	for radius in range(9):
+	var fallback:=Vector3.INF
+	for radius in range(17):
 		for z in range(-radius,radius+1):
 			for x in range(-radius,radius+1):
 				if maxi(absi(x),absi(z))!=radius: continue
-				for y in range(MAX_Y,MIN_Y-1,-1):
-					if block_at(Vector3i(x,y,z)) not in [AIR,WATER]:
-						var candidate := Vector3(x+.5,y+1.05,z+.5)
-						if radius==0: fallback=candidate
-						if absi(y-height_at(x,z))<=2 and block_at(Vector3i(x,y+1,z))==AIR:
-							return candidate
-						break
-	return fallback
+				var candidate:=dry_spawn_column(x,z)
+				if not candidate.is_finite(): continue
+				if not fallback.is_finite(): fallback=candidate
+				if absi(floori(candidate.y)-1-height_at(x,z))<=2: return candidate
+		if radius>=8 and fallback.is_finite(): return fallback
+	# Fully rebuilt/flooded origin: probe distant terrain rather than respawn inside the obstruction.
+	for radius: int in [24,32,48,64,96,128,256,512,1024,2048]:
+		for direction: Vector2i in [Vector2i(1,0),Vector2i(-1,0),Vector2i(0,1),Vector2i(0,-1),Vector2i(1,1),Vector2i(-1,-1),Vector2i(1,-1),Vector2i(-1,1)]:
+			var candidate:=dry_spawn_column(direction.x*radius,direction.y*radius)
+			if candidate.is_finite(): return candidate
+	return Vector3(.5,float(MAX_Y)+1.05,.5)
 
 func fall_damage(distance: float) -> int:
 	return maxi(0,roundi(distance)-3)*10
@@ -2409,7 +2563,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.63"
+	title.text="Clareira Voxel 0.1.64"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2458,6 +2612,14 @@ func make_menu(canvas: CanvasLayer) -> void:
 	quit_button.text="Salvar no host e sair" if lan_mode else "Salvar e sair"
 	quit_button.pressed.connect(_save_and_quit)
 	box.add_child(quit_button)
+	if not lan_mode:
+		unsaved_exit_button=Button.new()
+		unsaved_exit_button.text="Sair sem salvar (preservar arquivo anterior)"
+		unsaved_exit_button.pressed.connect(func():
+			if unsaved_exit_button.text=="Confirmar sair sem salvar": get_tree().quit()
+			else: unsaved_exit_button.text="Confirmar sair sem salvar")
+		box.add_child(unsaved_exit_button)
+		unsaved_exit_button.hide()
 	pause_panel.hide()
 	if not lan_mode: make_lan_menu(root)
 	make_command_panel(root)
@@ -3082,6 +3244,17 @@ func craft_grid_result() -> Vector2i:
 		filled+=1
 	for item: int in counts:
 		if stock(item)<int(counts[item]): return Vector2i.ZERO
+	# The simple recipes also fit anywhere on a workbench.
+	var columns:=3 if craft_at_bench else 2
+	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
+	if filled==2 and int(counts.get(PLANKS,0))==2:
+		for index in range(craft_cells.size()-columns):
+			if craft_cells[index]==PLANKS and craft_cells[index+columns]==PLANKS: return Vector2i(ITEM_STICK,4)
+	if filled==4 and int(counts.get(PLANKS,0))==4:
+		for row in range(columns-1):
+			for col in range(columns-1):
+				var index:=row*columns+col
+				if craft_cells[index]==PLANKS and craft_cells[index+1]==PLANKS and craft_cells[index+columns]==PLANKS and craft_cells[index+columns+1]==PLANKS: return Vector2i(WORKBENCH,1)
 	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(PLANKS,0))==1 or int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
 	if craft_at_bench:
 		var new_gear:=gear_grid_result()
@@ -3131,11 +3304,7 @@ func craft_grid_result() -> Vector2i:
 			for col in range(3):
 				if craft_cells[col]==PLANKS and craft_cells[col+3]==PLANKS and craft_cells[col+6]==ITEM_STICK: return Vector2i(ITEM_WOOD_SWORD,1)
 		return Vector2i.ZERO
-	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
-	if filled==2 and int(counts.get(PLANKS,0))==2:
-		if (craft_cells[0]==PLANKS and craft_cells[2]==PLANKS) or (craft_cells[1]==PLANKS and craft_cells[3]==PLANKS): return Vector2i(ITEM_STICK,4)
 	if filled==3 and int(counts.get(PLANKS,0))==3: return Vector2i(ITEM_BUCKET,1)
-	if filled==4 and int(counts.get(PLANKS,0))==4: return Vector2i(WORKBENCH,1)
 	return Vector2i.ZERO
 
 func refresh_craft_grid() -> void:
@@ -3566,7 +3735,12 @@ func _save_and_quit() -> void:
 		call_deferred("leave_lan_session",false)
 		return
 	if save_lab(): get_tree().quit()
-	else: update_label.text="Não foi possível salvar o laboratório."
+	else:
+		if inventory_open: set_inventory(false)
+		if command_open: set_command(false)
+		set_menu(true)
+		update_label.text="Não foi possível salvar. Os arquivos anteriores foram preservados. Tente novamente ou confirme sair sem salvar."
+		if is_instance_valid(unsaved_exit_button): unsaved_exit_button.show()
 
 func leave_lan_session(return_solo: bool) -> void:
 	if lan_exit_pending: return
@@ -3710,7 +3884,7 @@ func restored_player_position() -> Vector3:
 
 func save_lab() -> bool:
 	if lan_mode: return not is_instance_valid(lan) or bool(lan.call("save_now"))
-	if world_biomes and not biome_save_compatible: return false
+	if not solo_save_compatible or (world_biomes and not biome_save_compatible): return false
 	var entries: Array = []
 	for p: Vector3i in changes:
 		entries.append([p.x,p.y,p.z,changes[p]])
@@ -3720,7 +3894,7 @@ func save_lab() -> bool:
 	var fruits: Array=[]
 	for id: int in apple_drops:
 		var pos: Vector3=apple_drops[id]
-		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0),drop_amount(id),drop_batches.get(id,[]),drop_club_durability.get(id,0)])
+		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0),drop_amount(id),drop_batches.get(id,[]),drop_club_durability.get(id,0),drop_pickup_delay.get(id,0.0)])
 	var plants:Array=[]
 	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
 	var planted:Array=[]
@@ -3740,23 +3914,26 @@ func save_lab() -> bool:
 		orientations.append([p.x,p.y,p.z,structure_orientation[p]])
 	var crops: Array=[]
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p]])
-	var file := FileAccess.open(active_save_path(),FileAccess.WRITE)
-	if file==null: return false
-	var payload: Dictionary={"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var payload: Dictionary={"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
-	file.store_string(JSON.stringify(payload))
-	file.flush()
-	return file.get_error()==OK
+	var saved:=SOLO_STORE.write_atomic(active_save_path(),payload,world_biomes)
+	if saved: solo_save_notice=""
+	return saved
 
-func load_lab() -> void:
+func load_lab(force_headless: bool=false) -> void:
 	if lan_mode: return
-	if DisplayServer.get_name()=="headless" or not FileAccess.file_exists(active_save_path()): return
-	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(active_save_path()))
-	if not data is Dictionary:
+	if DisplayServer.get_name()=="headless" and not force_headless: return
+	var recovery:=SOLO_STORE.recover(active_save_path(),world_biomes)
+	if not bool(recovery.get("ok",false)):
+		solo_save_compatible=false
 		if world_biomes: biome_save_compatible=false
+		solo_save_notice="Save ilegível: gravação bloqueada para preservar os arquivos."
 		return
+	if not bool(recovery.get("exists",false)): return
+	var data: Dictionary=recovery["data"]
+	if recovery.get("source","")!=active_save_path(): solo_save_notice="Mundo recuperado de uma cópia de segurança."
 	if world_biomes:
 		if data.get("world_profile","")!="biomes-v1":
 			biome_save_compatible=false
@@ -3864,6 +4041,9 @@ func load_lab() -> void:
 	iron_ingot_count=maxi(0,int(data.get("iron_ingot_count",0)))
 	hunger=clampf(float(data.get("hunger",100.0)),0.0,100.0)
 	oxygen=clampf(float(data.get("oxygen",100.0)),0.0,100.0)
+	drown_timer=clampf(float(data.get("drown_timer",0.0)),0.0,.999999)
+	starving_timer=clampf(float(data.get("starving_timer",0.0)),0.0,4.999999)
+	selected=clampi(int(data.get("selected",1)),1,6)
 	var counts: Variant = data.get("counts",[])
 	if counts is Array and counts.size()>=3:
 		grass_count=maxi(0,int(counts[0]))
@@ -3904,6 +4084,7 @@ func load_lab() -> void:
 					apple_drops[id]=pos
 					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
+					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
 					if row.size()>=8 and row[7] is Array and not row[7].is_empty(): drop_batches[id]=row[7]
 					if int(drop_kinds[id]) in NEW_TOOLS:
@@ -3914,25 +4095,20 @@ func load_lab() -> void:
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(player):
 		if lan_mode: call_deferred("leave_lan_session",false)
-		else: save_lab()
+		else: call_deferred("_save_and_quit")
 
 func _ready() -> void:
 	var lan_args:=OS.get_cmdline_user_args()
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
-	if lan_mode: get_tree().auto_accept_quit=false
+	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.63"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.64"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	prepare_dropped_blocks()
 	load_lab()
-	apple_mesh.radius=.18
-	apple_mesh.height=.34
-	apple_mesh.radial_segments=10
-	apple_mesh.rings=5
-	apple_material.albedo_color=Color("#c7362b")
-	apple_material.roughness=.7
+	apple_material.roughness=.70
 	sprout_mesh=make_sprout_mesh()
 	crop_mesh=make_crop_mesh()
 	crop_material.vertex_color_use_as_albedo=true
@@ -5133,7 +5309,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.63 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.64 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -5143,6 +5319,7 @@ func hud_update() -> void:
 		if world_biomes:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())
 			if not biome_save_compatible: hud.text+="\nSave de biomas incompatível: gravação bloqueada."
+	if not lan_mode and not solo_save_notice.is_empty(): hud.text+="\n"+solo_save_notice
 	if not lan_mode and armor_protection()>0: hud.text+="\nArmadura: %d%% de proteção" % armor_protection()
 	if not lan_mode and selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
 	if not lan_mode and selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
@@ -5163,5 +5340,5 @@ func hud_update() -> void:
 			fractions.append(f)
 		hotbar.call("set_durability",fractions)
 
-# 0.1.63: LAN persistente privada, biomas opcionais e equipamento solo.
+# 0.1.64: LAN persistente privada, biomas opcionais e equipamento solo.
 
