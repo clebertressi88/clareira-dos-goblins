@@ -5,7 +5,7 @@ const WALK_SPEED := 5.7
 const RUN_SPEED := 7.5
 const AIR_SPEED := 3.3
 const SIZE := 16
-const ATLAS_WIDTH := 384
+const ATLAS_WIDTH := 416
 const MIN_X := -100000
 const MAX_X := 100000
 const MIN_Z := -100000
@@ -32,6 +32,9 @@ const WORKBENCH := 15
 const ITEM_WOOD_SWORD := 16
 const ITEM_SEED := 44
 const ITEM_CARROT := 45
+const SAND := 46
+const GLASS := 47
+var glass_material:=StandardMaterial3D.new()
 var seed_count := 0
 var carrot_count := 0
 var crop_growth: Dictionary={}
@@ -108,7 +111,7 @@ var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
 var charcoal_mesh: ArrayMesh
 var charcoal_material:=StandardMaterial3D.new()
-const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED]
+const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,SAND,GLASS]
 const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD]
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
@@ -930,6 +933,7 @@ func prepare_dropped_blocks() -> void:
 	dropped_tool_material.cull_mode=BaseMaterial3D.CULL_DISABLED
 	for kind: int in NEW_TOOLS: dropped_tool_meshes[kind]=make_tool_mesh(kind)
 	for kind: int in STRUCTURE_ITEMS:
+		if kind in [SAND,GLASS]: continue
 		var st:=SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		append_structure_mesh(st,Vector3i.ZERO,kind,0)
@@ -949,7 +953,7 @@ func prepare_dropped_blocks() -> void:
 		mat.roughness=.85
 	dropped_club_mesh=make_small_drop(ITEM_CLUB)
 	dropped_sword_mesh=make_tool_mesh(ITEM_WOOD_SWORD)
-	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE]:
+	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND]:
 		dropped_block_meshes[kind]=make_drop_block_mesh(kind)
 	var atlas:=material.albedo_texture.get_image()
 	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH]:
@@ -1101,6 +1105,12 @@ func update_apples(dt: float) -> void:
 			elif kind==BED:
 				node.mesh=bed_drop_mesh
 				node.material_override=dropped_tool_material
+			elif kind==GLASS:
+				node.mesh=dropped_block_mesh
+				node.material_override=glass_material
+			elif kind==SAND:
+				node.mesh=dropped_block_meshes[SAND]
+				node.material_override=material
 			elif kind in STRUCTURE_ITEMS:
 				node.mesh=dropped_structure_meshes[kind]
 				node.material_override=material
@@ -1626,7 +1636,7 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 		body.add_child(shape)
 		var node := MeshInstance3D.new()
 		node.name = "Mesh"
-		node.material_override = material
+		node.material_override = null
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		body.add_child(node)
 		chunks[key] = body
@@ -1634,6 +1644,7 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 
 func voxel_texture_kind(kind: int,n: Vector3i) -> int:
 	match kind:
+		SAND: return 13
 		COAL_ORE: return 11
 		IRON_ORE: return 12
 		WOOD: return 6
@@ -1725,14 +1736,32 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 		faces+=structure_box(st,p,Vector3(0,.5,.5),Vector3(1,1,1),8,turn)
 	return faces
 
-func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int) -> int:
+func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, z_start: int, z_end: int) -> Vector2i:
 	var faces := 0
+	var glass_faces:=0
 	for z in range(z_start,z_end):
 		for x in range(key.x*SIZE,(key.x+1)*SIZE):
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
 				var kind := block_at(p)
 				if kind==AIR or kind==WATER:
+					continue
+				if kind==GLASS:
+					for face: Array in FACE_DATA:
+						var n:Vector3i=face[0]
+						var neighbor:=block_at(p+n)
+						if neighbor==GLASS or (neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS): continue
+						var normal:=Vector3(n)
+						var u:Vector3=face[1]
+						var v:Vector3=face[2]
+						var center:=Vector3(p)+Vector3.ONE*.5+normal*.5
+						var corners:Array[Vector3]=[center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
+						var coords:Array[Vector2]=[Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
+						glass.set_normal(normal)
+						for i in [0,2,1,0,3,2]:
+							glass.set_uv(coords[i])
+							glass.add_vertex(corners[i])
+						glass_faces+=1
 					continue
 				if kind in STRUCTURE_BLOCKS:
 					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)),true)
@@ -1741,7 +1770,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
 					var neighbor:=block_at(p+n)
-					if neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS:
+					if neighbor!=AIR and neighbor!=WATER and neighbor!=GLASS and neighbor not in STRUCTURE_BLOCKS:
 						continue
 					var normal := Vector3(n)
 					var u: Vector3 = face[1]
@@ -1765,23 +1794,31 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
 					faces+=1
-	return faces
+	return Vector2i(faces,glass_faces)
 
-func finish_sector(key: Vector2i,st: SurfaceTool,faces: int,elapsed_usec: int) -> void:
+func finish_sector(key: Vector2i,st: SurfaceTool,glass: SurfaceTool,counts: Vector2i,elapsed_usec: int) -> void:
 	var final_start := Time.get_ticks_usec()
 	var body := sector_body(key)
 	var visual := body.get_node("Mesh") as MeshInstance3D
 	var collider := body.get_node("Collision") as CollisionShape3D
-	if faces==0:
+	if counts.x+counts.y==0:
 		visual.mesh=null
 		collider.shape=null
 	else:
-		var mesh := st.commit()
+		var mesh:=ArrayMesh.new()
+		if counts.x>0:
+			st.commit(mesh)
+			mesh.surface_set_material(mesh.get_surface_count()-1,material)
+		if counts.y>0:
+			glass.commit(mesh)
+			mesh.surface_set_material(mesh.get_surface_count()-1,glass_material)
+		visual.material_override=null
 		visual.mesh=mesh
 		collider.shape=mesh.create_trimesh_shape()
 	build_water_sector(key)
 	mesh_ms=float(elapsed_usec+Time.get_ticks_usec()-final_start)/1000.0
-	body.set_meta("faces",faces)
+	body.set_meta("faces",counts.x+counts.y)
+	body.set_meta("glass_faces",counts.y)
 
 
 func build_sector(key: Vector2i) -> void:
@@ -1792,8 +1829,10 @@ func build_sector(key: Vector2i) -> void:
 	var start := Time.get_ticks_usec()
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var faces := append_sector_rows(key,st,key.y*SIZE,(key.y+1)*SIZE)
-	finish_sector(key,st,faces,Time.get_ticks_usec()-start)
+	var glass:=SurfaceTool.new()
+	glass.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var counts:=append_sector_rows(key,st,glass,key.y*SIZE,(key.y+1)*SIZE)
+	finish_sector(key,st,glass,counts,Time.get_ticks_usec()-start)
 
 func index_flooded_cell(p: Vector3i) -> void:
 	var key:=sector_at(p)
@@ -1911,7 +1950,9 @@ func stream_step(_dt: float) -> void:
 		ensure_dynamic_tree(key)
 		var tool:=SurfaceTool.new()
 		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-		stream_job={"key":key,"tool":tool,"row":key.y*SIZE,"faces":0,"usec":0}
+		var glass:=SurfaceTool.new()
+		glass.begin(Mesh.PRIMITIVE_TRIANGLES)
+		stream_job={"key":key,"tool":tool,"glass":glass,"row":key.y*SIZE,"faces":Vector2i.ZERO,"usec":0}
 	var key: Vector2i=stream_job["key"]
 	var tool: SurfaceTool=stream_job["tool"]
 	var row: int=stream_job["row"]
@@ -1919,14 +1960,15 @@ func stream_step(_dt: float) -> void:
 	var row_count:=1 if stream_slice_ms>4.0 else 2
 	var end_row:=mini(row+row_count,(key.y+1)*SIZE)
 	var start:=Time.get_ticks_usec()
-	var faces:=append_sector_rows(key,tool,row,end_row)
+	var glass:SurfaceTool=stream_job["glass"]
+	var faces:=append_sector_rows(key,tool,glass,row,end_row)
 	var elapsed:=Time.get_ticks_usec()-start
 	stream_slice_ms=float(elapsed)/1000.0
 	stream_job["row"]=end_row
-	stream_job["faces"]=int(stream_job["faces"])+faces
+	stream_job["faces"]=Vector2i(stream_job["faces"])+faces
 	stream_job["usec"]=int(stream_job["usec"])+elapsed
 	if end_row==(key.y+1)*SIZE:
-		finish_sector(key,tool,int(stream_job["faces"]),int(stream_job["usec"]))
+		finish_sector(key,tool,glass,Vector2i(stream_job["faces"]),int(stream_job["usec"]))
 		stream_job.clear()
 
 func can_spread_grass(p: Vector3i) -> bool:
@@ -2200,6 +2242,7 @@ func dig_block(p: Vector3i) -> int:
 		WORKBENCH: workbench_count+=1
 		COAL_ORE: coal_ore_count+=1
 		IRON_ORE: iron_ore_count+=1
+		SAND,GLASS: change_stock(kind,1)
 	return kind
 
 func stock(kind: int) -> int:
@@ -2230,7 +2273,7 @@ func stock(kind: int) -> int:
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
@@ -2478,7 +2521,20 @@ func make_texture() -> ImageTexture:
 				else:
 					continue
 				atlas.set_pixel(px,y,color)
+	for y in range(32):
+		for x in range(32):
+			var grain:=.88+float(absi(hash(Vector2i(x,y)))%19)/90.0
+			atlas.set_pixel(384+x,y,Color("#d6bd82")*Color(grain,grain,grain,1))
 	return ImageTexture.create_from_image(atlas)
+
+func make_glass_texture() -> ImageTexture:
+	var img:=Image.create(32,32,false,Image.FORMAT_RGBA8)
+	for y in range(32):
+		for x in range(32):
+			var border:=x==0 or y==0 or x==31 or y==31
+			var reflection:bool=absi(x-y-8)<=1 and x>9 and x<24
+			img.set_pixel(x,y,Color(.68,.90,.97,.78) if border else (Color(.9,.98,1,.40) if reflection else Color(.70,.87,.95,.14)))
+	return ImageTexture.create_from_image(img)
 
 func update_target() -> void:
 	var origin := camera.global_position
@@ -2511,7 +2567,7 @@ func dry_spawn_column(x: int,z: int) -> Vector3:
 		var floor_kind:=block_at(floor_cell)
 		if floor_kind in [AIR,WATER]: continue
 		# Thin doors, ladders, beds, gates and other partial structures are not safe floors.
-		if floor_kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,FURNACE,COAL_ORE,IRON_ORE] and block_at(floor_cell+Vector3i.UP)==AIR and block_at(floor_cell+Vector3i.UP*2)==AIR:
+		if floor_kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,FURNACE,COAL_ORE,IRON_ORE,SAND,GLASS] and block_at(floor_cell+Vector3i.UP)==AIR and block_at(floor_cell+Vector3i.UP*2)==AIR:
 			var point:=Vector3(x+.5,y+1.05,z+.5)
 			if position_is_clear(point): return point
 		break
@@ -2621,7 +2677,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.70"
+	title.text="Reino Goblin 0.1.71"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2825,6 +2881,8 @@ func item_name(kind: int) -> String:
 		ITEM_SHIELD: return "Escudo"
 		ITEM_BOW: return "Arco"
 		ITEM_ARROW: return "Flecha"
+	if kind==SAND: return "Areia"
+	if kind==GLASS: return "Vidro"
 	if kind==ITEM_SEED: return "Semente"
 	if kind==ITEM_CARROT: return "Cenoura"
 	if kind==COAL_ORE: return "Minério de carvão"
@@ -2833,7 +2891,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS]
 
 func durable_item(kind: int) -> bool:
 	return kind==ITEM_CLUB or kind==ITEM_WOOD_SWORD or kind in NEW_TOOLS
@@ -2882,6 +2940,7 @@ func chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int) -> int:
 func furnace_output(raw: int) -> int:
 	if raw==WOOD: return ITEM_CHARCOAL
 	if raw==IRON_ORE: return ITEM_IRON_INGOT
+	if raw==SAND: return GLASS
 	return AIR
 
 func furnace_start(cell: Vector3i,raw: int,fuel: int) -> bool:
@@ -3316,6 +3375,7 @@ func craft_grid_result() -> Vector2i:
 	# The simple recipes also fit anywhere on a workbench.
 	var columns:=3 if craft_at_bench else 2
 	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
+	if filled==1 and int(counts.get(STONE,0))==1: return Vector2i(SAND,2)
 	if filled==2 and int(counts.get(PLANKS,0))==2:
 		for index in range(craft_cells.size()-columns):
 			if craft_cells[index]==PLANKS and craft_cells[index+columns]==PLANKS: return Vector2i(ITEM_STICK,4)
@@ -3399,7 +3459,7 @@ func refresh_inventory() -> void:
 	for child in inventory_items.get_children():
 		inventory_items.remove_child(child)
 		child.queue_free()
-	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW]:
+	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS]:
 		if stock(item)<=0: continue
 		add_inventory_circle(item,stock(item))
 	while inventory_items.get_child_count()<12:
@@ -3409,7 +3469,11 @@ func refresh_inventory() -> void:
 
 func craft_recipe(item: int) -> bool:
 	var amount:=4
-	if item==PLANKS and wood_count>=1:
+	if item==SAND and stone_count>=1:
+		stone_count-=1
+		change_stock(SAND,2)
+		amount=2
+	elif item==PLANKS and wood_count>=1:
 		wood_count-=1
 		plank_count+=4
 	elif item==ITEM_STICK and plank_count>=2:
@@ -3438,7 +3502,7 @@ func craft_recipe(item: int) -> bool:
 		leaf_count-=3
 		change_stock(BED,1)
 		amount=1
-	elif item in STRUCTURE_ITEMS and craft_at_bench and item!=TORCH:
+	elif item in STRUCTURE_ITEMS and craft_at_bench and item not in [TORCH,SAND,GLASS]:
 		var planks:=0
 		var sticks:=0
 		var stones:=0
@@ -3544,7 +3608,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -4045,7 +4109,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,SAND,GLASS]:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -4073,7 +4137,7 @@ func load_lab(force_headless: bool=false) -> void:
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if int(changes.get(cell,AIR))!=FURNACE: continue
 		var output:=int(row[3].get("output",AIR))
-		if output in [ITEM_CHARCOAL,ITEM_IRON_INGOT]:
+		if output in [ITEM_CHARCOAL,ITEM_IRON_INGOT,GLASS]:
 			furnace_states[cell]={"remaining":clampf(float(row[3].get("remaining",0)),0.0,5.0),"output":output}
 	var orientations: Variant=data.get("structure_orientation",[])
 	if orientations is Array:
@@ -4134,7 +4198,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW]: slot_items[i]=kind
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -4153,7 +4217,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -4173,9 +4237,14 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.70"
+	get_window().title = "Reino Goblin 0.1.71"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
+	glass_material.albedo_texture=make_glass_texture()
+	glass_material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	glass_material.cull_mode=BaseMaterial3D.CULL_DISABLED
+	glass_material.roughness=.7
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	prepare_dropped_blocks()
 	load_lab()
@@ -5186,7 +5255,7 @@ func advance_mining(dt: float) -> void:
 		hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*mining_elapsed/duration)]
 
 func select_block_kind(kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED] or stock(kind)<=0:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS] or stock(kind)<=0:
 		hit_text="Você não tem esse bloco no inventário."
 		return false
 	var slot:=slot_items.find(kind)
@@ -5397,7 +5466,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.70 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.71 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
