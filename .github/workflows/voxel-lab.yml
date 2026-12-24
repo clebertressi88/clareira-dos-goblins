@@ -123,7 +123,7 @@ jobs:
           }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.42' --notes "Protótipo independente commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.43' --notes "Protótipo independente commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
