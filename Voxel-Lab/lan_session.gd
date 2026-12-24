@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 8
+const PROTOCOL := 9
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
@@ -553,7 +553,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old: int=game.block_at(cell)
-	if (placing and kind in [24,27]) or (not placing and old in ORIENTED):
+	if (placing and kind in [24,27,49]) or (not placing and old in ORIENTED):
 		_apply_structure_request(id,placing,cell,kind,old)
 		return
 	if placing and kind in ORIENTED: return
@@ -629,7 +629,7 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 	else:
 		var base:=_door_base(cell,old)
 		var rows:Array=[[base,0,-1]]
-		var item:=27
+		var item:=49 if old==49 else 27
 		if old in [24,25,33,34]:
 			if not _valid_door(base): return
 			rows.append([base+Vector3i.UP,0,-1])
@@ -649,7 +649,7 @@ func _toggle_request(cell: Vector3i) -> void:
 func _apply_toggle(id: int,cell: Vector3i) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id): return
 	var old:int=game.block_at(cell)
-	if old not in ORIENTED: return
+	if old not in [24,25,27,28,33,34]: return
 	var base:=_door_base(cell,old)
 	if not orientations.has(base): return
 	var turn:=int(orientations[base])
@@ -793,7 +793,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,47): return Vector2i.ZERO
+		if not STORE.whole(kind,0,49): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -825,6 +825,11 @@ static func craft_preview(cells: Array) -> Vector2i:
 			if cells.slice(off,off+6)==[11,10,11,11,10,11]: return Vector2i(27,1)
 	if n==9 and filled==8 and planks==8 and cells[4]==0: return Vector2i(30,1)
 	if n==9 and filled==8 and stones==8 and cells[4]==0: return Vector2i(31,1)
+	if n==9 and filled==3 and planks==3:
+		for row in range(3):
+			if cells.slice(row*3,row*3+3)==[10,10,10]: return Vector2i(48,6)
+		if cells[0]==10 and cells[4]==10 and cells[8]==10: return Vector2i(49,3)
+		if cells[2]==10 and cells[4]==10 and cells[6]==10: return Vector2i(49,3)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
