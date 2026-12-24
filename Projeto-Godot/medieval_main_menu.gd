@@ -128,6 +128,9 @@ func _recreate() -> void:
 	_fit()
 
 func _installed_build_label() -> String:
+	var semantic_version := str(ProjectSettings.get_setting("application/config/version","")).strip_edges()
+	if not semantic_version.is_empty():
+		return "BETA | " + semantic_version
 	var version_path := OS.get_executable_path().get_base_dir().path_join("versao-github.txt")
 	if FileAccess.file_exists(version_path):
 		var revision := FileAccess.get_file_as_string(version_path).strip_edges()
