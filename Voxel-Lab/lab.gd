@@ -107,6 +107,12 @@ var look_pitch := 0.0
 var mesh_ms := 0.0
 var hit_text := ""
 var hud_timer := 0.0
+const DAY_SECONDS := 1200.0
+const NIGHT_SECONDS := 400.0
+var day_clock := 0.0
+var daylight_update_timer := 0.0
+var day_environment: Environment
+var day_sun: DirectionalLight3D
 var selected := GRASS
 var target_text := "—"
 var goblin: CharacterBody3D
@@ -1052,7 +1058,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.38"
+	title.text="Clareira Voxel 0.1.39"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1344,7 +1350,7 @@ func save_lab() -> bool:
 	for pos: Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -1352,6 +1358,7 @@ func load_lab() -> void:
 	if DisplayServer.get_name()=="headless" or not FileAccess.file_exists(SAVE_PATH): return
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	if not data is Dictionary: return
+	day_clock=fposmod(float(data.get("day_clock",0.0)),DAY_SECONDS+NIGHT_SECONDS)
 	var entries: Variant = data.get("edits",[])
 	if entries is Array:
 		for row in entries:
@@ -1408,7 +1415,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.38"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.39"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1444,6 +1451,7 @@ void fragment() {
 	water_material.shader=water_shader
 	material.roughness=1.0
 	var environment := Environment.new()
+	day_environment=environment
 	environment.background_mode=Environment.BG_COLOR
 	environment.background_color=Color("#9bbcc5")
 	environment.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
@@ -1460,9 +1468,11 @@ void fragment() {
 	world.environment=environment
 	add_child(world)
 	var sun := DirectionalLight3D.new()
+	day_sun=sun
 	sun.rotation_degrees=Vector3(-50,-35,0)
 	sun.shadow_enabled=false
 	add_child(sun)
+	apply_daylight()
 	refresh_stream(Vector2i.ZERO)
 	while not stream_queue.is_empty():
 		var key: Vector2i=stream_queue.pop_front()
@@ -1802,9 +1812,46 @@ func advance_goblin(dt: float) -> void:
 	goblin.move_and_slide()
 	animate_goblin(dt,moving and goblin.get_real_velocity().length()>.15)
 
+func daylight_factor(t: float) -> float:
+	t=fposmod(t,DAY_SECONDS+NIGHT_SECONDS)
+	if t<DAY_SECONDS-90.0: return 1.0
+	if t<DAY_SECONDS: return lerpf(1.0,.05,smoothstep(DAY_SECONDS-90.0,DAY_SECONDS,t))
+	if t<DAY_SECONDS+NIGHT_SECONDS-60.0: return .05
+	return lerpf(.05,1.0,smoothstep(DAY_SECONDS+NIGHT_SECONDS-60.0,DAY_SECONDS+NIGHT_SECONDS,t))
+
+func apply_daylight() -> void:
+	if not is_instance_valid(day_environment) or not is_instance_valid(day_sun): return
+	var light:=daylight_factor(day_clock)
+	var sky:=Color("#14243d").lerp(Color("#9bbcc5"),light)
+	day_environment.background_color=sky
+	day_environment.fog_light_color=sky
+	day_environment.ambient_light_color=Color("#7c98c8").lerp(Color("#d6e5d9"),light)
+	day_environment.ambient_light_energy=lerpf(.18,.75,light)
+	day_sun.light_energy=lerpf(.045,1.0,light)
+	day_sun.light_color=Color("#a0b8ec").lerp(Color.WHITE,light)
+
+func advance_daylight(dt: float) -> void:
+	day_clock=fposmod(day_clock+dt,DAY_SECONDS+NIGHT_SECONDS)
+	daylight_update_timer+=dt
+	if daylight_update_timer>=.25:
+		daylight_update_timer=0.0
+		apply_daylight()
+
+func day_label() -> String:
+	var minutes:=0
+	var label:="Dia"
+	if day_clock<DAY_SECONDS:
+		minutes=360+floori(day_clock/DAY_SECONDS*720.0)
+	else:
+		label="Noite"
+		minutes=1080+floori((day_clock-DAY_SECONDS)/NIGHT_SECONDS*720.0)
+	minutes=posmod(minutes,1440)
+	return "%s %02d:%02d" % [label,floori(float(minutes)/60.0),minutes%60]
+
 func _physics_process(dt: float) -> void:
 	if not is_instance_valid(player) or menu_open or command_open or inventory_open:
 		return
+	advance_daylight(dt)
 	var move := Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): move.z-=1.0
 	if Input.is_physical_key_pressed(KEY_S): move.z+=1.0
@@ -1992,7 +2039,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.38\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.39 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
