@@ -39,6 +39,15 @@ var dynamic_trees: Dictionary = {}
 var decay_queue: Array[Vector3i] = []
 var decay_marked: Dictionary = {}
 var decay_timer := 0.0
+var grass_timer := 0.0
+var health := 100
+var health_bar: ProgressBar
+var health_label: Label
+var fall_tracking := false
+var fall_peak := 0.0
+var hit_flash := 0.0
+var grass_queue: Array[Vector3i] = []
+var grass_marked: Dictionary = {}
 var height_cache: Dictionary = {}
 var stream_queue: Array[Vector2i] = []
 var stream_center := Vector2i(999999,999999)
@@ -441,6 +450,41 @@ func stream_step(dt: float) -> void:
 	var key: Vector2i=stream_queue.pop_front()
 	if not chunks.has(key): build_sector(key)
 
+func can_spread_grass(p: Vector3i) -> bool:
+	if solid_at(p)!=DIRT or block_at(p+Vector3i.UP)!=AIR: return false
+	for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+		var q := p+n
+		if solid_at(q)==GRASS and block_at(q+Vector3i.UP)==AIR: return true
+	return false
+
+func consider_grass(p: Vector3i) -> void:
+	if can_spread_grass(p) and not grass_marked.has(p):
+		grass_marked[p]=true
+		grass_queue.append(p)
+
+func grass_after_edit(p: Vector3i) -> void:
+	# Covering grass with any solid makes it plain soil.
+	var below := p+Vector3i.DOWN
+	if solid_at(below)==GRASS and solid_at(p)!=AIR:
+		changes[below]=DIRT
+	# Consider newly exposed dirt, new dirt placements and nearby grass.
+	for center: Vector3i in [p,below]:
+		consider_grass(center)
+		for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+			consider_grass(center+n)
+
+func advance_grass(dt: float) -> void:
+	if grass_queue.is_empty(): return
+	grass_timer+=dt
+	if grass_timer<3.0: return
+	grass_timer=0.0
+	var p: Vector3i=grass_queue.pop_front()
+	grass_marked.erase(p)
+	if can_spread_grass(p):
+		changes[p]=GRASS
+		rebuild_around(p)
+		grass_after_edit(p)
+
 func rebuild_around(p: Vector3i) -> void:
 	var keys: Dictionary = {sector_at(p):true}
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
@@ -454,6 +498,7 @@ func dig_block(p: Vector3i) -> int:
 	if kind in [AIR,BEDROCK,WATER]:
 		return AIR
 	changes[p]=AIR
+	grass_after_edit(p)
 	rebuild_around(p)
 	match kind:
 		DIRT: dirt_count+=1
@@ -484,6 +529,7 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		if bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
 			return false
 	changes[p]=kind
+	grass_after_edit(p)
 	match kind:
 		GRASS: grass_count-=1
 		DIRT: dirt_count-=1
@@ -576,10 +622,61 @@ func safe_spawn() -> Vector3:
 						break
 	return fallback
 
+func fall_damage(distance: float) -> int:
+	return maxi(0,int(ceil(maxf(0.0,distance-3.0)*10.0)))
+
+func apply_damage(amount: int) -> void:
+	if amount<=0: return
+	health=maxi(0,health-amount)
+	hit_flash=.55
+	hit_text="Dano de queda: %d" % amount
+	if health==0:
+		health=100
+		player.position=safe_spawn()
+		ensure_near(player.position)
+		player.velocity=Vector3.ZERO
+		fall_tracking=false
+		hit_text="Você morreu e voltou ao nascimento."
+	update_health()
+
+func update_health() -> void:
+	if is_instance_valid(health_bar):
+		health_bar.value=health
+		health_label.text="Vida %d/100" % health
+
+func make_health(root: Control) -> void:
+	health_bar=ProgressBar.new()
+	root.add_child(health_bar)
+	health_bar.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	health_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	health_bar.offset_left=-120
+	health_bar.offset_right=120
+	health_bar.offset_top=-124
+	health_bar.offset_bottom=-103
+	health_bar.show_percentage=false
+	health_bar.max_value=100
+	var fill := StyleBoxFlat.new()
+	fill.bg_color=Color("#b34143")
+	fill.set_corner_radius_all(5)
+	var back := StyleBoxFlat.new()
+	back.bg_color=Color("#24272ae8")
+	back.set_corner_radius_all(5)
+	health_bar.add_theme_stylebox_override("fill",fill)
+	health_bar.add_theme_stylebox_override("background",back)
+	health_label=Label.new()
+	health_bar.add_child(health_label)
+	health_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	health_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	health_label.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+	health_label.add_theme_font_size_override("font_size",14)
+	health_label.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	update_health()
+
 func recover_player() -> void:
 	player.position=safe_spawn()
 	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
+	fall_tracking=false
 	set_menu(false)
 	hit_text="Você voltou a um local seguro."
 
@@ -596,6 +693,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	hotbar.offset_right=250
 	hotbar.offset_top=-100
 	hotbar.offset_bottom=-12
+	make_health(root)
 	pause_panel=PanelContainer.new()
 	root.add_child(pause_panel)
 	pause_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -606,7 +704,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.18"
+	title.text="Clareira Voxel 0.1.19"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -675,6 +773,7 @@ func execute_command(raw: String) -> String:
 		player.position=safe_spawn()
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
+		fall_tracking=false
 		return ""
 	if parts[0].to_lower()!="/tp" or parts.size()!=4:
 		return "Use /tp X Y Z (números inteiros) ou /spawn"
@@ -692,6 +791,7 @@ func execute_command(raw: String) -> String:
 	player.position=Vector3(x+.5,y+.05,z+.5)
 	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
+	fall_tracking=false
 	return ""
 
 func submit_command(raw: String) -> void:
@@ -736,7 +836,7 @@ func save_lab() -> bool:
 		suppressed.append([pos.x,pos.y])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count]}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count],"health":health}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -757,6 +857,7 @@ func load_lab() -> void:
 		for row in excluded:
 			if row is Array and row.size()==2:
 				suppressed_trees[Vector2i(int(row[0]),int(row[1]))]=true
+	health=clampi(int(data.get("health",100)),1,100)
 	var counts: Variant = data.get("counts",[])
 	if counts is Array and counts.size()>=3:
 		grass_count=maxi(0,int(counts[0]))
@@ -771,13 +872,14 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.18"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.19"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	load_lab()
 	make_trees()
 	recompute_water({},true)
+	for p: Vector3i in changes.keys(): grass_after_edit(p)
 	var water_shader := Shader.new()
 	water_shader.code = """
 shader_type spatial;
@@ -891,20 +993,40 @@ func _physics_process(dt: float) -> void:
 		player.velocity.y=5.4
 	else:
 		player.velocity.y=-.05
+	var previous_y := player.position.y
 	player.move_and_slide()
+	if in_water(player.position+Vector3(0,.15,0)):
+		fall_tracking=false
+	elif player.is_on_floor():
+		if fall_tracking:
+			var distance := fall_peak-player.position.y
+			fall_tracking=false
+			apply_damage(fall_damage(distance))
+	else:
+		if not fall_tracking:
+			fall_tracking=true
+			fall_peak=maxf(previous_y,player.position.y)
+		else:
+			fall_peak=maxf(fall_peak,player.position.y)
 	var head_under := in_water(camera.global_position)
 	if is_instance_valid(water_overlay):
 		water_overlay.color=Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0)
 	var red_target := clampf((float(MIN_Y)-player.position.y)/14.0,0.0,1.0)*.7
 	void_red=move_toward(void_red,red_target,dt*1.2)
-	if is_instance_valid(void_overlay): void_overlay.color=Color(.55,.04,.04,void_red)
+	hit_flash=move_toward(hit_flash,0.0,dt*.8)
+	if is_instance_valid(void_overlay): void_overlay.color=Color(.55,.04,.04,maxf(void_red,hit_flash))
 	stream_step(dt)
 	advance_decay(dt)
+	advance_grass(dt)
 	advance_water(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
+		fall_tracking=false
+		health=100
+		update_health()
+		hit_text="Você voltou do vazio."
 	hud_timer+=dt
 	if hud_timer>=.25:
 		hud_timer=0.0
@@ -974,7 +1096,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.18\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.19\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
