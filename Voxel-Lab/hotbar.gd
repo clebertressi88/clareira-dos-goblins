@@ -5,7 +5,7 @@ var health := 100
 var loss := 0
 var loss_until := 0
 var atlas: Texture2D
-const NAMES := ["Grama","Terra","Pedra","Madeira","Folhas",""]
+const NAMES := ["Grama","Terra","Pedra","Madeira","Folhas","Maçã"]
 const TILES := [0,1,2,5,6]
 
 func set_atlas(tex: Texture2D) -> void:
@@ -65,5 +65,16 @@ func _draw() -> void:
 			textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
 			textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
 			textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
+			draw_string(font,center+Vector2(-20,27),str(amounts[i]),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+			draw_string(font,center+Vector2(-38,54),NAMES[i],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+		elif i==5 and amounts[i]>0:
+			var p:=center+Vector2(0,1)
+			draw_circle(p+Vector2(2,3),17,Color("#592220"))
+			draw_circle(p+Vector2(-4,0),14,Color("#c43d32"))
+			draw_circle(p+Vector2(5,0),14,Color("#e15443"))
+			draw_circle(p+Vector2(-7,-8),4,Color("#ffb19d"))
+			draw_line(p+Vector2(0,-10),p+Vector2(3,-21),Color("#76512a"),3)
+			draw_colored_polygon(PackedVector2Array([p+Vector2(2,-16),p+Vector2(12,-22),p+Vector2(9,-13)]),Color("#8ab65a"))
 			draw_string(font,center+Vector2(-20,27),str(amounts[i]),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 			draw_string(font,center+Vector2(-38,54),NAMES[i],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
