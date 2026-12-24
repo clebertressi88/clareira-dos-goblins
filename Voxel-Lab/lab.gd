@@ -42,6 +42,7 @@ var decay_timer := 0.0
 var grass_timer := 0.0
 var health := 100
 var fall_tracking := false
+var edge_anchor := false
 var fall_origin := 0.0
 var hit_flash := 0.0
 var grass_queue: Array[Vector3i] = []
@@ -678,6 +679,7 @@ func apply_damage(amount: int) -> void:
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 		fall_tracking=false
+		edge_anchor=false
 		hit_text="Você morreu e voltou ao nascimento."
 	update_health()
 
@@ -689,6 +691,7 @@ func recover_player() -> void:
 	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
 	fall_tracking=false
+	edge_anchor=false
 	set_menu(false)
 	hit_text="Você voltou a um local seguro."
 
@@ -717,7 +720,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.22"
+	title.text="Clareira Voxel 0.1.23"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -787,6 +790,7 @@ func execute_command(raw: String) -> String:
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 		fall_tracking=false
+		edge_anchor=false
 		return ""
 	if parts[0].to_lower()!="/tp" or parts.size()!=4:
 		return "Use /tp X Y Z (números inteiros) ou /spawn"
@@ -805,6 +809,7 @@ func execute_command(raw: String) -> String:
 	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
 	fall_tracking=false
+	edge_anchor=false
 	return ""
 
 func submit_command(raw: String) -> void:
@@ -885,7 +890,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.22"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.23"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -988,12 +993,30 @@ func has_support(pos: Vector3) -> bool:
 	var p := Vector3i(floori(pos.x),floori(pos.y-.08),floori(pos.z))
 	return solid_at(p)!=AIR
 
+func has_edge_support(pos: Vector3) -> bool:
+	if has_support(pos): return true
+	for n: Vector3 in [Vector3.LEFT,Vector3.RIGHT,Vector3.FORWARD,Vector3.BACK]:
+		if has_support(pos+n*.17): return true
+	return false
+
+func edge_lean_for(pos: Vector3,preferred: Vector3) -> Vector3:
+	var dir := Vector3(preferred.x,0,preferred.z).normalized()
+	if dir.length_squared()>.001 and not has_support(pos+dir*.32):
+		return dir*.32
+	var best:=Vector3.ZERO
+	var best_dot:=-2.0
+	for n: Vector3 in [Vector3.LEFT,Vector3.RIGHT,Vector3.FORWARD,Vector3.BACK]:
+		if not has_support(pos+n*.32) and n.dot(dir)>best_dot:
+			best=n
+			best_dot=n.dot(dir)
+	return best*.32
+
 func safe_edge_velocity(pos: Vector3,velocity: Vector3,dt: float) -> Vector3:
 	var horizontal := Vector3(velocity.x,0,velocity.z)
-	if has_support(pos+horizontal*dt): return velocity
-	if has_support(pos+Vector3(velocity.x*dt,0,0)):
+	if has_edge_support(pos+horizontal*dt): return velocity
+	if has_edge_support(pos+Vector3(velocity.x*dt,0,0)):
 		return Vector3(velocity.x,velocity.y,0)
-	if has_support(pos+Vector3(0,0,velocity.z*dt)):
+	if has_edge_support(pos+Vector3(0,0,velocity.z*dt)):
 		return Vector3(0,velocity.y,velocity.z)
 	return Vector3(0,velocity.y,0)
 
@@ -1017,9 +1040,10 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_S): move.z+=1.0
 	if Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
-	var jumping := not player.is_on_floor() or Input.is_physical_key_pressed(KEY_SPACE)
+	var grounded := player.is_on_floor() or edge_anchor
+	var jumping := not grounded or Input.is_physical_key_pressed(KEY_SPACE)
 	swimming=in_water(player.position+Vector3(.0,.15,.0))
-	var cautious := not swimming and player.is_on_floor() and Input.is_physical_key_pressed(KEY_SHIFT) and not Input.is_physical_key_pressed(KEY_SPACE)
+	var cautious := not swimming and grounded and Input.is_physical_key_pressed(KEY_SHIFT) and not Input.is_physical_key_pressed(KEY_SPACE)
 	var speed := 2.7 if swimming else (AIR_SPEED if jumping else (2.0 if cautious else movement_speed(Input.is_physical_key_pressed(KEY_CTRL))))
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
@@ -1028,7 +1052,7 @@ func _physics_process(dt: float) -> void:
 	if swimming:
 		var target_y:=swim_vertical_target(Input.is_physical_key_pressed(KEY_SPACE),Input.is_physical_key_pressed(KEY_SHIFT))
 		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),target_y,dt*8.0)
-	elif not player.is_on_floor():
+	elif not grounded:
 		player.velocity.y-=12.0*dt
 	elif Input.is_physical_key_pressed(KEY_SPACE):
 		player.velocity.y=5.4
@@ -1037,9 +1061,28 @@ func _physics_process(dt: float) -> void:
 	var previous_pos := player.position
 	var previous_y := previous_pos.y
 	player.move_and_slide()
+	if cautious:
+		var anchored_pos := Vector3(player.position.x,previous_y,player.position.z)
+		if has_edge_support(anchored_pos):
+			edge_anchor=true
+			if not player.is_on_floor():
+				player.position=anchored_pos
+				player.velocity.y=0.0
+		else:
+			player.position=previous_pos
+			player.velocity=Vector3.ZERO
+			edge_anchor=has_edge_support(previous_pos)
+	else:
+		edge_anchor=false
+	var lean := Vector3.ZERO
+	if cautious:
+		var preferred := direction if direction.length_squared()>.001 else player.basis.z
+		lean=player.basis.inverse()*edge_lean_for(player.position,preferred)
+	var camera_target := Vector3(lean.x,1.35 if cautious else 1.52,lean.z)
+	camera.position=camera.position.lerp(camera_target,minf(1.0,dt*14.0))
 	if in_water(player.position+Vector3(0,.15,0)) or crossed_water(previous_pos,player.position):
 		fall_tracking=false
-	elif player.is_on_floor():
+	elif player.is_on_floor() or edge_anchor:
 		if fall_tracking:
 			var distance := fall_origin-player.position.y
 			fall_tracking=false
@@ -1064,6 +1107,7 @@ func _physics_process(dt: float) -> void:
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 		fall_tracking=false
+		edge_anchor=false
 		health=100
 		update_health()
 		hit_text="Você voltou do vazio."
@@ -1136,7 +1180,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.22\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.23\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
