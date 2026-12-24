@@ -7,7 +7,7 @@ func _run() -> void:
 	root.add_child(game)
 	await physics_frame
 	var chunks: Dictionary = game.get("chunks")
-	if chunks.size()!=16:
+	if chunks.size()!=25:
 		printerr("VOXEL FAIL: chunk count")
 		quit(1)
 		return
@@ -82,7 +82,7 @@ func _run() -> void:
 		quit(1)
 		return
 	var player_body: CharacterBody3D=game.get("player")
-	if floori(player_body.position.x)!=5 or floori(player_body.position.y)!=20 or floori(player_body.position.z)!=10 or game.call("execute_command","/tp 0 -12 0")=="" or game.call("execute_command","/tp 500 3 0")=="" or game.call("execute_command","/spawn")!="":
+	if floori(player_body.position.x)!=5 or floori(player_body.position.y)!=20 or floori(player_body.position.z)!=10 or game.call("execute_command","/tp 0 -12 0")=="" or game.call("execute_command","/tp 500000 3 0")=="" or game.call("execute_command","/spawn")!="":
 		printerr("VOXEL FAIL: teleport safe bounds")
 		quit(1)
 		return
@@ -95,5 +95,22 @@ func _run() -> void:
 		printerr("VOXEL FAIL: tree harvesting")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots, distinct grass/dirt texture, safe spawn")
+	var record: Dictionary=game.get("tree_records")[Vector2i(-6,5)]
+	var leaf: Vector3i=record["leaves"][0]
+	for trunk: Vector3i in record["trunks"]:
+		game.call("dig_block",trunk)
+	game.call("advance_decay",.7)
+	if game.call("block_at",leaf)!=0:
+		printerr("VOXEL FAIL: gradual leaf decay")
+		quit(1)
+		return
+	if game.call("execute_command","/tp 96 20 10")!="" or not chunks.has(Vector2i(6,0)) or chunks.has(Vector2i.ZERO) or game.call("block_at",stone)!=0 or game.call("block_at",Vector3i(96,-12,10))!=4:
+		printerr("VOXEL FAIL: streaming and edits")
+		quit(1)
+		return
+	if game.call("execute_command","/spawn")!="" or not chunks.has(Vector2i.ZERO) or game.call("block_at",stone)!=0:
+		printerr("VOXEL FAIL: return and persistent edits")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits")
 	quit(0)
