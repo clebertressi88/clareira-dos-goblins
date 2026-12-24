@@ -132,6 +132,7 @@ var goblin_attack_flash := 0.0
 var goblin_respawn_timer := 0.0
 var goblin_chasing := false
 var goblin_swimming := false
+var goblin_entry_timer := 0.0
 var goblin_exit_target := Vector3.INF
 var goblin_exit_refresh := 0.0
 var goblin_rethink := 0.0
@@ -148,6 +149,9 @@ var update_label: Label
 var install_button: Button
 var updater: Node
 var menu_open := false
+var saved_player_position := Vector3.INF
+var saved_player_yaw := 0.0
+var saved_player_pitch := 0.0
 var command_open := false
 var command_history: Array[String]=[]
 var history_index := 0
@@ -1084,7 +1088,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.44"
+	title.text="Clareira Voxel 0.1.45"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1271,6 +1275,7 @@ func goblin_teleport(p: Vector3i) -> String:
 	if goblin_health<=0: goblin_reset()
 	goblin.position=target
 	goblin_swimming=false
+	goblin_entry_timer=0.0
 	goblin_exit_target=Vector3.INF
 	goblin_target=target
 	goblin.velocity=Vector3.ZERO
@@ -1385,6 +1390,31 @@ func install_update() -> void:
 	if updater.call("launch_installer"):
 		get_tree().quit()
 
+func player_pose_for_save() -> Array:
+	if not is_instance_valid(player): return []
+	var pos:=player.position
+	if not pos.is_finite() or pos.y<=MIN_Y or pos.y>MAX_Y+8: return []
+	return [pos.x,pos.y,pos.z,player.rotation.y,look_pitch]
+
+func position_is_clear(pos: Vector3) -> bool:
+	if not pos.is_finite() or pos.x<MIN_X+.3 or pos.x>MAX_X-.3 or pos.z<MIN_Z+.3 or pos.z>MAX_Z-.3 or pos.y<=MIN_Y or pos.y>MAX_Y+8: return false
+	for x in range(floori(pos.x-.29),floori(pos.x+.29)+1):
+		for z in range(floori(pos.z-.29),floori(pos.z+.29)+1):
+			for y in range(floori(pos.y+.06),floori(pos.y+1.60)+1):
+				if solid_at(Vector3i(x,y,z))!=AIR: return false
+	return true
+
+func restored_player_position() -> Vector3:
+	if not saved_player_position.is_finite(): return safe_spawn()
+	if position_is_clear(saved_player_position): return saved_player_position
+	for radius in range(3):
+		for dy in range(4):
+			for x in range(-radius,radius+1):
+				for z in range(-radius,radius+1):
+					var candidate:=saved_player_position+Vector3(x,dy,z)
+					if position_is_clear(candidate): return candidate
+	return safe_spawn()
+
 func save_lab() -> bool:
 	var entries: Array = []
 	for p: Vector3i in changes:
@@ -1402,7 +1432,7 @@ func save_lab() -> bool:
 	for pos: Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save()}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -1411,6 +1441,13 @@ func load_lab() -> void:
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	if not data is Dictionary: return
 	day_clock=fposmod(float(data.get("day_clock",0.0)),DAY_SECONDS+NIGHT_SECONDS)
+	var pose: Variant=data.get("player_pose",[])
+	if pose is Array and pose.size()==5:
+		var pos:=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
+		if pos.is_finite() and absf(pos.x)<MAX_X and absf(pos.z)<MAX_Z and pos.y>MIN_Y and pos.y<=MAX_Y+8:
+			saved_player_position=pos
+			saved_player_yaw=float(pose[3]) if is_finite(float(pose[3])) else 0.0
+			saved_player_pitch=clampf(float(pose[4]),-1.52,1.52) if is_finite(float(pose[4])) else 0.0
 	var stored_commands: Variant=data.get("command_history",[])
 	if stored_commands is Array:
 		for line in stored_commands:
@@ -1471,7 +1508,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.44"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.45"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1529,7 +1566,8 @@ void fragment() {
 	sun.shadow_enabled=false
 	add_child(sun)
 	apply_daylight()
-	refresh_stream(Vector2i.ZERO)
+	var initial_sector:=sector_at(Vector3i(floori(saved_player_position.x),0,floori(saved_player_position.z))) if saved_player_position.is_finite() else Vector2i.ZERO
+	refresh_stream(initial_sector)
 	while not stream_queue.is_empty():
 		var key: Vector2i=stream_queue.pop_front()
 		build_sector(key)
@@ -1548,7 +1586,11 @@ void fragment() {
 	camera.far=96.0
 	player.add_child(camera)
 	add_child(player)
-	player.position=safe_spawn()
+	player.position=restored_player_position()
+	ensure_near(player.position)
+	player.rotation.y=saved_player_yaw
+	look_pitch=saved_player_pitch
+	camera.rotation.x=look_pitch
 	setup_goblin()
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
@@ -1713,6 +1755,7 @@ func goblin_reset() -> void:
 	goblin_rethink=0.0
 	goblin_health=100
 	goblin_swimming=false
+	goblin_entry_timer=0.0
 	goblin_exit_target=Vector3.INF
 	goblin_hurt_timer=0.0
 	goblin_knockback=Vector3.ZERO
@@ -1774,7 +1817,7 @@ func goblin_water_entry(base: Vector3i,target: Vector3) -> Vector3:
 	var best_score:=INF
 	for d: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
 		var cell:=base+d
-		for dy in [0,-1,-2,1]:
+		for dy in [0,-1,-2,-3,1]:
 			var p:=cell+Vector3i.UP*int(dy)
 			if block_at(p)!=WATER or solid_at(p+Vector3i.UP)!=AIR: continue
 			var entry:=Vector3(p)+Vector3(.5,surface_height(p)*.5,.5)
@@ -1784,14 +1827,20 @@ func goblin_water_entry(base: Vector3i,target: Vector3) -> Vector3:
 				best_score=score
 	return best
 
+func goblin_player_wet() -> bool:
+	var p:=Vector3i(floori(player.position.x),floori(player.position.y),floori(player.position.z))
+	return swimming or in_water(player.position+Vector3.UP*.15) or in_water(camera.global_position) or block_at(p)==WATER
+
 func goblin_choose_destination() -> void:
 	var base:=Vector3i(floori(goblin.position.x),floori(goblin.position.y-.08),floori(goblin.position.z))
 	if goblin_chasing:
-		if in_water(player.position+Vector3.UP*.15):
+		var water_pursuit:=goblin_player_wet()
+		if water_pursuit:
 			var entry:=goblin_water_entry(base,player.position)
 			if entry.is_finite():
 				goblin_target=entry
-				goblin_rethink=1.2
+				goblin_entry_timer=3.0
+				goblin_rethink=3.0
 				return
 		var target:=Vector3i(floori(player.position.x),floori(player.position.y-.08),floori(player.position.z))
 		var queue: Array[Vector3i]=[base]
@@ -1799,6 +1848,8 @@ func goblin_choose_destination() -> void:
 		first[base]=base
 		var best:=base
 		var best_dist:=Vector3(base-target).length_squared()
+		var water_best:=base
+		var water_score:=INF
 		var cursor:=0
 		while cursor<queue.size() and cursor<100:
 			var current:=queue[cursor]
@@ -1807,11 +1858,19 @@ func goblin_choose_destination() -> void:
 			if dist<best_dist:
 				best=current
 				best_dist=dist
-			if dist<=1.0: break
+			if water_pursuit and current!=base:
+				var water_entry:=goblin_water_entry(current,player.position)
+				if water_entry.is_finite():
+					var score:=water_entry.distance_squared_to(player.position)+Vector3(current-base).length_squared()*.35
+					if score<water_score:
+						water_score=score
+						water_best=current
+			if dist<=1.0 and not water_pursuit: break
 			for q in goblin_next_steps(current):
 				if first.has(q) or maxi(absi(q.x-base.x),absi(q.z-base.z))>6: continue
 				first[q]=q if current==base else first[current]
 				queue.append(q)
+		if water_pursuit and water_best!=base: best=water_best
 		if best!=base:
 			var step: Vector3i=first[best]
 			goblin_target=Vector3(step)+Vector3(.5,1.04,.5)
@@ -1946,7 +2005,7 @@ func advance_goblin(dt: float) -> void:
 		return
 	var distance:=goblin.position.distance_to(player.position)
 	goblin_chasing=distance<20.0
-	var player_wet:=in_water(player.position+Vector3.UP*.15)
+	var player_wet:=goblin_player_wet()
 	var npc_wet:=in_water(goblin.position+Vector3.UP*.15)
 	if goblin_chasing and goblin_clear_attack():
 		var facing:=player.position-goblin.position
@@ -1963,16 +2022,20 @@ func advance_goblin(dt: float) -> void:
 		if goblin_attack_flash>0 and is_instance_valid(goblin_arms[1]):
 			goblin_arms[1].rotation.x=-1.15*sin(PI*goblin_attack_flash/.32)
 		return
-	if advance_goblin_swim(dt,goblin_chasing and player_wet): return
+	if advance_goblin_swim(dt,goblin_chasing and player_wet):
+		goblin_entry_timer=0.0
+		return
+	goblin_entry_timer=maxf(0.0,goblin_entry_timer-dt)
+	if not player_wet: goblin_entry_timer=0.0
 	goblin_rethink-=dt
-	if goblin_rethink<=0.0 or Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12:
+	if goblin_entry_timer<=0.0 and (goblin_rethink<=0.0 or Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12):
 		goblin_choose_destination()
 	var delta:=goblin_target-goblin.position
 	var target_height:=delta.y
 	delta.y=0.0
 	var moving:=delta.length()>.12
 	var dir:=delta.normalized() if moving else Vector3.ZERO
-	var speed:=1.75 if goblin_chasing else 1.2
+	var speed:=.85 if goblin_entry_timer>0.0 else (1.75 if goblin_chasing else 1.2)
 	goblin.velocity.x=dir.x*speed
 	goblin.velocity.z=dir.z*speed
 	if moving and target_height>.45 and goblin.is_on_floor():
@@ -2210,7 +2273,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.44 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.45 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
