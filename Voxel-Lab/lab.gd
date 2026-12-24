@@ -1166,7 +1166,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.48"
+	title.text="Clareira Voxel 0.1.49"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1623,7 +1623,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.48"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.49"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2308,6 +2308,25 @@ func _physics_process(dt: float) -> void:
 		update_target()
 		hud_update()
 
+func select_block_kind(kind: int) -> bool:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS] or stock(kind)<=0:
+		hit_text="Você não tem esse bloco no inventário."
+		return false
+	var slot:=slot_items.find(kind)
+	if slot>=0:
+		selected=slot+1
+		hud_update()
+		return true
+	return assign_slot(selected,kind)
+
+func pick_aimed_block() -> void:
+	var origin:=camera.global_position
+	var q:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
+	var hit:=get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty(): return
+	var point: Vector3=hit.position-hit.normal*.015
+	select_block_kind(block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z))))
+
 func scroll_slot(slot: int, direction: int) -> int:
 	return posmod(slot-1+direction,6)+1
 
@@ -2342,6 +2361,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_6: selected=6
 		hud_update()
 	if event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_MIDDLE and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+			pick_aimed_block()
+			return
 		if event.button_index==MOUSE_BUTTON_WHEEL_UP:
 			selected=scroll_slot(selected,-1)
 			hud_update()
@@ -2398,7 +2420,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.48 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.49 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
