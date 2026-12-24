@@ -62,5 +62,11 @@ func _run() -> void:
 		printerr("VOXEL FAIL: six hotbar slots")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots")
+	var tex: ImageTexture = game.call("make_texture")
+	var img := tex.get_image()
+	if img.get_width()!=160 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+		printerr("VOXEL FAIL: high contrast grass cap")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots, distinct grass/dirt texture")
 	quit(0)
