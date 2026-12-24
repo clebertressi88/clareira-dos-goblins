@@ -243,5 +243,35 @@ func _run() -> void:
 		printerr("VOXEL FAIL: edge safety or water cushioning")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion")
+	if game.call("solid_at",Vector3i(-10,int(game.call("height_at",-10,-7)),-7))!=2:
+		printerr("VOXEL FAIL: underwater grass")
+		quit(1)
+		return
+	game.set("stone_count",2)
+	player_body.position=Vector3(51.1,20.96,50.5)
+	if not game.call("place_block",Vector3i(51,20,50),3) or game.call("place_block",Vector3i(51,21,50),3):
+		printerr("VOXEL FAIL: bridge placement at feet / body obstruction")
+		quit(1)
+		return
+	game.call("apply_damage",100)
+	if int(game.get("stone_count"))!=1:
+		printerr("VOXEL FAIL: inventory lost on death")
+		quit(1)
+		return
+	var apple_cell:=Vector3i(4,int(game.call("height_at",4,4))+1,4)
+	var apple_id:=int(game.get("next_apple_id"))
+	game.call("drop_apple",apple_cell)
+	player_body.position=game.get("apple_drops")[apple_id]
+	var old_apples:=int(game.get("apple_count"))
+	game.call("update_apples",.01)
+	if int(game.get("apple_count"))<=old_apples:
+		printerr("VOXEL FAIL: apple pickup")
+		quit(1)
+		return
+	game.set("health",50)
+	if not game.call("eat_apple") or int(game.get("health"))!=70:
+		printerr("VOXEL FAIL: apple healing")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained")
 	quit(0)
