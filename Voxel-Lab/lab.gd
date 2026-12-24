@@ -147,6 +147,9 @@ var install_button: Button
 var updater: Node
 var menu_open := false
 var command_open := false
+var command_history: Array[String]=[]
+var history_index := 0
+var history_draft := ""
 var command_panel: PanelContainer
 var command_entry: LineEdit
 var command_hint: Label
@@ -1061,7 +1064,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.41"
+	title.text="Clareira Voxel 0.1.42"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1229,6 +1232,8 @@ func set_command(open: bool) -> void:
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	if open:
 		command_entry.clear()
+		history_index=command_history.size()
+		history_draft=""
 		command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn"
 		command_entry.call_deferred("grab_focus")
 	else:
@@ -1301,7 +1306,25 @@ func execute_command(raw: String) -> String:
 	edge_anchor=false
 	return ""
 
+func remember_command(raw: String) -> void:
+	var line:=raw.strip_edges()
+	if line.is_empty(): return
+	if command_history.is_empty() or command_history.back()!=line:
+		command_history.append(line)
+		while command_history.size()>50: command_history.pop_front()
+	history_index=command_history.size()
+	history_draft=""
+
+func command_history_step(direction: int) -> void:
+	if command_history.is_empty(): return
+	if direction<0 and history_index==command_history.size():
+		history_draft=command_entry.text
+	history_index=clampi(history_index+direction,0,command_history.size())
+	command_entry.text=history_draft if history_index==command_history.size() else command_history[history_index]
+	command_entry.caret_column=command_entry.text.length()
+
 func submit_command(raw: String) -> void:
+	remember_command(raw)
 	var error := execute_command(raw)
 	if error.is_empty():
 		hit_text="Comando executado!"
@@ -1312,6 +1335,10 @@ func submit_command(raw: String) -> void:
 func _input(event: InputEvent) -> void:
 	if inventory_open and event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE,KEY_E]:
 		set_inventory(false)
+		get_viewport().set_input_as_handled()
+		return
+	if command_open and event is InputEventKey and event.pressed and event.keycode in [KEY_UP,KEY_DOWN]:
+		command_history_step(-1 if event.keycode==KEY_UP else 1)
 		get_viewport().set_input_as_handled()
 		return
 	if command_open and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
@@ -1355,7 +1382,7 @@ func save_lab() -> bool:
 	for pos: Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -1364,6 +1391,10 @@ func load_lab() -> void:
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	if not data is Dictionary: return
 	day_clock=fposmod(float(data.get("day_clock",0.0)),DAY_SECONDS+NIGHT_SECONDS)
+	var stored_commands: Variant=data.get("command_history",[])
+	if stored_commands is Array:
+		for line in stored_commands:
+			if line is String: remember_command(line)
 	var entries: Variant = data.get("edits",[])
 	if entries is Array:
 		for row in entries:
@@ -1420,7 +1451,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.41"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.42"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2121,7 +2152,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.41 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.42 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
