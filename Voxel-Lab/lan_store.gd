@@ -1,0 +1,140 @@
+extends RefCounted
+# Isolated save format for the LAN host and the guest device identity.
+const FORMAT := "clareira-lan-v1"
+const ID_FORMAT := "clareira-device-v1"
+const MAX_EDITS := 20000
+const MAX_CROPS := 256
+const MAX_PROFILES := 64
+const MAX_STOCK := 1000000
+const BLOCKS := [1,2,3,5,6,10,15]
+const ITEMS := [1,2,3,5,6,10,11,15,44,45]
+const DEFAULT_SLOTS := [1,2,3,5,6,10]
+
+static func token() -> String:
+	return Crypto.new().generate_random_bytes(32).hex_encode()
+
+static func valid_token(value: Variant) -> bool:
+	if not value is String or value.length()!=64: return false
+	for i in range(value.length()):
+		if not value[i] in "0123456789abcdef": return false
+	return true
+
+static func valid_number(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value))
+
+static func whole(value: Variant,lo: int,hi: int) -> bool:
+	return valid_number(value) and float(value)>=float(lo) and float(value)<=float(hi) and floorf(float(value))==float(value)
+
+static func valid_cell(x: Variant,y: Variant,z: Variant) -> bool:
+	return whole(x,-99999,99999) and whole(y,-11,24) and whole(z,-99999,99999)
+
+static func valid_pose(p: Variant) -> bool:
+	if not p is Array or p.size()!=5: return false
+	for n in p:
+		if not valid_number(n): return false
+	return absf(float(p[0]))<100000.0 and absf(float(p[2]))<100000.0 and float(p[1])>-40.0 and float(p[1])<80.0 and absf(float(p[3]))<1000000.0 and absf(float(p[4]))<=1.6
+
+static func inventory_from_rows(rows: Array) -> Dictionary:
+	var result: Dictionary={}
+	for row in rows: result[int(row[0])]=int(row[1])
+	return result
+
+static func inventory_rows(inv: Dictionary) -> Array:
+	var rows: Array=[]
+	for kind: int in ITEMS:
+		if int(inv.get(kind,0))>0: rows.append([kind,int(inv[kind])])
+	return rows
+
+static func valid_profile(record: Variant) -> bool:
+	if not record is Dictionary: return false
+	if not valid_pose(record.get("pose",null)) or not whole(record.get("health",null),1,100): return false
+	if not whole(record.get("selected",null),1,6): return false
+	var slots: Variant=record.get("slots",null)
+	if not slots is Array or slots.size()!=6: return false
+	for slot in slots:
+		if not whole(slot,1,45) or int(slot) not in ITEMS: return false
+	var rows: Variant=record.get("inventory",null)
+	if not rows is Array or rows.size()>ITEMS.size(): return false
+	var seen: Dictionary={}
+	for row in rows:
+		if not row is Array or row.size()!=2 or not whole(row[0],1,45) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if seen.has(int(row[0])): return false
+		seen[int(row[0])]=true
+	return true
+
+static func valid_world(data: Variant) -> bool:
+	if not data is Dictionary or data.get("format")!=FORMAT or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
+	var day: Variant=data.get("day_clock",null)
+	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
+	var edits: Variant=data.get("edits",null)
+	var crops: Variant=data.get("crops",null)
+	var profiles: Variant=data.get("profiles",null)
+	if not edits is Array or edits.size()>MAX_EDITS or not crops is Array or crops.size()>MAX_CROPS or not profiles is Dictionary or profiles.size()>MAX_PROFILES or not profiles.has("host"): return false
+	var seen: Dictionary={}
+	for row in edits:
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,45): return false
+		if int(row[3])!=0 and int(row[3]) not in BLOCKS: return false
+		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if seen.has(p): return false
+		seen[p]=true
+	seen.clear()
+	for row in crops:
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
+		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if seen.has(p): return false
+		seen[p]=true
+	for id in profiles:
+		if id!="host" and not valid_token(id): return false
+		if not valid_profile(profiles[id]): return false
+	return true
+
+static func valid_identity(data: Variant) -> bool:
+	return data is Dictionary and data.get("format")==ID_FORMAT and valid_token(data.get("id"))
+
+static func read_valid(path: String,identity: bool) -> Dictionary:
+	if not FileAccess.file_exists(path): return {}
+	var file:=FileAccess.open(path,FileAccess.READ)
+	if file==null or file.get_length()>8000000: return {}
+	var parser:=JSON.new()
+	if parser.parse(file.get_as_text())!=OK: return {}
+	var parsed: Variant=parser.data
+	if (valid_identity(parsed) if identity else valid_world(parsed)): return parsed
+	return {}
+
+static func load_recovery(path: String,identity: bool=false) -> Dictionary:
+	if path.is_empty(): return {"ok":true,"exists":false}
+	var exists:=FileAccess.file_exists(path) or FileAccess.file_exists(path+".bak") or FileAccess.file_exists(path+".tmp")
+	for suffix in ["",".bak",".tmp"]:
+		var data:=read_valid(path+suffix,identity)
+		if not data.is_empty(): return {"ok":true,"exists":true,"data":data,"source":suffix}
+	return {"ok":not exists,"exists":exists}
+
+static func absolute(path: String) -> String:
+	return ProjectSettings.globalize_path(path)
+
+static func write_atomic(path: String,data: Dictionary,identity: bool=false) -> bool:
+	if path.is_empty(): return true
+	if not (valid_identity(data) if identity else valid_world(data)): return false
+	var tmp:=path+".tmp"
+	var file:=FileAccess.open(tmp,FileAccess.WRITE)
+	if file==null: return false
+	file.store_string(JSON.stringify(data))
+	file.flush()
+	var ok:=file.get_error()==OK
+	file.close()
+	if not ok or read_valid(tmp,identity).is_empty(): return false
+	var final_path:=absolute(path)
+	var backup:=absolute(path+".bak")
+	if FileAccess.file_exists(path):
+		# Rotate only a known-good primary. If it's corrupt, preserve the backup.
+		if not read_valid(path,identity).is_empty():
+			if FileAccess.file_exists(path+".bak") and DirAccess.remove_absolute(backup)!=OK: return false
+			if DirAccess.rename_absolute(final_path,backup)!=OK: return false
+		else:
+			var corrupt:=absolute(path+".corrupt-"+str(Time.get_unix_time_from_system()).replace(".","-")+"-"+str(Time.get_ticks_usec()))
+			if DirAccess.rename_absolute(final_path,corrupt)!=OK: return false
+	if DirAccess.rename_absolute(absolute(tmp),final_path)!=OK:
+		# Leave the valid .bak intact even if restoring the primary also fails.
+		if FileAccess.file_exists(path+".bak"): DirAccess.copy_absolute(backup,final_path)
+		return false
+	return true
