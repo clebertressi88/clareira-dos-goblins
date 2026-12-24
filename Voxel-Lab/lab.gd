@@ -1161,6 +1161,8 @@ func place_block(p: Vector3i, kind: int) -> bool:
 	if is_instance_valid(goblin) and goblin_health>0:
 		var npc_bounds:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 		if npc_bounds.intersects(AABB(Vector3(p),Vector3.ONE)): return false
+	if custom_water_sources.has(p): custom_water_sources.erase(p)
+	elif is_natural_water_source(p): removed_water_sources[p]=true
 	changes[p]=kind
 	grass_after_edit(p)
 	match kind:
