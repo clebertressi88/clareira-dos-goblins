@@ -49,7 +49,8 @@ var grass_marked: Dictionary = {}
 var height_cache: Dictionary = {}
 var stream_queue: Array[Vector2i] = []
 var stream_center := Vector2i(999999,999999)
-var stream_timer := 0.0
+var stream_job: Dictionary = {}
+var stream_slice_ms := 0.0
 var water_overlay: ColorRect
 var water_meshes: Dictionary = {}
 var water_material := ShaderMaterial.new()
@@ -292,9 +293,7 @@ func advance_water(dt: float) -> void:
 func sector_at(p: Vector3i) -> Vector2i:
 	return Vector2i(floori(float(p.x)/SIZE),floori(float(p.z)/SIZE))
 
-func build_sector(key: Vector2i) -> void:
-	ensure_dynamic_tree(key)
-	var start := Time.get_ticks_usec()
+func sector_body(key: Vector2i) -> StaticBody3D:
 	var body: StaticBody3D
 	if chunks.has(key):
 		body = chunks[key]
@@ -311,18 +310,18 @@ func build_sector(key: Vector2i) -> void:
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		body.add_child(node)
 		chunks[key] = body
-	var visual := body.get_node("Mesh") as MeshInstance3D
-	var collider := body.get_node("Collision") as CollisionShape3D
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	return body
+
+func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int) -> int:
 	var faces := 0
-	for z in range(key.y*SIZE,(key.y+1)*SIZE):
+	for z in range(z_start,z_end):
 		for x in range(key.x*SIZE,(key.x+1)*SIZE):
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
 				var kind := block_at(p)
 				if kind in [AIR,WATER]:
 					continue
+				var variation := 0.91+float(absi(hash(p))%19)*.01
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
 					if block_at(p+n) not in [AIR,WATER]:
@@ -338,13 +337,12 @@ func build_sector(key: Vector2i) -> void:
 					if kind==GRASS:
 						if n.y<0: texture_kind=DIRT
 						elif n.y==0: texture_kind=5
-					var variation := 0.91+float(absi(hash(p))%19)*.01
 					st.set_color(Color(variation,variation,variation,1.0))
 					st.set_normal(normal)
+					var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
+					var orientation := absi(hash(p+n*31)) % 4
 					for index in [0,2,1,0,3,2]:
-						var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
 						var coord := uv[index]
-						var orientation := absi(hash(p+n*31)) % 4
 						if orientation%2==1: coord.x=1.0-coord.x
 						if n.y!=0 and orientation>=2: coord.y=1.0-coord.y
 						var tex_u := (float(texture_kind-1)*32.0+0.5+coord.x*31.0)/224.0
@@ -352,6 +350,13 @@ func build_sector(key: Vector2i) -> void:
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
 					faces+=1
+	return faces
+
+func finish_sector(key: Vector2i,st: SurfaceTool,faces: int,elapsed_usec: int) -> void:
+	var final_start := Time.get_ticks_usec()
+	var body := sector_body(key)
+	var visual := body.get_node("Mesh") as MeshInstance3D
+	var collider := body.get_node("Collision") as CollisionShape3D
 	if faces==0:
 		visual.mesh=null
 		collider.shape=null
@@ -360,8 +365,20 @@ func build_sector(key: Vector2i) -> void:
 		visual.mesh=mesh
 		collider.shape=mesh.create_trimesh_shape()
 	build_water_sector(key)
-	mesh_ms=float(Time.get_ticks_usec()-start)/1000.0
+	mesh_ms=float(elapsed_usec+Time.get_ticks_usec()-final_start)/1000.0
 	body.set_meta("faces",faces)
+
+
+func build_sector(key: Vector2i) -> void:
+	if not stream_job.is_empty() and stream_job.get("key")==key:
+		stream_job.clear()
+	stream_queue.erase(key)
+	ensure_dynamic_tree(key)
+	var start := Time.get_ticks_usec()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var faces := append_sector_rows(key,st,key.y*SIZE,(key.y+1)*SIZE)
+	finish_sector(key,st,faces,Time.get_ticks_usec()-start)
 
 func build_water_sector(key: Vector2i) -> void:
 	var wt := SurfaceTool.new()
@@ -428,6 +445,12 @@ func refresh_stream(center: Vector2i) -> void:
 			if x*SIZE<MIN_X or x*SIZE>=MAX_X or z*SIZE<MIN_Z or z*SIZE>=MAX_Z: continue
 			if not chunks.has(key): stream_queue.append(key)
 	stream_queue.sort_custom(func(a: Vector2i,b: Vector2i): return a.distance_squared_to(center)<b.distance_squared_to(center))
+	if not stream_job.is_empty():
+		var key: Vector2i=stream_job["key"]
+		if maxi(absi(key.x-center.x),absi(key.y-center.y))>STREAM_RADIUS:
+			stream_job.clear()
+			unload_sector(key)
+		else: stream_queue.erase(key)
 
 func ensure_near(pos: Vector3) -> void:
 	var center := sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
@@ -438,15 +461,31 @@ func ensure_near(pos: Vector3) -> void:
 			if not chunks.has(key): build_sector(key)
 			stream_queue.erase(key)
 
-func stream_step(dt: float) -> void:
+func stream_step(_dt: float) -> void:
 	var center := sector_at(Vector3i(floori(player.position.x),0,floori(player.position.z)))
 	refresh_stream(center)
-	if stream_queue.is_empty(): return
-	stream_timer+=dt
-	if stream_timer<.08: return
-	stream_timer=0.0
-	var key: Vector2i=stream_queue.pop_front()
-	if not chunks.has(key): build_sector(key)
+	if stream_job.is_empty():
+		if stream_queue.is_empty(): return
+		var key: Vector2i=stream_queue.pop_front()
+		if chunks.has(key): return
+		ensure_dynamic_tree(key)
+		var tool:=SurfaceTool.new()
+		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+		stream_job={"key":key,"tool":tool,"row":key.y*SIZE,"faces":0,"usec":0}
+	var key: Vector2i=stream_job["key"]
+	var tool: SurfaceTool=stream_job["tool"]
+	var row: int=stream_job["row"]
+	var end_row:=mini(row+2,(key.y+1)*SIZE)
+	var start:=Time.get_ticks_usec()
+	var faces:=append_sector_rows(key,tool,row,end_row)
+	var elapsed:=Time.get_ticks_usec()-start
+	stream_slice_ms=float(elapsed)/1000.0
+	stream_job["row"]=end_row
+	stream_job["faces"]=int(stream_job["faces"])+faces
+	stream_job["usec"]=int(stream_job["usec"])+elapsed
+	if end_row==(key.y+1)*SIZE:
+		finish_sector(key,tool,int(stream_job["faces"]),int(stream_job["usec"]))
+		stream_job.clear()
 
 func can_spread_grass(p: Vector3i) -> bool:
 	if solid_at(p)!=DIRT or block_at(p+Vector3i.UP)!=AIR: return false
@@ -488,6 +527,10 @@ func rebuild_around(p: Vector3i) -> void:
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
 		keys[sector_at(p+Vector3i(offset))]=true
 	if water_region(p): recompute_water(keys)
+	if not stream_job.is_empty() and keys.has(stream_job["key"]):
+		var key: Vector2i=stream_job["key"]
+		stream_job.clear()
+		stream_queue.push_front(key)
 	for key: Vector2i in keys:
 		if chunks.has(key):
 			build_sector(key)
@@ -674,7 +717,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.21"
+	title.text="Clareira Voxel 0.1.22"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -842,7 +885,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.21"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.22"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -941,8 +984,29 @@ void fragment() {
 func movement_speed(running: bool) -> float:
 	return RUN_SPEED if running else WALK_SPEED
 
+func has_support(pos: Vector3) -> bool:
+	var p := Vector3i(floori(pos.x),floori(pos.y-.08),floori(pos.z))
+	return solid_at(p)!=AIR
+
+func safe_edge_velocity(pos: Vector3,velocity: Vector3,dt: float) -> Vector3:
+	var horizontal := Vector3(velocity.x,0,velocity.z)
+	if has_support(pos+horizontal*dt): return velocity
+	if has_support(pos+Vector3(velocity.x*dt,0,0)):
+		return Vector3(velocity.x,velocity.y,0)
+	if has_support(pos+Vector3(0,0,velocity.z*dt)):
+		return Vector3(0,velocity.y,velocity.z)
+	return Vector3(0,velocity.y,0)
+
+func crossed_water(from: Vector3,to: Vector3) -> bool:
+	if to.y>=from.y: return false
+	var steps := clampi(ceili(from.distance_to(to)*4.0),1,128)
+	for i in range(steps+1):
+		var p := from.lerp(to,float(i)/float(steps))+Vector3(0,.035,0)
+		if in_water(p): return true
+	return false
+
 func swim_vertical_target(rising: bool,fast_dive: bool) -> float:
-	if rising: return 3.5
+	if rising: return 2.8
 	return -4.0 if fast_dive else -2.0
 
 func _physics_process(dt: float) -> void:
@@ -955,10 +1019,12 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
 	var jumping := not player.is_on_floor() or Input.is_physical_key_pressed(KEY_SPACE)
 	swimming=in_water(player.position+Vector3(.0,.15,.0))
-	var speed := 2.7 if swimming else (AIR_SPEED if jumping else movement_speed(Input.is_physical_key_pressed(KEY_SHIFT)))
+	var cautious := not swimming and player.is_on_floor() and Input.is_physical_key_pressed(KEY_SHIFT) and not Input.is_physical_key_pressed(KEY_SPACE)
+	var speed := 2.7 if swimming else (AIR_SPEED if jumping else (2.0 if cautious else movement_speed(Input.is_physical_key_pressed(KEY_CTRL))))
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
+	if cautious: player.velocity=safe_edge_velocity(player.position,player.velocity,dt)
 	if swimming:
 		var target_y:=swim_vertical_target(Input.is_physical_key_pressed(KEY_SPACE),Input.is_physical_key_pressed(KEY_SHIFT))
 		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),target_y,dt*8.0)
@@ -968,9 +1034,10 @@ func _physics_process(dt: float) -> void:
 		player.velocity.y=5.4
 	else:
 		player.velocity.y=-.05
-	var previous_y := player.position.y
+	var previous_pos := player.position
+	var previous_y := previous_pos.y
 	player.move_and_slide()
-	if in_water(player.position+Vector3(0,.15,0)):
+	if in_water(player.position+Vector3(0,.15,0)) or crossed_water(previous_pos,player.position):
 		fall_tracking=false
 	elif player.is_on_floor():
 		if fall_tracking:
@@ -1069,7 +1136,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.21\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.22\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
