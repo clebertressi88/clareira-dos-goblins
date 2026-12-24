@@ -40,6 +40,7 @@ func run() -> void:
 		return
 	var host_cell:=Vector3i(1,int(game.call("height_at",1,0)),0)
 	var guest_cell:=Vector3i(4,int(game.call("height_at",4,3)),3)
+	var furnace_cell:=Vector3i(-1,int(game.call("height_at",-1,-1))+1,-1)
 	var chest_cell:=Vector3i(-2,int(game.call("height_at",-2,0))+1,0)
 	var door_cell:=Vector3i(2,int(game.call("height_at",2,0))+1,0)
 	var guest_pose:=Vector3(3.5,float(game.call("height_at",3,3))+1.05,3.5)
@@ -96,6 +97,25 @@ func run() -> void:
 			if int(lan.get("shared_chests").get(chest_cell,{}).get(5,0))!=4 or game.call("stock",5)!=0:
 				fail("actual chest storage panel deposit failed")
 				return
+			await create_timer(.2).timeout
+			if not bool(lan.call("_stock_add",1,31,1)) or not bool(lan.call("_stock_add",1,41,1)) or not bool(lan.call("_stock_add",1,40,1)):
+				fail("furnace fixture stock")
+				return
+			lan.call("_send_stock",1)
+			lan.call("request_block",true,furnace_cell,31)
+			await create_timer(.2).timeout
+			game.call("open_storage",furnace_cell,31)
+			var raws:OptionButton=game.get("furnace_input_select")
+			var fuels:OptionButton=game.get("furnace_fuel_select")
+			for i in range(raws.item_count):
+				if raws.get_item_id(i)==41: raws.select(i)
+			for i in range(fuels.item_count):
+				if fuels.get_item_id(i)==40: fuels.select(i)
+			game.get("furnace_buttons").get_child(2).emit_signal("pressed")
+			game.call("set_inventory",false)
+			if int(lan.get("shared_furnaces").get(furnace_cell,{}).get("output",0))!=43 or game.call("stock",41)!=0 or game.call("stock",40)!=0:
+				fail("actual furnace panel start failed")
+				return
 			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
@@ -148,6 +168,9 @@ func run() -> void:
 		if game.call("block_at",chest_cell)!=30 or int(game.get("chest_contents").get(chest_cell,{}).get(5,[0,[]])[0])!=4:
 			fail("actual chest contents lost after host restart")
 			return
+		if game.call("block_at",furnace_cell)!=31 or int(game.get("furnace_states").get(furnace_cell,{}).get("output",0))!=43:
+			fail("actual furnace state lost after host restart")
+			return
 		if int(game.call("stock",1))<1:
 			fail("own inventory lost after restart")
 			return
@@ -182,5 +205,5 @@ func run() -> void:
 	if not host and FileAccess.file_exists(HOST):
 		fail("guest wrote host world save")
 		return
-	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, shared chest, edits, open door and orientation, identity, stock, profile and solo sentinel")
+	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, shared furnace, chest, edits, open door and orientation, identity, stock, profile and solo sentinel")
 	quit(0)
