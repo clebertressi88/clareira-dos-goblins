@@ -53,8 +53,10 @@ func set_durability(values: PackedFloat32Array) -> void:
 	queue_redraw()
 
 func textured_face(points: PackedVector2Array,tile: int,shade: float) -> void:
-	var u0: float=(tile*32.0+.5)/320.0
-	var u1: float=(tile*32.0+31.5)/320.0
+	if atlas==null: return
+	var width:=float(atlas.get_width())
+	var u0: float=(tile*32.0+.5)/width
+	var u1: float=(tile*32.0+31.5)/width
 	var uv := PackedVector2Array([Vector2(u0,.015625),Vector2(u1,.015625),Vector2(u1,.984375),Vector2(u0,.984375)])
 	draw_polygon(points,PackedColorArray([Color(shade,shade,shade,1)]),uv,atlas)
 
@@ -127,24 +129,16 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(-9,-11),p+Vector2(13,-11),Color("#ecf2f5"),2.0,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Lingote",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
-	elif item in [40,41] and amount>0:
-		var p:=center+Vector2(0,-3)
-		var ore_color:=Color("#50565c") if item==40 else Color("#b88957")
-		var points:=PackedVector2Array([p+Vector2(-19,7),p+Vector2(-12,-16),p+Vector2(9,-21),p+Vector2(20,-5),p+Vector2(16,15),p+Vector2(-6,20)])
-		draw_colored_polygon(points,Color("#737a7b"))
-		for off in [Vector2(-8,-5),Vector2(5,-9),Vector2(6,8)]:
-			draw_circle(p+off,5.0,ore_color)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		if show_name: draw_string(font,center+Vector2(-38,54),"Carvão" if item==40 else "Ferro",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
-	elif item in [1,2,3,5,6,10,15] and amount>0:
-		var top: int=TILES[item]
+	elif item in [1,2,3,5,6,10,15,40,41] and amount>0:
+		var top: int=10 if item==40 else (11 if item==41 else TILES[item])
 		var side: int=4 if item==1 else (8 if item==15 else top)
 		var p := center+Vector2(0,-10)
 		textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
 		textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
 		textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+		var display_name: String="Min. carvão" if item==40 else ("Min. ferro" if item==41 else NAMES[item])
+		if show_name: draw_string(font,center+Vector2(-38,54),display_name,HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 
 	elif item==8 and amount>0:
 		var p:=center+Vector2(0,1)
@@ -226,7 +220,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,8),p+Vector2(-14,-14),p+Vector2(3,-21),p+Vector2(19,-9),p+Vector2(16,15),p+Vector2(-5,20)]),Color("#393633"))
 		draw_line(p+Vector2(-12,-9),p+Vector2(5,-16),Color("#77716a"),3,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Carvão veg.",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item in [24,26,27,29,30,31,32,35] and amount>0:
 		var p:=center+Vector2(0,-1)
 		var wood:=Color("#ad8a54")
@@ -239,6 +233,9 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			26,27:
 				for x in [-17,17]: draw_rect(Rect2(p+Vector2(x-3,-20),Vector2(6,40)),dark)
 				for y in [-10,8]: draw_rect(Rect2(p+Vector2(-18,y-3),Vector2(36,6)),wood)
+				if item==27:
+					draw_line(p+Vector2(-12,9),p+Vector2(11,-10),dark,4,true)
+					draw_rect(Rect2(p+Vector2(10,-3),Vector2(6,5)),Color("#c4c2b9"))
 			29:
 				for x in [-12,12]: draw_line(p+Vector2(x,-23),p+Vector2(x,21),dark,5)
 				for y in [-16,-4,8,20]: draw_line(p+Vector2(-12,y),p+Vector2(12,y),wood,4)
