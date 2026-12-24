@@ -7,6 +7,7 @@ signal install_ready
 const RELEASE_API := "https://api.github.com/repos/clebertressi88/clareira-dos-goblins/releases/tags/laboratorio-voxel-escavavel"
 const RELEASE_ZIP := "https://github.com/clebertressi88/clareira-dos-goblins/releases/download/laboratorio-voxel-escavavel/Clareira-Voxel-Lab-Windows.zip"
 const ZIP_NAME := "Clareira-Voxel-Lab-Windows.zip"
+const ZIP_PREFIX := "Clareira-Voxel-Lab-Windows-"
 const REPOSITORY := "clebertressi88/clareira-dos-goblins"
 const RELEASE_TAG := "laboratorio-voxel-escavavel"
 const PRIVATE_REPO_MESSAGE := "Este jogo está em um repositório GitHub privado. Para consultar, instale o GitHub CLI e execute gh auth login com uma conta autorizada. Para todos os jogadores atualizarem sem login, publique os ZIPs em um repositório público de downloads."
@@ -17,6 +18,7 @@ param(
     [Parameter(Mandatory=$true)][string]$GameExe,
     [Parameter(Mandatory=$true)][int]$GamePid,
     [Parameter(Mandatory=$true)][string]$ExpectedSha256,
+    [Parameter(Mandatory=$true)][string]$ExpectedCommit,
     [Parameter(Mandatory=$true)][string]$LogPath
 )
 $ErrorActionPreference = 'Stop'
@@ -51,7 +53,7 @@ try {
     $actualExeHash = (Get-FileHash -LiteralPath $newExe -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualExeHash -ne $expectedExeHash) { throw 'Executavel extraido nao passou na verificacao SHA-256.' }
     $newVersion = (Get-Content -LiteralPath $newVersionFile -Raw).Trim()
-    if ($newVersion -notmatch '^[0-9a-fA-F]{40}$') { throw 'Identificador da versao invalido.' }
+    if ($newVersion -notmatch '^[0-9a-fA-F]{40}$' -or $newVersion.ToLowerInvariant() -ne $ExpectedCommit.ToLowerInvariant()) { throw 'Identificador da versao nao corresponde a Release.' }
     Write-Status 'ZIP e arquivos internos validados. Aguardando o jogo fechar.'
     for ($attempt=0; $attempt -lt 120; $attempt++) {
         if (-not (Get-Process -Id $GamePid -ErrorAction SilentlyContinue)) { break }
@@ -101,6 +103,8 @@ const AUTO_CHECK_SECONDS := 300.0 # Cinco minutos.
 var state: Dictionary = {"phase":"idle","message":"Confira se há uma nova versão do jogo.","percent":0}
 var asset_size := 0
 var asset_sha256 := ""
+var asset_name := ZIP_NAME
+var asset_download_url := RELEASE_ZIP
 var release_commit := ""
 var local_commit := ""
 var api_request: HTTPRequest
@@ -183,6 +187,8 @@ func _valid_hex(value: String,length_required: int) -> bool:
 func _parse_release(data: Dictionary) -> bool:
 	asset_sha256 = ""
 	asset_size = 0
+	asset_name = ZIP_NAME
+	asset_download_url = RELEASE_ZIP
 	release_commit = ""
 	if str(data.get("tag_name",""))!="laboratorio-voxel-escavavel":
 		return false
@@ -193,15 +199,22 @@ func _parse_release(data: Dictionary) -> bool:
 	var possible: String = body.substr(at+7,40).to_lower()
 	if not _valid_hex(possible,40):
 		return false
+	var target_name: String = ZIP_NAME
+	var immutable_name: String = ZIP_PREFIX+possible+".zip"
+	if body.contains("asset "):
+		if not body.contains("asset "+immutable_name+"."):
+			return false
+		target_name = immutable_name
+	var target_url: String = RELEASE_ZIP.substr(0,RELEASE_ZIP.length()-ZIP_NAME.length())+target_name
 	var assets: Variant = data.get("assets",[])
 	if not assets is Array:
 		return false
 	for item in assets:
 		if not item is Dictionary:
 			continue
-		if str(item.get("name",""))!=ZIP_NAME:
+		if str(item.get("name",""))!=target_name:
 			continue
-		if str(item.get("browser_download_url",""))!=RELEASE_ZIP:
+		if str(item.get("browser_download_url",""))!=target_url:
 			continue
 		var size_bytes := int(item.get("size",0))
 		var digest: String = str(item.get("digest",""))
@@ -210,6 +223,8 @@ func _parse_release(data: Dictionary) -> bool:
 		if not digest.begins_with("sha256:") or not _valid_hex(digest.substr(7),64):
 			return false
 		asset_size = size_bytes
+		asset_name = target_name
+		asset_download_url = target_url
 		asset_sha256 = digest.substr(7).to_lower()
 		release_commit = possible
 		return true
@@ -284,7 +299,7 @@ func _try_authenticated_release() -> bool:
 	return true
 
 func _private_download_path() -> String:
-	return ProjectSettings.globalize_path(UPDATE_FOLDER.path_join(ZIP_NAME))
+	return ProjectSettings.globalize_path(UPDATE_FOLDER.path_join(asset_name))
 
 func _start_gh_download() -> void:
 	if gh_cli_path.is_empty():
@@ -299,7 +314,7 @@ func _start_gh_download() -> void:
 	_set_phase("downloading","Baixando arquivo privado pela conta GitHub autenticada...",0)
 	gh_download_pid = OS.create_process(gh_cli_path,PackedStringArray([
 		"release","download",RELEASE_TAG,"--repo",REPOSITORY,
-		"--pattern",ZIP_NAME,"--dir",path.get_base_dir(),"--clobber"]))
+		"--pattern",asset_name,"--dir",path.get_base_dir(),"--clobber"]))
 	if gh_download_pid<=0:
 		gh_download_pid = 0
 		_set_phase("error","O GitHub CLI não iniciou o download. Verifique a autenticação com gh auth status.")
@@ -338,7 +353,7 @@ func download_and_install() -> void:
 	if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(UPDATE_FOLDER))!=OK:
 		_set_phase("error","Sem permissão para criar a pasta de atualização.")
 		return
-	var zip_path := ProjectSettings.globalize_path(UPDATE_FOLDER.path_join(ZIP_NAME))
+	var zip_path := _private_download_path()
 	if FileAccess.file_exists(zip_path):
 		DirAccess.remove_absolute(zip_path)
 	if download_method=="gh":
@@ -347,7 +362,7 @@ func download_and_install() -> void:
 	zip_request.download_file = zip_path
 	last_percent = -1
 	_set_phase("downloading","Baixando atualização do GitHub... 0%",0)
-	var result := zip_request.request(RELEASE_ZIP,PackedStringArray(["User-Agent: Clareira-dos-Goblins"]))
+	var result := zip_request.request(asset_download_url,PackedStringArray(["User-Agent: Clareira-dos-Goblins"]))
 	if result!=OK:
 		_set_phase("error","Não foi possível iniciar o download. Erro %d." % result)
 
@@ -418,9 +433,9 @@ func launch_installer() -> bool:
 		ps_path = "powershell.exe"
 	var args := PackedStringArray(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
 		"-WindowStyle","Hidden","-File",install_file,
-		"-ZipPath",base_dir.path_join(ZIP_NAME),
+		"-ZipPath",_private_download_path(),
 		"-GameExe",game_path,"-GamePid",str(OS.get_process_id()),
-		"-ExpectedSha256",asset_sha256,"-LogPath",log_file])
+		"-ExpectedSha256",asset_sha256,"-ExpectedCommit",release_commit,"-LogPath",log_file])
 	var process_pid := OS.create_process(ps_path,args)
 	if process_pid<=0:
 		_set_phase("error","Falha ao iniciar o instalador externo. O jogo permanecerá aberto.")
