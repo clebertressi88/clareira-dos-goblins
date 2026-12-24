@@ -103,9 +103,14 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item==9 and amount>0:
-		var p:=center+Vector2(0,5)
-		draw_line(p+Vector2(0,13),p+Vector2(0,-18),Color("#8c643a"),4)
-		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-13),p+Vector2(-18,-19),p+Vector2(-11,-5)]),Color("#80b653"))
-		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-8),p+Vector2(16,-17),p+Vector2(12,2)]),Color("#a3ca67"))
+		var p:=center+Vector2(0,2)
+		draw_line(p+Vector2(0,18),p+Vector2(0,-20),Color("#8b613f"),4,true)
+		draw_line(p+Vector2(0,3),p+Vector2(-17,-5),Color("#a5804c"),2,true)
+		draw_line(p+Vector2(0,-8),p+Vector2(17,-18),Color("#a5804c"),2,true)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-2,3),p+Vector2(-15,1),p+Vector2(-21,-9),p+Vector2(-9,-10)]),Color("#6da747"))
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-2,3),p+Vector2(-21,-9),p+Vector2(-9,-5)]),Color("#a0c96b"))
+		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-8),p+Vector2(9,-22),p+Vector2(21,-23),p+Vector2(16,-10)]),Color("#79ad54"))
+		draw_line(p+Vector2(0,-8),p+Vector2(20,-22),Color("#b6d67c"),1.5,true)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-20),p+Vector2(-9,-24),p+Vector2(-5,-13)]),Color("#a5c66a"))
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
