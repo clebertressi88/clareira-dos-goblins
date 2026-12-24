@@ -2,7 +2,7 @@ name: Clareira teste renderizacao local e horizonte
 on:
   push:
     branches: [teste/render-visual-horizonte-leve]
-    paths: ['.github/workflows/jogo-teste-modelos-leves.yml']
+    paths: ['.github/workflows/jogo-teste-modelos-leves.yml', 'Projeto-Godot/main.gd', 'Projeto-Godot/distant_horizon.gd']
   workflow_dispatch:
 permissions:
   contents: write
@@ -124,6 +124,8 @@ jobs:
           if (-not (Get-Content 'Projeto-Godot/npc_goblin_skirmisher.gd' -Raw).Contains('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn')) { throw 'Modelo goblin original ausente.' }
           if (-not (Get-Content 'Projeto-Godot/dire_wolf_model.gd' -Raw).Contains('res://modelos/dire_wolf/Dire_Wolf_Lite.glb')) { throw 'Modelo lobo original ausente.' }
           Write-Host 'MODELOS ORIGINAIS PRESERVADOS'
+          if (-not (Get-Content 'Projeto-Godot/main.gd' -Raw).Contains('const WALK_SPEED := 2.9')) { throw 'Velocidade de caminhada incorreta.' }
+          Write-Host 'CAMINHADA 2.9 m/s OK'
       - name: Testar controladores e entrada do jogo completo
         run: |
           function Invoke-Godot([string]$arguments) {
