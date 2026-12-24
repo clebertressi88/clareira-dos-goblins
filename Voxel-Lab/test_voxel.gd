@@ -68,6 +68,21 @@ func _run() -> void:
 		quit(1)
 		return
 	game.set("health",100)
+	game.set("goblin_attack_timer",0.0)
+	game.call("advance_goblin_attack_motion")
+	if int(game.get("health"))!=100 or not bool(game.get("goblin_attack_pending")):
+		printerr("VOXEL FAIL: visible wind-up before damage")
+		quit(1)
+		return
+	game.set("goblin_attack_flash",.15)
+	game.call("advance_goblin_attack_motion")
+	game.call("advance_goblin_attack_motion")
+	if int(game.get("health"))!=90 or bool(game.get("goblin_attack_pending")):
+		printerr("VOXEL FAIL: single impact after wind-up")
+		quit(1)
+		return
+	game.set("health",100)
+	game.set("goblin_attack_flash",0.0)
 	game.set("player_knockback_timer",0.0)
 	game.set("stone_count",1)
 	var occupied:=Vector3i(floori(goblin.position.x),floori(goblin.position.y+.25),floori(goblin.position.z))
@@ -244,8 +259,29 @@ func _run() -> void:
 		printerr("VOXEL FAIL: elevated pool swim exit")
 		quit(1)
 		return
+	# Alternate shore and a connected water detour around a submerged obstacle.
+	var opposite_bank:=raised_water+Vector3i.RIGHT
+	edits[opposite_bank]=3
+	var other_shore: Vector3=game.call("find_goblin_shore",Vector3(raised_water)+Vector3(.5,.15,.5),high_shore)
+	if not other_shore.is_finite() or other_shore.distance_to(high_shore)<1.5:
+		printerr("VOXEL FAIL: alternate dry bank selection")
+		quit(1)
+		return
 	edits.erase(raised_bank)
+	edits.erase(opposite_bank)
 	flood_cells.erase(raised_water)
+	var swim_base:=Vector3i(32,15,32)
+	var swim_goal:=swim_base+Vector3i.RIGHT*2
+	var wet_path: Array[Vector3i]=[swim_base,swim_base+Vector3i.BACK,swim_base+Vector3i(1,0,1),swim_base+Vector3i(2,0,1),swim_goal]
+	for wet_cell: Vector3i in wet_path: flood_cells[wet_cell]=true
+	edits[swim_base+Vector3i.RIGHT]=3
+	var swim_waypoint: Vector3=game.call("goblin_swim_step",Vector3(swim_base)+Vector3(.5,.15,.5),Vector3(swim_goal)+Vector3(.5,.15,.5))
+	if not swim_waypoint.is_finite() or floori(swim_waypoint.z)!=swim_base.z+1:
+		printerr("VOXEL FAIL: connected water obstacle detour")
+		quit(1)
+		return
+	for wet_cell: Vector3i in wet_path: flood_cells.erase(wet_cell)
+	edits.erase(swim_base+Vector3i.RIGHT)
 	# Isolated stair platform behind the goblin must not cause chasing to become random wandering.
 	var platform:=Vector3i(28,20,28)
 	edits[platform]=3
@@ -257,6 +293,15 @@ func _run() -> void:
 	game.call("goblin_choose_destination")
 	if Vector3(game.get("goblin_target")).distance_to(goblin.position)>.01:
 		printerr("VOXEL FAIL: blocked chasing must not wander")
+		quit(1)
+		return
+	# Mark the only available next step as blocked, ensure idle wander cannot retry immediately.
+	game.set("goblin_chasing",false)
+	game.set("goblin_target",Vector3(platform+Vector3i.LEFT)+Vector3(.5,1.04,.5))
+	game.call("goblin_avoid_target")
+	game.call("goblin_choose_destination")
+	if Vector3(game.get("goblin_target")).distance_to(goblin.position)>.01:
+		printerr("VOXEL FAIL: failed-step cooldown")
 		quit(1)
 		return
 	player_body.position=prior_player_pos
@@ -1003,11 +1048,203 @@ func _run() -> void:
 		quit(1)
 		return
 	game.call("animate_goblin",.2,true)
-	if absf(float(game.get("goblin_idle_phase")))<.01 or absf(game.get("goblin_head").scale.x-.88)>.001:
+	if absf(float(game.get("goblin_idle_phase")))<.01 or absf(game.get("goblin_head").scale.x-.78)>.001 or absf(limbs[0].position.x+.295)>.001:
 		printerr("VOXEL FAIL: refined goblin pose")
 		quit(1)
 		return
+	print("GOBLIN REFINEMENT OK: proportions, attack wind-up, water detour, alternate shore, blocked-step cooldown")
 	print("CREATURES OK: passive rabbit, hostile wolf, local population limits, hit feedback, goblin pose")
+	game.set("iron_ingot_count",30)
+	game.set("stick_count",20)
+	game.set("plank_count",20)
+	game.set("leaf_count",20)
+	game.set("stone_count",20)
+	game.call("build_craft_grid",true)
+	cells=game.get("craft_cells")
+	for kind in [50,51,52,53,54,55,56]:
+		var pattern: Array=game.call("gear_pattern",kind)
+		game.set("inventory_open",true)
+		for i in range(9):
+			if pattern[i]>0: game.call("_craft_drop",Vector2.ZERO,{"inventory_item":pattern[i]},i)
+		if game.call("craft_grid_result")!=Vector2i(kind,4 if kind==56 else 1):
+			printerr("VOXEL FAIL: gear recipe "+str(kind))
+			quit(1)
+			return
+		game.call("take_craft_result")
+	if int(game.get("iron_ingot_count"))!=5 or int(game.get("arrow_count"))!=4 or int(game.call("stock",55))!=1:
+		printerr("VOXEL FAIL: gear recipe consumption")
+		quit(1)
+		return
+	for kind in [50,51,52,53]:
+		if not game.call("toggle_armor",kind) or int(game.call("stock",kind))!=0:
+			printerr("VOXEL FAIL: armor equip consumes inventory once")
+			quit(1)
+			return
+	if int(game.call("armor_protection"))!=50:
+		printerr("VOXEL FAIL: armor rating")
+		quit(1)
+		return
+	game.set("health",100)
+	game.call("apply_damage",10,"Afogamento")
+	if int(game.get("health"))!=90 or int(game.get("worn_armor")[50])!=80:
+		printerr("VOXEL FAIL: environmental damage bypasses armor")
+		quit(1)
+		return
+	game.set("health",100)
+	if not game.call("assign_slot",1,54):
+		printerr("VOXEL FAIL: equip shield")
+		quit(1)
+		return
+	var attacker_front: Vector3=player_body.position-player_body.basis.z*2
+	var attacker_back: Vector3=player_body.position+player_body.basis.z*2
+	if int(game.call("combat_damage_amount",20,attacker_front,true))!=3 or int(game.call("tool_remaining",54))!=54 or int(game.get("worn_armor")[50])!=79 or int(game.call("combat_damage_amount",20,attacker_back,true))!=10 or int(game.call("tool_remaining",54))!=54:
+		printerr("VOXEL FAIL: directional shield and armor wear")
+		quit(1)
+		return
+	if not game.call("toggle_armor",50) or int(game.call("tool_remaining",50))!=78:
+		printerr("VOXEL FAIL: unequip exact durability")
+		quit(1)
+		return
+	if not game.call("assign_slot",1,55):
+		printerr("VOXEL FAIL: bow hotbar")
+		quit(1)
+		return
+	var bow_origin: Vector3=player_body.position+Vector3.UP*1.4
+	if not game.call("launch_bow",bow_origin,Vector3.UP) or game.call("launch_bow",bow_origin,Vector3.UP) or int(game.get("arrow_count"))!=3 or int(game.call("tool_remaining",55))!=44:
+		printerr("VOXEL FAIL: bow ammunition, cooldown and wear")
+		quit(1)
+		return
+	game.call("advance_bow",1.0)
+	if not game.get("bow_projectiles").is_empty():
+		printerr("VOXEL FAIL: arrow range cleanup")
+		quit(1)
+		return
+	game.call("goblin_reset")
+	if not game.call("resolve_bow_hit",goblin) or int(game.get("goblin_health"))!=72:
+		printerr("VOXEL FAIL: projectile damage")
+		quit(1)
+		return
+	print("GEAR OK: craft, equip, protection, shield, ammunition, projectile and durability")
+	for id: int in manager.get("creatures").keys(): manager.call("remove_creature",id)
+	game.set("plank_count",3)
+	game.set("leaf_count",3)
+	game.call("build_craft_grid",true)
+	var bed_grid: Array=game.get("craft_cells")
+	for col in range(3):
+		bed_grid[3+col]=6
+		bed_grid[6+col]=10
+	if game.call("craft_grid_result")!=Vector2i(37,1):
+		printerr("VOXEL FAIL: bed workbench recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if int(game.call("stock",37))!=1 or int(game.get("plank_count"))!=0 or int(game.get("leaf_count"))!=0:
+		printerr("VOXEL FAIL: bed ingredients")
+		quit(1)
+		return
+	var bed_cell:=Vector3i(8,20,8)
+	for bx in range(-2,3):
+		for bz in range(-2,3):
+			edits[bed_cell+Vector3i(bx,-1,bz)]=3
+			edits[bed_cell+Vector3i(bx,0,bz)]=0
+			edits[bed_cell+Vector3i(bx,1,bz)]=0
+	if not game.call("place_block",bed_cell,37):
+		printerr("VOXEL FAIL: place bed pair")
+		quit(1)
+		return
+	var bed_turn: int=game.get("structure_orientation")[bed_cell]
+	var head_cell: Vector3i=bed_cell+game.call("bed_direction",bed_turn)
+	if int(game.call("block_at",head_cell))!=38 or not game.call("set_bed_spawn",head_cell):
+		printerr("VOXEL FAIL: bed right-click spawn")
+		quit(1)
+		return
+	var saved_bed: Array=game.call("saved_bed_spawn")
+	game.call("restore_bed_spawn",[])
+	if not game.call("saved_bed_spawn").is_empty():
+		printerr("VOXEL FAIL: legacy no-bed save")
+		quit(1)
+		return
+	game.call("restore_bed_spawn",saved_bed)
+	var bed_position: Vector3=game.call("respawn_position")
+	game.call("apply_damage",100,"Bed test")
+	if player_body.position.distance_to(bed_position)>.15 or player_body.position.distance_to(Vector3(bed_cell))>3.0 or int(game.get("health"))!=100:
+		printerr("VOXEL FAIL: safe bed respawn")
+		quit(1)
+		return
+	for half: Vector3i in [bed_cell,head_cell]:
+		for side: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]:
+			var occupied_spot:=half+side
+			if occupied_spot!=bed_cell and occupied_spot!=head_cell: edits[occupied_spot]=3
+	var fallback_position: Vector3=game.call("respawn_position")
+	if fallback_position.distance_to(Vector3(bed_cell))<3.0:
+		printerr("VOXEL FAIL: blocked bed falls back")
+		quit(1)
+		return
+	if int(game.call("dig_block",head_cell))!=37 or int(game.call("block_at",bed_cell))!=0 or int(game.call("stock",37))!=1 or not game.call("saved_bed_spawn").is_empty():
+		printerr("VOXEL FAIL: paired bed removal and spawn clear")
+		quit(1)
+		return
+	print("BED OK: recipe, linked place, safe respawn, legacy save and blocked fallback")
+	var historic_height: int=game.call("height_at",96,96)
+	var historic_kind: int=game.call("solid_at",Vector3i(96,-6,96))
+	if game.call("active_save_path")!="user://voxel_lab_save.json" or int(game.call("biome_at",400,400))!=0:
+		printerr("VOXEL FAIL: classic profile unchanged")
+		quit(1)
+		return
+	game.set("world_biomes",true)
+	game.get("height_cache").clear()
+	game.get("biome_cache").clear()
+	var distinct_biomes: Dictionary={}
+	for bx in range(-480,481,40):
+		for bz in range(-480,481,40):
+			distinct_biomes[game.call("biome_at",bx,bz)]=true
+	if distinct_biomes.size()!=5 or game.call("active_save_path")!="user://voxel_lab_biomas_save.json":
+		printerr("VOXEL FAIL: independent five biome world")
+		quit(1)
+		return
+	var camp_key:=Vector2i.ZERO
+	for cx in range(10,35):
+		for cz in range(10,35):
+			var key:=Vector2i(cx,cz)
+			if game.call("is_camp_sector",key):
+				camp_key=key
+				break
+		if camp_key!=Vector2i.ZERO: break
+	game.call("ensure_dynamic_tree",camp_key)
+	var camp_center: Vector3i=game.get("camp_centers").get(camp_key,Vector3i(0,-999,0))
+	if camp_center.y<=-999 or int(game.call("block_at",camp_center))!=15 or game.get("dynamic_camps").get(camp_key,[]).size()<40:
+		printerr("VOXEL FAIL: deterministic camp generation")
+		quit(1)
+		return
+	game.set("wood_count",8)
+	game.set("apple_count",0)
+	player_body.position=Vector3(camp_center)+Vector3(0,0,20)
+	game.call("mission_command",PackedStringArray(["/missao","entregar"]))
+	if int(game.get("mission_index"))!=0 or int(game.get("wood_count"))!=8:
+		printerr("VOXEL FAIL: distant mission reward protection")
+		quit(1)
+		return
+	player_body.position=Vector3(camp_center)+Vector3(0,0,2)
+	game.call("mission_command",PackedStringArray(["/missao","entregar"]))
+	if int(game.get("mission_index"))!=1 or int(game.get("wood_count"))!=0 or int(game.get("apple_count"))!=4:
+		printerr("VOXEL FAIL: mission delivery and reward")
+		quit(1)
+		return
+	game.get("changes")[camp_center]=0
+	game.call("unload_sector",camp_key)
+	game.call("ensure_dynamic_tree",camp_key)
+	if int(game.call("block_at",camp_center))!=0:
+		printerr("VOXEL FAIL: camp explicit edits survive regeneration")
+		quit(1)
+		return
+	game.set("world_biomes",false)
+	game.get("height_cache").clear()
+	game.get("biome_cache").clear()
+	if int(game.call("height_at",96,96))!=historic_height or int(game.call("solid_at",Vector3i(96,-6,96)))!=historic_kind or game.call("active_save_path")!="user://voxel_lab_save.json":
+		printerr("VOXEL FAIL: legacy height/ore unchanged")
+		quit(1)
+		return
+	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
