@@ -126,6 +126,7 @@ func _run() -> void:
 	await process_frame
 	await physics_frame
 	for kind in [3,5,6,10,11,36,40,43]: game.call("change_stock",kind,200)
+	await check_recipe("Areia de pedra",[3,0,0,0],46,2)
 	await check_recipe("Tábuas 2x2",[5,0,0,0],10,4)
 	await check_recipe("Gravetos 2x2 esquerda",[10,0,10,0],11,4)
 	await check_recipe("Gravetos 2x2 direita",[0,10,0,10],11,4)
