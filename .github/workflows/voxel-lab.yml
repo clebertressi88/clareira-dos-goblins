@@ -102,7 +102,7 @@ jobs:
       - name: Importar testar e exportar laboratorio independente
         run: |
           $ErrorActionPreference = 'Stop'
-          function Run-Godot([string]$arguments) {
+          function Start-Godot([string]$arguments, [string]$profile='') {
             $proc = New-Object System.Diagnostics.Process
             $proc.StartInfo.FileName = $env:GODOT_EXE
             $proc.StartInfo.Arguments = $arguments
@@ -111,9 +111,18 @@ jobs:
             $proc.StartInfo.RedirectStandardOutput = $true
             $proc.StartInfo.RedirectStandardError = $true
             $proc.StartInfo.CreateNoWindow = $true
+            if ($profile) {
+              New-Item -ItemType Directory -Path $profile -Force | Out-Null
+              $proc.StartInfo.EnvironmentVariables['APPDATA'] = $profile
+              $proc.StartInfo.EnvironmentVariables['LOCALAPPDATA'] = $profile
+            }
             [void]$proc.Start()
-            $stdout = $proc.StandardOutput.ReadToEndAsync()
-            $stderr = $proc.StandardError.ReadToEndAsync()
+            return @{ Proc=$proc; Stdout=$proc.StandardOutput.ReadToEndAsync(); Stderr=$proc.StandardError.ReadToEndAsync() }
+          }
+          function Wait-Godot($running) {
+            $proc = $running.Proc
+            $stdout = $running.Stdout
+            $stderr = $running.Stderr
             if (-not $proc.WaitForExit(180000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot timeout.' }
             $rc = $proc.ExitCode
             $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
@@ -122,14 +131,32 @@ jobs:
             if ($rc -ne 0 -or $output -match 'SCRIPT ERROR:|Parse Error') { throw "Godot falhou: $rc" }
             return $output
           }
+          function Run-Godot([string]$arguments, [string]$profile='') { return (Wait-Godot (Start-Godot $arguments $profile)) }
+          $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
           $null = Run-Godot '--headless --path Voxel-Lab --import'
-          $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd'
-          if ($test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK') { throw 'Teste das etapas do laboratorio nao passou.' }
-          $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan.gd'
+          $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
+          if ($test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK') { throw 'Teste das etapas do laboratorio nao passou.' }
+          $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan.gd' (Join-Path $testRoot 'lan-unit')
           if ($lan -notmatch 'LAN OK') { throw 'Teste LAN nao passou.' }
-          $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd'
+          $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd' (Join-Path $testRoot 'creatures')
           if ($creatures -notmatch 'CREATURE DRIVE OK') { throw 'Teste de comportamento das criaturas nao passou.' }
-          $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60'
+          $bed = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_drive.gd' (Join-Path $testRoot 'bed')
+          if ($bed -notmatch 'BED DRIVE OK') { throw 'Interacao com cama falhou.' }
+          $biomes = Run-Godot '--headless --path Voxel-Lab --script res://test_biome_drive.gd -- --biomas' (Join-Path $testRoot 'biomes')
+          if ($biomes -notmatch 'BIOME DRIVE OK') { throw 'Isolamento de biomas falhou.' }
+          foreach ($phase in @('phase1','phase2')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_restart.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_restart.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'LAN RESTART OK' -or $g -notmatch 'LAN RESTART OK') { throw 'Teste persistente LAN falhou.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
           $exe = Join-Path $dist 'Clareira-Voxel-Lab.exe'
@@ -167,7 +194,7 @@ jobs:
           if (-not $asset -or $asset.state -ne 'uploaded' -or $asset.size -ne $size -or $asset.digest -ne $digest) { throw 'Asset imutavel inconsistente. Publicacao interrompida.' }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.60' --notes "Protótipo independente commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.61' --notes "Protótipo independente commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
