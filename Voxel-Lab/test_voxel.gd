@@ -121,5 +121,13 @@ func _run() -> void:
 		printerr("VOXEL FAIL: water returns after removing block")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, connected water")
+	var construction := Vector2i(12,12)
+	var cb:=int(game.call("height_at",12,12))+1
+	edits[Vector3i(12,cb,12)]=3
+	game.call("add_tree",construction)
+	if game.get("tree_records").has(construction) or not game.get("suppressed_trees").has(construction) or game.call("block_at",Vector3i(12,cb,12))!=3:
+		printerr("VOXEL FAIL: protect player construction")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, connected water, construction protected")
 	quit(0)
