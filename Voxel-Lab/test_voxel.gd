@@ -36,7 +36,23 @@ func _run() -> void:
 		printerr("VOXEL FAIL: goblin mesh grouping")
 		quit(1)
 		return
-	print("GOBLIN OK: imported mesh, vertex colors and articulated movement")
+	if not game.call("damage_goblin",20) or int(game.get("goblin_health"))!=80:
+		printerr("VOXEL FAIL: goblin damage")
+		quit(1)
+		return
+	if not game.call("damage_goblin",80) or int(game.get("goblin_health"))!=0 or goblin.visible:
+		printerr("VOXEL FAIL: goblin defeat")
+		quit(1)
+		return
+	game.call("goblin_reset")
+	game.set("stone_count",1)
+	var occupied:=Vector3i(floori(goblin.position.x),floori(goblin.position.y+.25),floori(goblin.position.z))
+	if game.call("place_block",occupied,3) or int(game.get("stone_count"))!=1:
+		printerr("VOXEL FAIL: placement inside goblin")
+		quit(1)
+		return
+	game.set("stone_count",0)
+	print("GOBLIN OK: imported mesh, colors, movement, combat and occupied block protection")
 	var chunks: Dictionary = game.get("chunks")
 	if chunks.size()!=49:
 		printerr("VOXEL FAIL: chunk count")
