@@ -30,5 +30,28 @@ func _run() -> void:
 		printerr("VOXEL FAIL: walking/running speed")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5")
+	if not game.call("place_block",stone,3) or game.call("block_at",stone)!=3 or game.get("stone_count")!=0:
+		printerr("VOXEL FAIL: building/inventory")
+		quit(1)
+		return
+	if game.call("place_block",stone+Vector3i.UP,3):
+		printerr("VOXEL FAIL: infinite inventory")
+		quit(1)
+		return
+	if game.call("dig_block",stone)!=3 or game.get("stone_count")!=1:
+		printerr("VOXEL FAIL: recover placed block")
+		quit(1)
+		return
+	var updater: Node = game.get("updater")
+	var release := {"tag_name":"laboratorio-voxel-escavavel","body":"commit "+"a".repeat(40),"assets":[{"name":"Clareira-Voxel-Lab-Windows.zip","browser_download_url":"https://github.com/clebertressi88/clareira-dos-goblins/releases/download/laboratorio-voxel-escavavel/Clareira-Voxel-Lab-Windows.zip","size":10000000,"digest":"sha256:"+"b".repeat(64)}]}
+	if not updater.call("_parse_release",release) or game.get("pause_panel").visible:
+		printerr("VOXEL FAIL: isolated updater/menu")
+		quit(1)
+		return
+	release["tag_name"]="jogo-windows"
+	if updater.call("_parse_release",release):
+		printerr("VOXEL FAIL: wrong release")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater")
 	quit(0)
