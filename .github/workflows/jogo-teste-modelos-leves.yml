@@ -1,7 +1,7 @@
-name: Jogo completo modelos leves (teste isolado)
+name: Jogo completo modelos leves e paredes rusticas
 on:
   push:
-    branches: [teste/jogo-completo-modelos-leves]
+    branches: [teste/jogo-modelos-leves-rustico]
     paths: ['.github/workflows/jogo-teste-modelos-leves.yml']
   workflow_dispatch:
 permissions:
@@ -209,11 +209,11 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $g),$gt,(New-Object Text.UTF8Encoding($false)))
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $w),$wt,(New-Object Text.UTF8Encoding($false)))
           $project = 'Projeto-Godot/project.godot'
-          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Modelos Leves"')
+          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Modelos Leves Rustico"')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $project),$p,(New-Object Text.UTF8Encoding($false)))
           # Do not let this experimental executable update itself to the regular release.
           $updater = 'Projeto-Godot/game_updater.gd'
-          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-modelos-leves-windows')
+          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-modelos-leves-rustico-windows')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $updater),$u,(New-Object Text.UTF8Encoding($false)))
           $smoke = @'
           extends SceneTree
@@ -320,10 +320,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = 'jogo-teste-modelos-leves-windows'
+          $tag = 'jogo-teste-modelos-leves-rustico-windows'
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - Jogo completo de teste com modelos leves' --notes 'Build experimental Windows, com goblins e lobo reduzidos. Usa saves separados. FPS real ainda precisa ser medido.'
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - Jogo experimental com modelos leves e paredes rusticas' --notes 'Build experimental Windows, com goblins e lobo reduzidos. Usa saves separados. FPS real ainda precisa ser medido.'
             if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar release experimental.' }
           }
           gh release upload $tag Clareira-dos-Goblins-Windows.zip --clobber
