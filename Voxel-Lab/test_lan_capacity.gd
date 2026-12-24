@@ -181,6 +181,59 @@ func run() -> void:
 		if not check(not guest.game.torch_cells.has(torch) and guest.game.changes.get(torch)==0,"shared extinguish synchronized"): return
 	first.request_block(true,torch,32)
 	await create_timer(.25).timeout
+	# Door and gate use real reliable RPCs and one authoritative stock delta.
+	if not check(host_lan._stock_add(zico_id,10,8) and host_lan._stock_add(zico_id,11,4),"door/gate fixture materials"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_craft([10,10,0,10,10,0,10,10,0])
+	await create_timer(.25).timeout
+	first.request_craft([11,10,11,11,10,11,0,0,0])
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(24)==1 and first.game.inventory.get(27)==1,"door and gate crafted by host"): return
+	var door:=Vector3i(3,0,0)
+	var top:=door+Vector3i.UP
+	var gate:=Vector3i(2,0,1)
+	first.game.player.rotation.y=PI*.5
+	await create_timer(.25).timeout
+	first.request_block(true,door,24)
+	await create_timer(.25).timeout
+	first.request_block(true,gate,27)
+	await create_timer(.25).timeout
+	if not check(not first.game.inventory.has(24) and not first.game.inventory.has(27),"each structure consumed once"): return
+	var turn:=int(host_lan.orientations.get(door,-1))
+	if not check(turn>=0 and turn!=0 and host_lan.orientations.get(top)==turn,"paired door orientation"): return
+	for guest in guests:
+		if not check(guest.game.changes.get(door)==24 and guest.game.changes.get(top)==33 and guest.game.changes.get(gate)==27 and guest.orientations.get(top)==turn,"door/gate and orientation replicate"): return
+	guests[1].request_toggle(top)
+	await create_timer(.25).timeout
+	guests[1].request_toggle(gate)
+	await create_timer(.25).timeout
+	for guest in guests:
+		if not check(guest.game.changes.get(door)==25 and guest.game.changes.get(top)==34 and guest.game.changes.get(gate)==28,"guest opens both structures for all"): return
+	# Closing must not trap another player.
+	var intruder: Node=guests[2]
+	var prior_pos:Vector3=intruder.game.player.position
+	intruder.game.player.position=Vector3(door)+Vector3(.5,0,.5)
+	await create_timer(.25).timeout
+	first.request_toggle(door)
+	await create_timer(.25).timeout
+	if not check(host.changes.get(door)==25,"cannot close door on another player"): return
+	intruder.game.player.position=prior_pos
+	await create_timer(.25).timeout
+	first.request_toggle(door)
+	await create_timer(.25).timeout
+	if not check(host.changes.get(door)==24 and host.changes.get(top)==33,"safe closing works"): return
+	first.request_block(false,top,33)
+	guests[1].request_block(false,door,24)
+	await create_timer(.4).timeout
+	var returned:=0
+	for guest in guests: returned+=int(guest.game.inventory.get(24,0))
+	if not check(returned==1 and host.changes.get(top)==0 and host.changes.get(door)==0,"breaking either half returns one item only"): return
+	if not check(host_lan._stock_add(zico_id,24,1),"fixture replacement"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_block(true,door,24)
+	await create_timer(.25).timeout
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
@@ -208,6 +261,7 @@ func run() -> void:
 	if not check(restored.ready_for_play and restored.device_identity==identity and int(restored.game.inventory.get(2,0))==stock_before and host_lan.participant_names.get(restored_id)=="Zico" and int(host_lan.participant_slots.get(restored_id))==zico_slot,"stable identity, stock, nickname and preferred color/slot after reconnect"): return
 	if not check(host_lan.save_now(),"save eight-player map"): return
 	if not check(restored.game.changes.get(fence)==26 and restored.game.torch_cells.has(torch),"reconnect receives construction and light"): return
+	if not check(restored.game.changes.get(door)==24 and restored.game.changes.get(top)==33 and restored.game.changes.get(gate)==28 and restored.orientations.get(top)==host_lan.orientations.get(top),"reconnect receives both structures and orientation"): return
 	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
 	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
 	for guest in guests:
@@ -218,6 +272,10 @@ func run() -> void:
 	host_lan.discovery.stop_advertising()
 	for name in DirAccess.get_files_at("user://"):
 		if name.begins_with(test_prefix.trim_prefix("user://")): DirAccess.remove_absolute(ProjectSettings.globalize_path("user://"+name))
+	var malformed:Dictionary=data.duplicate(true)
+	malformed["orientations"]=[]
+	if not check(not STORE.valid_world(malformed),"save rejects unpaired or unoriented structure"): return
+	print("LAN DOOR GATE OK: recipes, paired edits, opening, occupancy, no duplicate, persistent orientations")
 	print("LAN CONSTRUCTION OK: recipes, stock, fence and torch synchronize, recover after reconnect")
 	print("LAN CAPACITY OK: eight real ENet players; ninth excluded; distinct labels/colors; Zico reconnect; authority and discovery capacity/expiry")
 	quit(0)
