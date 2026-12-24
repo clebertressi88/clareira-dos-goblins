@@ -149,7 +149,7 @@ jobs:
           $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan.gd' (Join-Path $testRoot 'lan-unit')
           if ($lan -notmatch 'LAN OK') { throw 'Teste LAN nao passou.' }
           $lanCapacity = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_capacity.gd' (Join-Path $testRoot 'lan-capacity')
-          if ($lanCapacity -notmatch 'LAN DOOR GATE OK' -or $lanCapacity -notmatch 'LAN CONSTRUCTION OK' -or $lanCapacity -notmatch 'LAN CAPACITY OK') { throw 'Capacidade de oito jogadores falhou.' }
+          if ($lanCapacity -notmatch 'LAN CHEST OK' -or $lanCapacity -notmatch 'LAN DOOR GATE OK' -or $lanCapacity -notmatch 'LAN CONSTRUCTION OK' -or $lanCapacity -notmatch 'LAN CAPACITY OK') { throw 'Capacidade de oito jogadores falhou.' }
           $lanMenu = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_menu.gd' (Join-Path $testRoot 'lan-menu')
           if ($lanMenu -notmatch 'LAN MENU OK') { throw 'Menu e busca de LAN falharam.' }
           $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd' (Join-Path $testRoot 'creatures')
@@ -187,7 +187,7 @@ jobs:
           $tag = 'laboratorio-voxel-escavavel'
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Reino Goblin 0.1.68' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Reino Goblin 0.1.69' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
             if ($LASTEXITCODE -ne 0) { throw 'Erro ao criar release.' }
           }
           $immutable = "Clareira-Voxel-Lab-Windows-$env:GITHUB_SHA.zip"
@@ -208,7 +208,7 @@ jobs:
           if (-not $asset -or $asset.state -ne 'uploaded' -or $asset.size -ne $size -or $asset.digest -ne $digest) { throw 'Asset imutavel inconsistente. Publicacao interrompida.' }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Reino Goblin 0.1.68' --notes "Reino Goblin commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Reino Goblin 0.1.69' --notes "Reino Goblin commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
