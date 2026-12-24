@@ -84,7 +84,7 @@ var sapling_count := 0
 var slot_items: Array[int]=[GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE]
 var inventory_open := false
 var inventory_panel: PanelContainer
-var inventory_items: VBoxContainer
+var inventory_items: GridContainer
 var inventory_slot: OptionButton
 var planted_origins: Dictionary = {}
 var plantings: Dictionary = {}
@@ -899,7 +899,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.27"
+	title.text="Clareira Voxel 0.1.28"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -951,7 +951,11 @@ func make_inventory(root: Control) -> void:
 	inventory_slot=OptionButton.new()
 	for i in range(1,7): inventory_slot.add_item("Espaço %d" % i,i)
 	box.add_child(inventory_slot)
-	inventory_items=VBoxContainer.new()
+	inventory_items=GridContainer.new()
+	inventory_items.columns=4
+	inventory_items.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
+	inventory_items.add_theme_constant_override("h_separation",8)
+	inventory_items.add_theme_constant_override("v_separation",6)
 	box.add_child(inventory_items)
 	var close:=Button.new()
 	close.text="Voltar (E)"
@@ -965,10 +969,27 @@ func refresh_inventory() -> void:
 		child.queue_free()
 	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING]:
 		if stock(item)<=0: continue
-		var button:=Button.new()
-		button.text="%s × %d" % [item_name(item),stock(item)]
+		add_inventory_circle(item,stock(item))
+	while inventory_items.get_child_count()<12:
+		add_inventory_circle(0,0)
+
+func add_inventory_circle(item: int, amount: int) -> void:
+	var button:=Button.new()
+	button.custom_minimum_size=Vector2(86,78)
+	button.flat=true
+	button.focus_mode=Control.FOCUS_NONE
+	if item>0:
+		button.tooltip_text="%s × %d" % [item_name(item),amount]
 		button.pressed.connect(_assign_inventory_item.bind(item))
-		inventory_items.add_child(button)
+	else:
+		button.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	inventory_items.add_child(button)
+	var icon: Control=HOTBAR.new()
+	button.add_child(icon)
+	icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	icon.call("set_atlas",material.albedo_texture)
+	icon.call("set_inventory_icon",item,amount)
 
 func _assign_inventory_item(item: int) -> void:
 	assign_slot(inventory_slot.get_selected_id(),item)
@@ -1168,7 +1189,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.27"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.28"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1495,7 +1516,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.27\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.28\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
