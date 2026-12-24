@@ -40,6 +40,7 @@ func run() -> void:
 		return
 	var host_cell:=Vector3i(1,int(game.call("height_at",1,0)),0)
 	var guest_cell:=Vector3i(4,int(game.call("height_at",4,3)),3)
+	var chest_cell:=Vector3i(-2,int(game.call("height_at",-2,0))+1,0)
 	var door_cell:=Vector3i(2,int(game.call("height_at",2,0))+1,0)
 	var guest_pose:=Vector3(3.5,float(game.call("height_at",3,3))+1.05,3.5)
 	for i in range(200):
@@ -79,6 +80,22 @@ func run() -> void:
 				fail("door opening in actual host")
 				return
 			game.get("player").rotation.y=0.0
+			await create_timer(.2).timeout
+			if not bool(lan.call("_stock_add",1,30,1)) or not bool(lan.call("_stock_add",1,5,4)):
+				fail("chest fixture stock")
+				return
+			lan.call("_send_stock",1)
+			lan.call("request_block",true,chest_cell,30)
+			await create_timer(.2).timeout
+			game.call("open_storage",chest_cell,30)
+			var choices:OptionButton=game.get("storage_select")
+			for i in range(choices.item_count):
+				if choices.get_item_id(i)==5: choices.select(i)
+			game.call("storage_action",1)
+			game.call("set_inventory",false)
+			if int(lan.get("shared_chests").get(chest_cell,{}).get(5,0))!=4 or game.call("stock",5)!=0:
+				fail("actual chest storage panel deposit failed")
+				return
 			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
@@ -128,6 +145,9 @@ func run() -> void:
 		if game.call("block_at",door_cell)!=25 or game.call("block_at",door_cell+Vector3i.UP)!=34 or int(game.get("structure_orientation").get(door_cell,-1))<0 or game.get("structure_orientation").get(door_cell)!=game.get("structure_orientation").get(door_cell+Vector3i.UP):
 			fail("open door or orientation lost after actual host restart")
 			return
+		if game.call("block_at",chest_cell)!=30 or int(game.get("chest_contents").get(chest_cell,{}).get(5,[0,[]])[0])!=4:
+			fail("actual chest contents lost after host restart")
+			return
 		if int(game.call("stock",1))<1:
 			fail("own inventory lost after restart")
 			return
@@ -162,5 +182,5 @@ func run() -> void:
 	if not host and FileAccess.file_exists(HOST):
 		fail("guest wrote host world save")
 		return
-	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, edits, open door and orientation, identity, stock, profile and solo sentinel")
+	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, shared chest, edits, open door and orientation, identity, stock, profile and solo sentinel")
 	quit(0)
