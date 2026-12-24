@@ -29,7 +29,7 @@ function Write-Status([string]$Text) {
 $extract = $null
 $backup = $GameExe + '.backup'
 try {
-    Write-Status 'Iniciando instalacao do Clareira Voxel Lab.'
+    Write-Status 'Iniciando instalacao do Reino Goblin.'
     if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) { throw 'ZIP de atualizacao nao encontrado.' }
     if (-not (Test-Path -LiteralPath $GameExe -PathType Leaf)) { throw 'Executavel atual nao encontrado.' }
     if ((Split-Path -Leaf $GameExe) -ne 'Clareira-Voxel-Lab.exe') { throw 'Nome de executavel inesperado.' }
@@ -345,7 +345,7 @@ func download_and_install() -> void:
 		return
 	var game_path := OS.get_executable_path()
 	if game_path.get_file().to_lower()!="clareira-voxel-lab.exe":
-		_set_phase("error","Para atualizar, execute o Clareira-Voxel-Lab.exe instalado, não o editor Godot.")
+		_set_phase("error","Para atualizar, execute o Reino Goblin instalado (Clareira-Voxel-Lab.exe), não o editor Godot.")
 		return
 	if not _valid_hex(asset_sha256,64) or asset_size<=0:
 		_set_phase("error","Informações da atualização inválidas; consulte novamente.")
