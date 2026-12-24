@@ -710,23 +710,44 @@ func collect_water(p: Vector3i) -> bool:
 	hit_text="Balde cheio!"
 	return true
 
-func place_water(p: Vector3i) -> bool:
-	if water_bucket_count<=0 or solid_at(p)!=AIR or p.y<=MIN_Y or p.y>MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z:
-		return false
-	if custom_water_sources.has(p) or is_natural_water_source(p): return false
-	if custom_water_sources.size()>=32:
-		hit_text="Limite de 32 fontes de teste. Recolha uma antes."
-		return false
-	custom_water_sources[p]=true
+func empty_water_bucket() -> void:
 	water_bucket_count-=1
 	bucket_count+=1
 	assign_slot(selected,ITEM_BUCKET)
+	hit_text="Balde esvaziado!"
+
+func place_water(p: Vector3i) -> bool:
+	if water_bucket_count<=0 or solid_at(p)!=AIR or p.y<=MIN_Y or p.y>MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z:
+		return false
+	# Pouring into a source already full is valid; it consumes the carried water.
+	if custom_water_sources.has(p) or is_natural_water_source(p):
+		empty_water_bucket()
+		return true
+	if custom_water_sources.size()>=32:
+		if block_at(p)==WATER:
+			empty_water_bucket()
+			return true
+		hit_text="Limite de 32 fontes de teste. Recolha uma antes."
+		return false
+	custom_water_sources[p]=true
+	empty_water_bucket()
 	var dirty: Dictionary={}
 	recompute_water(dirty)
 	for key: Vector2i in dirty:
 		if chunks.has(key): build_water_sector(key)
 	hit_text="Água colocada!"
 	return true
+
+func pour_water_in_view() -> bool:
+	var origin:=camera.global_position
+	var direction: Vector3=-camera.global_transform.basis.z
+	for i in range(1,101):
+		var pos:=origin+direction*(float(i)*.05)
+		var p:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+		if solid_at(p)!=AIR: break
+		if block_at(p)==WATER and in_water(pos):
+			return place_water(p)
+	return false
 
 func pick_water_in_view() -> bool:
 	var origin:=camera.global_position
@@ -1321,7 +1342,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.52"
+	title.text="Clareira Voxel 0.1.53"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1922,7 +1943,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.52"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.53"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2720,6 +2741,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_BUCKET:
 			pick_water_in_view()
 			return
+		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_WATER_BUCKET:
+			var tick:=Engine.get_physics_frames()
+			if tick==last_place_tick: return
+			if pour_water_in_view():
+				last_place_tick=tick
+				return
 		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_APPLE:
 			eat_apple()
 			return
@@ -2762,7 +2789,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.52 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.53 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % sword_durability[0]
