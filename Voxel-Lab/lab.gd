@@ -43,6 +43,8 @@ var grass_timer := 0.0
 var health := 100
 var fall_tracking := false
 var edge_anchor := false
+var last_edge_safe := Vector3.ZERO
+var edge_safe_valid := false
 var fall_origin := 0.0
 var hit_flash := 0.0
 var grass_queue: Array[Vector3i] = []
@@ -75,6 +77,12 @@ var dirt_count := 0
 var grass_count := 0
 var wood_count := 0
 var leaf_count := 0
+var apple_count := 0
+var apple_drops: Dictionary = {}
+var apple_nodes: Dictionary = {}
+var next_apple_id := 1
+var apple_mesh := SphereMesh.new()
+var apple_material := StandardMaterial3D.new()
 var swimming := false
 var look_pitch := 0.0
 var mesh_ms := 0.0
@@ -158,6 +166,62 @@ func queue_tree_decay(pos: Vector2i) -> void:
 			decay_marked[p]=true
 			decay_queue.append(p)
 
+func maybe_drop_apple(p: Vector3i) -> void:
+	if absi(hash(p))%9==0: drop_apple(p)
+
+func drop_apple(p: Vector3i) -> void:
+	apple_drops[next_apple_id]=Vector3(p)+Vector3(.5,.65,.5)
+	next_apple_id+=1
+
+func apple_rest_y(pos: Vector3) -> float:
+	for y in range(floori(pos.y-.2),MIN_Y-1,-1):
+		if solid_at(Vector3i(floori(pos.x),y,floori(pos.z)))!=AIR:
+			return float(y)+1.2
+	return float(MIN_Y)+1.2
+
+func update_apples(dt: float) -> void:
+	for id: int in apple_drops.keys():
+		var pos: Vector3=apple_drops[id]
+		var key := sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
+		if not chunks.has(key):
+			if apple_nodes.has(id):
+				apple_nodes[id].queue_free()
+				apple_nodes.erase(id)
+			continue
+		pos.y=move_toward(pos.y,apple_rest_y(pos),dt*4.5)
+		apple_drops[id]=pos
+		if player.position.distance_to(pos)<1.35 or (player.position+Vector3(0,.8,0)).distance_to(pos)<1.2:
+			apple_count+=1
+			apple_drops.erase(id)
+			if apple_nodes.has(id):
+				apple_nodes[id].queue_free()
+				apple_nodes.erase(id)
+			hit_text="Coletou maçã!"
+			continue
+		var node: MeshInstance3D
+		if apple_nodes.has(id): node=apple_nodes[id]
+		else:
+			node=MeshInstance3D.new()
+			node.mesh=apple_mesh
+			node.material_override=apple_material
+			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(node)
+			apple_nodes[id]=node
+		node.position=pos
+
+func eat_apple() -> bool:
+	if apple_count<=0:
+		hit_text="Sem maçãs."
+		return false
+	if health>=100:
+		hit_text="Vida cheia."
+		return false
+	apple_count-=1
+	health=mini(100,health+20)
+	hit_text="Comeu uma maçã."
+	update_health()
+	return true
+
 func advance_decay(dt: float) -> void:
 	if decay_queue.is_empty(): return
 	decay_timer+=dt
@@ -167,6 +231,7 @@ func advance_decay(dt: float) -> void:
 	decay_marked.erase(p)
 	if not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES:
 		changes[p]=AIR
+		maybe_drop_apple(p)
 		rebuild_around(p)
 
 func selected_material() -> int:
@@ -235,6 +300,9 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 		draining.clear()
 		flooded=next_water.duplicate()
 		water_level=levels.duplicate()
+		for p: Vector3i in flooded:
+			var below:=p+Vector3i.DOWN
+			if solid_at(below)==GRASS: changes[below]=DIRT
 		return
 	var retained: Dictionary={}
 	for p: Vector3i in flooded:
@@ -266,12 +334,17 @@ func advance_water(dt: float) -> void:
 	if water_timer<.18: return
 	water_timer=0.0
 	var dirty: Dictionary={}
+	var terrain_dirty: Dictionary={}
 	for i in range(3):
 		if pending_fill.is_empty(): break
 		var p: Vector3i=pending_fill.pop_front()
 		if water_target.has(p) and solid_at(p)==AIR:
 			flooded[p]=true
 			water_level[p]=target_levels.get(p,0)
+			var below:=p+Vector3i.DOWN
+			if solid_at(below)==GRASS:
+				changes[below]=DIRT
+				terrain_dirty[sector_at(below)]=true
 			dirty[sector_at(p)]=true
 			for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 				dirty[sector_at(p+n)]=true
@@ -284,12 +357,15 @@ func advance_water(dt: float) -> void:
 			draining.erase(p)
 			flooded.erase(p)
 			water_level.erase(p)
+			grass_after_edit(p)
 		else: draining[p]=progress
 		dirty[sector_at(p)]=true
 		for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 			dirty[sector_at(p+n)]=true
 	for key: Vector2i in dirty:
-		if chunks.has(key): build_water_sector(key)
+		if chunks.has(key):
+			if terrain_dirty.has(key): build_sector(key)
+			else: build_water_sector(key)
 
 func sector_at(p: Vector3i) -> Vector2i:
 	return Vector2i(floori(float(p.x)/SIZE),floori(float(p.z)/SIZE))
@@ -503,7 +579,8 @@ func consider_grass(p: Vector3i) -> void:
 func grass_after_edit(p: Vector3i) -> void:
 	# Covering grass with any solid makes it plain soil.
 	var below := p+Vector3i.DOWN
-	if solid_at(below)==GRASS and solid_at(p)!=AIR:
+	if solid_at(p)==GRASS and block_at(p+Vector3i.UP)==WATER: changes[p]=DIRT
+	if solid_at(below)==GRASS and block_at(p)!=AIR:
 		changes[below]=DIRT
 	# Consider newly exposed dirt, new dirt placements and nearby grass.
 	for center: Vector3i in [p,below]:
@@ -539,7 +616,9 @@ func dig_block(p: Vector3i) -> int:
 	var kind := block_at(p)
 	if kind in [AIR,BEDROCK,WATER]:
 		return AIR
+	var natural_leaf:=kind==LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES
 	changes[p]=AIR
+	if natural_leaf: maybe_drop_apple(p)
 	grass_after_edit(p)
 	rebuild_around(p)
 	match kind:
@@ -567,8 +646,9 @@ func place_block(p: Vector3i, kind: int) -> bool:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
 	if is_instance_valid(player):
+		var bridge_at_feet := float(p.y)+1.0<=player.position.y+.18
 		var bounds := AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
-		if bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
+		if not bridge_at_feet and bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
 			return false
 	changes[p]=kind
 	grass_after_edit(p)
@@ -720,7 +800,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.23"
+	title.text="Clareira Voxel 0.1.24"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -852,9 +932,13 @@ func save_lab() -> bool:
 	var suppressed: Array = []
 	for pos: Vector2i in suppressed_trees:
 		suppressed.append([pos.x,pos.y])
+	var fruits: Array=[]
+	for id: int in apple_drops:
+		var pos: Vector3=apple_drops[id]
+		fruits.append([id,pos.x,pos.y,pos.z])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count],"health":health}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count],"health":health,"apples":fruits}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -884,17 +968,33 @@ func load_lab() -> void:
 		if counts.size()>=5:
 			wood_count=maxi(0,int(counts[3]))
 			leaf_count=maxi(0,int(counts[4]))
+		if counts.size()>=6: apple_count=maxi(0,int(counts[5]))
+	var fruits: Variant=data.get("apples",[])
+	if fruits is Array:
+		for row in fruits:
+			if row is Array and row.size()==4:
+				var id:=int(row[0])
+				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
+				if id>0 and pos.is_finite():
+					apple_drops[id]=pos
+					next_apple_id=maxi(next_apple_id,id+1)
 
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(player):
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.23"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.24"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	load_lab()
+	apple_mesh.radius=.18
+	apple_mesh.height=.34
+	apple_mesh.radial_segments=10
+	apple_mesh.rings=5
+	apple_material.albedo_color=Color("#c7362b")
+	apple_material.roughness=.7
 	make_trees()
 	recompute_water({},true)
 	for p: Vector3i in changes.keys(): grass_after_edit(p)
@@ -1062,18 +1162,26 @@ func _physics_process(dt: float) -> void:
 	var previous_y := previous_pos.y
 	player.move_and_slide()
 	if cautious:
-		var anchored_pos := Vector3(player.position.x,previous_y,player.position.z)
+		var anchor_y:=float(floori(previous_y-.08))+1.015
+		if absf(anchor_y-previous_y)>.35: anchor_y=previous_y
+		var anchored_pos := Vector3(player.position.x,anchor_y,player.position.z)
 		if has_edge_support(anchored_pos):
 			edge_anchor=true
-			if not player.is_on_floor():
-				player.position=anchored_pos
-				player.velocity.y=0.0
+			edge_safe_valid=true
+			last_edge_safe=anchored_pos
+			player.position=anchored_pos
+			player.velocity.y=0.0
 		else:
-			player.position=previous_pos
+			if edge_safe_valid and has_edge_support(last_edge_safe):
+				player.position=last_edge_safe
+				edge_anchor=true
+			else:
+				player.position=previous_pos
+				edge_anchor=has_edge_support(previous_pos)
 			player.velocity=Vector3.ZERO
-			edge_anchor=has_edge_support(previous_pos)
 	else:
 		edge_anchor=false
+		edge_safe_valid=false
 	var lean := Vector3.ZERO
 	if cautious:
 		var preferred := direction if direction.length_squared()>.001 else player.basis.z
@@ -1102,6 +1210,7 @@ func _physics_process(dt: float) -> void:
 	advance_decay(dt)
 	advance_grass(dt)
 	advance_water(dt)
+	update_apples(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
 		ensure_near(player.position)
@@ -1159,6 +1268,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 			return
+		if event.button_index==MOUSE_BUTTON_RIGHT and selected==6:
+			eat_apple()
+			return
 		var from := camera.global_position
 		var to := from-camera.global_transform.basis.z*5.0
 		var query := PhysicsRayQueryParameters3D.create(from,to,1,[player.get_rid()])
@@ -1180,7 +1292,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.23\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.24\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
-		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
+		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count]))
