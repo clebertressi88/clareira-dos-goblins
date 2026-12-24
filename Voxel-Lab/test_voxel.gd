@@ -448,5 +448,17 @@ func _run() -> void:
 		printerr("VOXEL FAIL: grow planted tree")
 		quit(1)
 		return
+	var planted_record: Dictionary=game.get("tree_records")[Vector2i(12,12)]
+	var live_leaf: Vector3i=planted_record["leaves"][0]
+	game.get("decay_queue").clear()
+	game.get("decay_marked").clear()
+	game.get("decay_queue").append(live_leaf)
+	game.get("decay_marked")[live_leaf]=true
+	game.call("advance_decay",1.4)
+	if game.call("block_at",live_leaf)!=6 or not game.call("tree_has_live_trunk",Vector2i(12,12)):
+		printerr("VOXEL FAIL: stale leaf queue damaged living planted tree")
+		quit(1)
+		return
+	print("TREE OK: live planted canopy protected from stale decay")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
