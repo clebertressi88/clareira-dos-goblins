@@ -114,6 +114,8 @@ var goblin_target := Vector3.ZERO
 var goblin_clock := 0.0
 var goblin_health := 100
 var goblin_hurt_timer := 0.0
+var player_knockback_timer := 0.0
+var player_knockback := Vector3.ZERO
 var goblin_knockback := Vector3.ZERO
 var goblin_palette: StandardMaterial3D
 var goblin_attack_timer := 0.0
@@ -1001,6 +1003,8 @@ func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 	hit_text="%s: %d" % [reason,amount]
 	if health==0:
+		player_knockback_timer=0.0
+		player_knockback=Vector3.ZERO
 		health=100
 		player.position=safe_spawn()
 		ensure_near(player.position)
@@ -1048,7 +1052,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.37"
+	title.text="Clareira Voxel 0.1.38"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1404,7 +1408,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.37"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.38"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1659,6 +1663,15 @@ func damage_goblin(amount: int) -> bool:
 		hit_text="Goblin derrotado!"
 	return true
 
+func goblin_attack_player() -> void:
+	var damage:=10
+	if health>damage:
+		var away:=player.position-goblin.position
+		away.y=0.0
+		player_knockback=away.normalized()*3.1 if away.length_squared()>.001 else goblin.basis.z*3.1
+		player_knockback_timer=.22
+	apply_damage(damage,"Ataque do goblin")
+
 func goblin_clear_attack() -> bool:
 	if goblin.position.distance_to(player.position)>1.8: return false
 	var origin:=goblin.position+Vector3.UP*.9
@@ -1766,7 +1779,7 @@ func advance_goblin(dt: float) -> void:
 		if goblin_attack_timer<=0.0:
 			goblin_attack_timer=1.4
 			goblin_attack_flash=.32
-			apply_damage(10,"Ataque do goblin")
+			goblin_attack_player()
 		if goblin_attack_flash>0 and is_instance_valid(goblin_arms[1]):
 			goblin_arms[1].rotation.x=-1.15*sin(PI*goblin_attack_flash/.32)
 		return
@@ -1805,6 +1818,10 @@ func _physics_process(dt: float) -> void:
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
+	if player_knockback_timer>0.0:
+		player_knockback_timer=maxf(0.,player_knockback_timer-dt)
+		player.velocity.x=player_knockback.x
+		player.velocity.z=player_knockback.z
 	if cautious: player.velocity=safe_edge_velocity(player.position,player.velocity,dt)
 	if swimming:
 		var target_y:=swim_vertical_target(Input.is_physical_key_pressed(KEY_SPACE),Input.is_physical_key_pressed(KEY_SHIFT))
@@ -1975,7 +1992,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.37\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.38\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
