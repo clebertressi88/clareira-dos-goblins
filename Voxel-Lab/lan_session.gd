@@ -1,6 +1,8 @@
 extends Node
 # Private, host-authoritative two-player LAN. No UPnP, relay or solo save access.
 const STORE = preload("res://lan_store.gd")
+const DISCOVERY = preload("res://lan_discovery.gd")
+var discovery: Node
 const PORT := 24863
 const PROTOCOL := 2
 const BLOCKS := STORE.BLOCKS
@@ -130,6 +132,10 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	if host:
 		ready_for_play=true
 		status="LAN: mundo %s em %s:%d | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,"ligado" if pvp else "desligado"]
+		discovery=DISCOVERY.new()
+		add_child(discovery)
+		discovery.call("start_advertising",address,pvp)
+		discovery.call("set_available",true)
 	else:
 		status="LAN: conectando a %s:%d" % [address,PORT]
 	return true
@@ -298,6 +304,7 @@ func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 func _process(dt: float) -> void:
 	if not is_instance_valid(game) or not is_instance_valid(game.player): return
 	if hosting:
+		if is_instance_valid(discovery): discovery.call("set_available",ready_for_play and participants.size()<2 and pending_peers.is_empty())
 		for id: int in pending_peers.keys():
 			if Time.get_ticks_msec()-int(pending_peers[id])>10000:
 				pending_peers.erase(id)
