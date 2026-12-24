@@ -236,10 +236,12 @@ func _run() -> void:
 		quit(1)
 		return
 	edits[Vector3i(50,20,50)]=3
-	var stopped: Vector3=game.call("safe_edge_velocity",Vector3(50.95,21.05,50.5),Vector3(2,0,0),.1)
-	if absf(stopped.x)>.001 or not game.call("crossed_water",Vector3(-9.5,20,-6.5),Vector3(-9.5,-2.5,-6.5)):
+	var stopped: Vector3=game.call("safe_edge_velocity",Vector3(51.1,21.05,50.5),Vector3(2,0,0),.1)
+	var allowed: Vector3=game.call("safe_edge_velocity",Vector3(50.95,21.05,50.5),Vector3(2,0,0),.1)
+	var lean: Vector3=game.call("edge_lean_for",Vector3(51.1,21.05,50.5),Vector3.RIGHT)
+	if absf(stopped.x)>.001 or allowed.x<1.9 or lean.x<.2 or not game.call("crossed_water",Vector3(-9.5,20,-6.5),Vector3(-9.5,-2.5,-6.5)):
 		printerr("VOXEL FAIL: edge safety or water cushioning")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, water cushion")
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion")
 	quit(0)
