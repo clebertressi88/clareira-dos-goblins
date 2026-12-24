@@ -112,6 +112,12 @@ var target_text := "—"
 var goblin: CharacterBody3D
 var goblin_target := Vector3.ZERO
 var goblin_clock := 0.0
+var goblin_health := 100
+var goblin_attack_timer := 0.0
+var goblin_player_hit_timer := 0.0
+var goblin_attack_flash := 0.0
+var goblin_respawn_timer := 0.0
+var goblin_chasing := false
 var goblin_rethink := 0.0
 var goblin_head: Node3D
 var goblin_arms: Array[Node3D] = []
@@ -879,6 +885,9 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		var bounds := AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
 		if not bridge_at_feet and bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
 			return false
+	if is_instance_valid(goblin) and goblin_health>0:
+		var npc_bounds:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
+		if npc_bounds.intersects(AABB(Vector3(p),Vector3.ONE)): return false
 	changes[p]=kind
 	grass_after_edit(p)
 	match kind:
@@ -950,10 +959,13 @@ func make_texture() -> ImageTexture:
 
 func update_target() -> void:
 	var origin := camera.global_position
-	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,5,[player.get_rid()])
+	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,7,[player.get_rid()])
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	target_text="—"
 	if not hit.is_empty():
+		if hit.collider==goblin:
+			target_text="Goblin %d/100" % goblin_health
+			return
 		if hit.collider.has_meta("sapling_cell"):
 			target_text="Muda plantada"
 			return
@@ -979,12 +991,12 @@ func safe_spawn() -> Vector3:
 func fall_damage(distance: float) -> int:
 	return maxi(0,roundi(distance)-3)*10
 
-func apply_damage(amount: int) -> void:
+func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if amount<=0: return
 	health=maxi(0,health-amount)
 	hit_flash=.55
 	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
-	hit_text="Dano de queda: %d" % amount
+	hit_text="%s: %d" % [reason,amount]
 	if health==0:
 		health=100
 		player.position=safe_spawn()
@@ -1032,7 +1044,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.33"
+	title.text="Clareira Voxel 0.1.34"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1323,7 +1335,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.33"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.34"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1526,18 +1538,82 @@ func setup_goblin() -> void:
 	goblin_target=goblin.position
 	goblin_rethink=0
 
+func goblin_reset() -> void:
+	goblin.position=goblin_spawn()
+	goblin_target=goblin.position
+	goblin.velocity=Vector3.ZERO
+	goblin_rethink=0.0
+	goblin_health=100
+	goblin_respawn_timer=0.0
+	goblin_attack_timer=1.0
+	goblin.collision_layer=2
+	goblin.visible=true
+
+func damage_goblin(amount: int) -> bool:
+	if goblin_health<=0 or amount<=0: return false
+	goblin_health=maxi(0,goblin_health-amount)
+	hit_text="Goblin: %d/100" % goblin_health
+	if goblin_health==0:
+		goblin.visible=false
+		goblin.collision_layer=0
+		goblin.velocity=Vector3.ZERO
+		goblin_respawn_timer=15.0
+		hit_text="Goblin derrotado!"
+	return true
+
+func goblin_clear_attack() -> bool:
+	if goblin.position.distance_to(player.position)>1.8: return false
+	var origin:=goblin.position+Vector3.UP*.9
+	var end:=player.position+Vector3.UP*.9
+	var q:=PhysicsRayQueryParameters3D.create(origin,end,1,[player.get_rid(),goblin.get_rid()])
+	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
+
+func goblin_next_steps(base: Vector3i) -> Array[Vector3i]:
+	var result: Array[Vector3i]=[]
+	for d: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
+		for height in [0,1,-1]:
+			var q:=base+d+Vector3i.UP*int(height)
+			if not chunks.has(sector_at(q)) or not goblin_ground(q): continue
+			if height==1 and block_at(base+Vector3i.UP*3)!=AIR: continue
+			result.append(q)
+			break
+	return result
+
 func goblin_choose_destination() -> void:
 	var base:=Vector3i(floori(goblin.position.x),floori(goblin.position.y-.08),floori(goblin.position.z))
-	var dirs: Array[Vector3i]=[Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]
-	dirs.shuffle()
-	for d in dirs:
-		var q:=base+d
-		if not goblin_ground(q) or not chunks.has(sector_at(q)): continue
-		goblin_target=Vector3(q)+Vector3(.5,1.04,.5)
-		goblin_rethink=1.3
-		return
-	goblin_target=goblin.position
-	goblin_rethink=.6
+	if goblin_chasing:
+		var target:=Vector3i(floori(player.position.x),floori(player.position.y-.08),floori(player.position.z))
+		var queue: Array[Vector3i]=[base]
+		var first: Dictionary={}
+		first[base]=base
+		var best:=base
+		var best_dist:=Vector3(base-target).length_squared()
+		var cursor:=0
+		while cursor<queue.size() and cursor<100:
+			var current:=queue[cursor]
+			cursor+=1
+			var dist:=Vector3(current-target).length_squared()
+			if dist<best_dist:
+				best=current
+				best_dist=dist
+			if dist<=1.0: break
+			for q in goblin_next_steps(current):
+				if first.has(q) or maxi(absi(q.x-base.x),absi(q.z-base.z))>6: continue
+				first[q]=q if current==base else first[current]
+				queue.append(q)
+		if best!=base:
+			var step: Vector3i=first[best]
+			goblin_target=Vector3(step)+Vector3(.5,1.04,.5)
+			goblin_rethink=1.0
+			return
+	var nearby_steps:=goblin_next_steps(base)
+	nearby_steps.shuffle()
+	if not nearby_steps.is_empty():
+		goblin_target=Vector3(nearby_steps[0])+Vector3(.5,1.04,.5)
+		goblin_rethink=1.4
+	else:
+		goblin_target=goblin.position
+		goblin_rethink=.6
 
 func animate_goblin(dt: float,walking: bool) -> void:
 	if not is_instance_valid(goblin_head): return
@@ -1554,24 +1630,51 @@ func animate_goblin(dt: float,walking: bool) -> void:
 
 func advance_goblin(dt: float) -> void:
 	if not is_instance_valid(goblin): return
+	goblin_player_hit_timer=maxf(0.0,goblin_player_hit_timer-dt)
+	goblin_attack_timer=maxf(0.0,goblin_attack_timer-dt)
+	goblin_attack_flash=maxf(0.0,goblin_attack_flash-dt)
+	if goblin_health<=0:
+		goblin_respawn_timer-=dt
+		if goblin_respawn_timer<=0.0: goblin_reset()
+		return
 	var nearby:=goblin.position.distance_to(player.position)<36.0
 	goblin.visible=nearby
 	if not nearby: return
 	if goblin.position.y<MIN_Y-8:
-		goblin.position=goblin_spawn()
-		goblin_target=goblin.position
-		goblin.velocity=Vector3.ZERO
-		goblin_rethink=0.0
+		goblin_reset()
+		return
+	var distance:=goblin.position.distance_to(player.position)
+	goblin_chasing=distance<10.0
+	if goblin_chasing and goblin_clear_attack():
+		var facing:=player.position-goblin.position
+		goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(facing.x,facing.z),minf(1.,dt*12.))
+		goblin.velocity.x=0
+		goblin.velocity.z=0
+		goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
+		goblin.move_and_slide()
+		animate_goblin(dt,false)
+		if goblin_attack_timer<=0.0:
+			goblin_attack_timer=1.4
+			goblin_attack_flash=.32
+			apply_damage(10,"Ataque do goblin")
+		if goblin_attack_flash>0 and is_instance_valid(goblin_arms[1]):
+			goblin_arms[1].rotation.x=-1.15*sin(PI*goblin_attack_flash/.32)
+		return
 	goblin_rethink-=dt
 	if goblin_rethink<=0.0 or Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12:
 		goblin_choose_destination()
 	var delta:=goblin_target-goblin.position
+	var target_height:=delta.y
 	delta.y=0.0
 	var moving:=delta.length()>.12
 	var dir:=delta.normalized() if moving else Vector3.ZERO
-	goblin.velocity.x=dir.x*1.2
-	goblin.velocity.z=dir.z*1.2
-	goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
+	var speed:=1.75 if goblin_chasing else 1.2
+	goblin.velocity.x=dir.x*speed
+	goblin.velocity.z=dir.z*speed
+	if moving and target_height>.45 and goblin.is_on_floor():
+		goblin.velocity.y=5.4
+	else:
+		goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
 	if moving: goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(dir.x,dir.z),minf(1.,dt*8.))
 	goblin.move_and_slide()
 	animate_goblin(dt,moving and goblin.get_real_velocity().length()>.15)
@@ -1727,9 +1830,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var from := camera.global_position
 		var to := from-camera.global_transform.basis.z*5.0
-		var query := PhysicsRayQueryParameters3D.create(from,to,5 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
+		var query := PhysicsRayQueryParameters3D.create(from,to,7 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
+			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider==goblin:
+				if from.distance_to(hit.position)<=3.0 and goblin_player_hit_timer<=0.0:
+					if damage_goblin(20): goblin_player_hit_timer=.45
+				return
 			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider.has_meta("sapling_cell"):
 				break_sapling(hit.collider.get_meta("sapling_cell"))
 				return
@@ -1758,7 +1865,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.33\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.34\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
