@@ -172,7 +172,7 @@ func _run() -> void:
 		return
 	var tex: ImageTexture = game.call("make_texture")
 	var img := tex.get_image()
-	if img.get_width()!=256 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+	if img.get_width()!=320 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
@@ -570,5 +570,39 @@ func _run() -> void:
 		quit(1)
 		return
 	print("CLUB OK: 20% drop, worn durability, equipped damage")
+	game.set("plank_count",6)
+	game.set("stick_count",1)
+	game.call("build_craft_grid",false)
+	var cells: Array=game.get("craft_cells")
+	for i in range(4): cells[i]=10
+	if game.call("craft_grid_result")!=Vector2i(15,1):
+		printerr("VOXEL FAIL: 2x2 workbench recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if int(game.get("workbench_count"))!=1 or int(game.get("plank_count"))!=2:
+		printerr("VOXEL FAIL: workbench ingredients")
+		quit(1)
+		return
+	var bench_cell:=Vector3i(26,20,20)
+	if not game.call("place_block",bench_cell,15) or game.call("block_at",bench_cell)!=15 or game.call("dig_block",bench_cell)!=15:
+		printerr("VOXEL FAIL: place and recover workbench")
+		quit(1)
+		return
+	game.call("build_craft_grid",true)
+	cells=game.get("craft_cells")
+	cells[1]=10
+	cells[4]=10
+	cells[7]=11
+	if game.call("craft_grid_result")!=Vector2i(16,1):
+		printerr("VOXEL FAIL: 3x3 wood sword recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if int(game.call("stock",16))!=1 or int(game.get("plank_count"))!=0 or int(game.get("stick_count"))!=0:
+		printerr("VOXEL FAIL: craft sword")
+		quit(1)
+		return
+	print("WORKBENCH OK: circular 2x2, placeable bench and 3x3 sword recipe")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
