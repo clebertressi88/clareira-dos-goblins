@@ -9,7 +9,7 @@ permissions:
 jobs:
   lab:
     runs-on: windows-latest # fallback temporario: runner proprio indisponivel
-    timeout-minutes: 15
+    timeout-minutes: 25
     concurrency:
       group: clareira-voxel-lab
       cancel-in-progress: true
@@ -28,6 +28,7 @@ jobs:
       - name: Preparar Godot 4.7.2 Windows e export templates
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $version = '4.7.2'
           $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
           $shared = "C:\ProgramData\ClareiraGodot\$version"
@@ -64,7 +65,10 @@ jobs:
             }
             if (-not (Test-Path $godotExe)) {
               $archive = Join-Path $toolsDir 'godot.zip'
-              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_win64.exe.zip" -OutFile $archive
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
               Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
             }
             if (-not (Test-Path $godotExe)) {
@@ -72,12 +76,21 @@ jobs:
             }
             if (-not (Test-Path $templateExe)) {
               $templateZip = Join-Path $toolsDir 'templates.zip'
-              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_export_templates.tpz" -OutFile $templateZip
-              $extractDir = Join-Path $toolsDir 'template-files'
-              Expand-Archive -Path $templateZip -DestinationPath $extractDir -Force
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
               New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
-              $files = Get-ChildItem $extractDir -Filter 'windows_*_x86_64.exe' -File -Recurse
-              foreach ($file in $files) { Copy-Item $file.FullName (Join-Path $templateDir $file.Name) -Force }
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
             }
           }
           if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
@@ -111,7 +124,11 @@ jobs:
           }
           $null = Run-Godot '--headless --path Voxel-Lab --import'
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd'
-          if ($test -notmatch 'VOXEL LAB OK') { throw 'Teste de escavacao nao passou.' }
+          if ($test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK') { throw 'Teste das etapas do laboratorio nao passou.' }
+          $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan.gd'
+          if ($lan -notmatch 'LAN OK') { throw 'Teste LAN nao passou.' }
+          $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd'
+          if ($creatures -notmatch 'CREATURE DRIVE OK') { throw 'Teste de comportamento das criaturas nao passou.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60'
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
@@ -150,7 +167,7 @@ jobs:
           if (-not $asset -or $asset.state -ne 'uploaded' -or $asset.size -ne $size -or $asset.digest -ne $digest) { throw 'Asset imutavel inconsistente. Publicacao interrompida.' }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.57' --notes "Protótipo independente commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.60' --notes "Protótipo independente commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
