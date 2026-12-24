@@ -1,6 +1,7 @@
 extends SceneTree
 
 const LAN = preload("res://lan_session.gd")
+const STORE = preload("res://lan_store.gd")
 
 class FakeWorld:
 	extends Node3D
@@ -8,10 +9,14 @@ class FakeWorld:
 	var changes: Dictionary={}
 	var chunks: Dictionary={}
 	var inventory: Dictionary={}
+	var crop_growth: Dictionary={}
 	var hit_text: String=""
 	var health:=100
-	func _ready() -> void:
-		add_child(player)
+	var day_clock:=0.0
+	var slots: Array=[1,2,3,5,6,10]
+	var selected:=1
+	var craft_ok:=false
+	func _ready() -> void: add_child(player)
 	func sector_at(_cell: Vector3i) -> Vector2i: return Vector2i.ZERO
 	func ensure_dynamic_tree(_sector: Vector2i) -> void: pass
 	func recompute_water(_dirty: Dictionary,_instant: bool) -> void: pass
@@ -23,9 +28,26 @@ class FakeWorld:
 	func item_name(_kind: int) -> String: return "Terra"
 	func hud_update() -> void: pass
 	func apply_damage(amount: int,_reason: String) -> void: health-=amount
+	func apply_daylight() -> void: pass
+	func safe_spawn() -> Vector3: return Vector3(.5,1,.5)
+	func crop_water_near(_cell: Vector3i) -> bool: return false
+	func lan_render_crops() -> void: pass
+	func lan_capture_profile() -> Dictionary:
+		var p:=player.position
+		return {"pose":[p.x,p.y,p.z,player.rotation.y,0.0],"health":health,"slots":slots.duplicate(),"selected":selected,"inventory":STORE.inventory_rows(inventory)}
+	func lan_restore_profile(record: Dictionary) -> void:
+		var p: Array=record["pose"]
+		player.position=Vector3(p[0],p[1],p[2])
+		player.rotation.y=float(p[3])
+		health=int(record["health"])
+		slots=record["slots"].duplicate()
+		selected=int(record["selected"])
+		lan_apply_inventory(record["inventory"])
+	func lan_apply_inventory(rows: Array) -> void: inventory=STORE.inventory_from_rows(rows)
+	func lan_craft_result(ok: bool,_kind: int,_amount: int) -> void: craft_ok=ok
+	func lan_set_health(hp: int) -> void: health=hp
 
-func _initialize() -> void:
-	run.call_deferred()
+func _initialize() -> void: run.call_deferred()
 
 func check(good: bool,reason: String) -> bool:
 	if good: return true
@@ -34,16 +56,29 @@ func check(good: bool,reason: String) -> bool:
 	return false
 
 func run() -> void:
+	var test_prefix:="user://lan_ci_"+STORE.token()
+	var host_save:=test_prefix+"_host.json"
+	var guest_save:=test_prefix+"_guest.json"
 	if not check(not LAN.private_address("8.8.8.8") and LAN.private_address("192.168.0.8") and LAN.private_address("127.0.0.1"),"private address validation"): return
 	var host:=FakeWorld.new()
 	host.name="TestHost"
 	root.add_child(host)
 	host.player.position=Vector3(.5,1,.5)
 	host.changes[Vector3i(1,0,0)]=3
+	var wood:=Vector3i(2,0,-1)
+	host.changes[wood]=5
+	var grass:=Vector3i.ZERO
+	for x in range(0,5):
+		for z in range(-2,3):
+			var candidate:=Vector3i(x,0,z)
+			if not host.changes.has(candidate) and absi(hash(candidate))%5==0:
+				grass=candidate
+				break
+		if grass!=Vector3i.ZERO: break
+	host.changes[grass]=1
 	var client:=FakeWorld.new()
 	client.name="TestClient"
 	root.add_child(client)
-	client.player.position=Vector3(2.5,1,.5)
 	set_multiplayer(SceneMultiplayer.new(),host.get_path())
 	set_multiplayer(SceneMultiplayer.new(),client.get_path())
 	var host_lan:=LAN.new()
@@ -52,13 +87,15 @@ func run() -> void:
 	var client_lan:=LAN.new()
 	client_lan.name="LAN"
 	client.add_child(client_lan)
-	if not check(host_lan.start(host,true,"127.0.0.1"),"bind explicit loopback"): return
-	if not check(client_lan.start(client,false,"127.0.0.1"),"client connect"): return
+	if not check(host_lan.start(host,true,"127.0.0.1",false,host_save,guest_save),"bind explicit loopback and save"): return
+	if not check(client_lan.start(client,false,"127.0.0.1",false,host_save,guest_save),"client connect and device identity"): return
 	for i in range(60):
 		await create_timer(.1).timeout
 		if client_lan.ready_for_play and host_lan.positions.size()==2 and client_lan.avatars.has(1): break
 	if not check(client_lan.ready_for_play and host_lan.positions.size()==2 and client_lan.avatars.has(1),"real ENet peers and avatar snapshots"): return
 	if not check(client.changes.get(Vector3i(1,0,0))==3,"initial edited world snapshot"): return
+	client.player.position=Vector3(2.5,1,.5)
+	await create_timer(.25).timeout
 	var mine:=Vector3i(1,-1,0)
 	client_lan.request_block(false,mine,2)
 	await create_timer(.25).timeout
@@ -66,11 +103,35 @@ func run() -> void:
 	var place:=Vector3i(2,0,2)
 	client_lan.request_block(true,place,2)
 	await create_timer(.25).timeout
-	if not check(host.changes.get(place)==2 and client.changes.get(place)==2 and client.inventory.get(2)==0,"replicated block placement"): return
+	if not check(host.changes.get(place)==2 and client.changes.get(place)==2 and int(client.inventory.get(2,0))==0,"replicated block placement"): return
 	var extra:=Vector3i(3,0,2)
 	client_lan.request_block(true,extra,2)
 	await create_timer(.25).timeout
 	if not check(not host.changes.has(extra) and not client.changes.has(extra),"no stock duplication"): return
+	client_lan.request_block(false,wood,5)
+	await create_timer(.25).timeout
+	client_lan.request_craft([5,0,0,0])
+	await create_timer(.25).timeout
+	if not check(client.craft_ok and int(client.inventory.get(5,0))==0 and int(client.inventory.get(10,0))==4 and not host.inventory.has(10),"authoritative planks recipe"): return
+	client_lan.request_craft([10,10,10,10])
+	await create_timer(.25).timeout
+	if not check(client.craft_ok and int(client.inventory.get(10,0))==0 and int(client.inventory.get(15,0))==1,"authoritative workbench recipe"): return
+	client_lan.request_craft([5,0,0,0])
+	await create_timer(.25).timeout
+	if not check(not client.craft_ok and int(client.inventory.get(10,0))==0,"reject recipe without ingredients"): return
+	client_lan.request_block(false,grass,1)
+	await create_timer(.25).timeout
+	if not check(int(client.inventory.get(44,0))==1,"grass gives network seed"): return
+	var crop:=Vector3i(4,0,1)
+	client_lan.request_crop(true,crop)
+	await create_timer(.25).timeout
+	if not check(host.crop_growth.has(crop) and client.crop_growth.has(crop) and int(client.inventory.get(44,0))==0,"shared planting"): return
+	host_lan._advance_crops(40.0)
+	await create_timer(.25).timeout
+	if not check(float(client.crop_growth.get(crop,0.0))>=40.0,"host-authoritative crop growth"): return
+	client_lan.request_crop(false,crop)
+	await create_timer(.25).timeout
+	if not check(not host.crop_growth.has(crop) and not client.crop_growth.has(crop) and int(client.inventory.get(44,0))==2 and int(client.inventory.get(45,0))==1,"shared harvest and stock"): return
 	client_lan.request_attack(1)
 	await create_timer(.25).timeout
 	if not check(host.health==100,"PvP off by default"): return
@@ -83,7 +144,31 @@ func run() -> void:
 	host_lan.request_attack(client_id)
 	await create_timer(.25).timeout
 	if not check(client.health==80,"optional host to client PvP"): return
+	client_lan.request_eat()
+	await create_timer(.25).timeout
+	if not check(client.health==100 and int(client.inventory.get(45,0))==0,"authoritative carrot healing"): return
+	client.selected=4
+	client_lan.begin_leave()
+	for i in range(20):
+		await create_timer(.1).timeout
+		if client_lan.leave_finished: break
+	if not check(client_lan.leave_finished and client_lan.leave_ok,"host acknowledged guest save"): return
+	if not check(host_lan.save_now(),"host checkpoint"): return
+	var persisted:=STORE.load_recovery(host_save)
+	var device:=STORE.load_recovery(guest_save,true)
+	var guest_id: String=device.get("data",{}).get("id","")
+	var guest: Dictionary=persisted.get("data",{}).get("profiles",{}).get(guest_id,{})
+	if not check(STORE.valid_profile(guest) and guest["selected"]==4 and STORE.inventory_from_rows(guest["inventory"]).get(15)==1 and guest["pose"][0]==2.5,"persisted guest identity, pose, selection and inventory"): return
+	if not check(FileAccess.file_exists(host_save+".bak"),"host backup exists"): return
+	var corrupt:=FileAccess.open(host_save,FileAccess.WRITE)
+	corrupt.store_string("deliberate test corruption")
+	corrupt.close()
+	var restored:=STORE.load_recovery(host_save)
+	if not check(restored.get("ok",false) and restored.get("source","")==".bak","backup recovery"): return
+	if not check(host_lan.save_now(),"save after corrupt primary, preserve backup"): return
 	host_lan.multiplayer.multiplayer_peer.close()
 	client_lan.multiplayer.multiplayer_peer.close()
-	print("LAN OK: actual two ENet peers, initial world, mining, placement, stock and optional PvP")
+	for name in DirAccess.get_files_at("user://"):
+		if name.begins_with(test_prefix.trim_prefix("user://")): DirAccess.remove_absolute(ProjectSettings.globalize_path("user://"+name))
+	print("LAN OK: real two ENet peers, authoritative stock, basic crafting, cultivation, PvP, persistent profiles and backup recovery")
 	quit(0)
