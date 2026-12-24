@@ -82,6 +82,15 @@ func create_guest(index: int,nickname: String="",suffix: String="") -> Node:
 	worlds.append(game)
 	return manager
 
+# Test fixture walks to the actual grounded loot, then returns to its prior
+# position so the rest of the original construction/PvP assertions stay valid.
+func collect_near(guest: Node,cell: Vector3i) -> void:
+	var prior: Vector3=guest.game.player.position
+	guest.game.player.position=Vector3(cell)+Vector3(.5,.2,.5)
+	await create_timer(1.0).timeout
+	guest.game.player.position=prior
+	await create_timer(.25).timeout
+
 func run() -> void:
 	test_prefix="user://lan_capacity_ci_"+STORE.token()
 	host=FakeWorld.new()
@@ -128,7 +137,12 @@ func run() -> void:
 	for avatar in host_lan.avatars.values():
 		labels[avatar.get_meta("lan_label")]=true
 		var mesh: MeshInstance3D=avatar.get_child(1)
-		colors[mesh.material_override.albedo_color]=true
+		var slot_color: Color=LAN.SLOT_COLORS[int(avatar.get_meta("lan_slot"))-1]
+		var surface_arrays: Array=mesh.mesh.surface_get_arrays(0)
+		var mesh_colors: PackedColorArray=surface_arrays[Mesh.ARRAY_COLOR]
+		var bounds: AABB=mesh.mesh.get_aabb()
+		if not check(mesh.mesh is ArrayMesh and mesh.mesh.get_surface_count()==1 and mesh.material_override.vertex_color_use_as_albedo and slot_color in mesh_colors and mesh_colors.size()>300 and bounds.size.y>1.6 and bounds.size.x>.6 and avatar.get_child(0).shape is CapsuleShape3D,"humanoid mesh, slot color, original collider"): return
+		colors[slot_color]=true
 	if not check(slots.size()==8 and labels.size()==7 and colors.size()==7,"unique slots, avatar labels and colors"): return
 	var zico_id: int=first.multiplayer.get_unique_id()
 	var zico_slot: int=host_lan.participant_slots[zico_id]
@@ -155,7 +169,18 @@ func run() -> void:
 	for guest in guests:
 		var inv: Dictionary=guest.game.inventory
 		total+=int(inv.get(2,0))
-	if not check(total==1 and host.changes.get(mine)==0 and not host.inventory.has(2),"two requests same block grant one item only"): return
+	if not check(total==0 and host.changes.get(mine)==0 and host_lan.ground_item_total==1,"two requests same block create one uncollected material"): return
+	var prior_first: Vector3=first.game.player.position
+	var prior_second: Vector3=guests[1].game.player.position
+	first.game.player.position=Vector3(mine)+Vector3(.5,.2,.5)
+	guests[1].game.player.position=first.game.player.position
+	await create_timer(1.0).timeout
+	first.game.player.position=prior_first
+	guests[1].game.player.position=prior_second
+	await create_timer(.25).timeout
+	total=0
+	for guest in guests: total+=int(guest.game.inventory.get(2,0))
+	if not check(total==1 and host_lan.ground_item_total==0 and not host.inventory.has(2),"concurrent walk pickup grants one item only"): return
 	for guest in guests:
 		if not check(guest.game.changes.get(mine)==0,"edit synchronized to all eight peers"): return
 	# Shared construction: resource use is validated by the host for all peers.
@@ -180,6 +205,7 @@ func run() -> void:
 	if not check(host.torch_cells.has(torch),"shared torch host registered"): return
 	first.request_block(false,torch,32)
 	await create_timer(.25).timeout
+	await collect_near(first,torch)
 	if not check(first.game.inventory.get(32)==4 and not host.torch_cells.has(torch),"torch removes and returns exactly one"): return
 	for guest in guests:
 		if not check(not guest.game.torch_cells.has(torch) and guest.game.changes.get(torch)==0,"shared extinguish synchronized"): return
@@ -230,6 +256,7 @@ func run() -> void:
 	first.request_block(false,top,33)
 	guests[1].request_block(false,door,24)
 	await create_timer(.4).timeout
+	await collect_near(first,door)
 	var returned:=0
 	for guest in guests: returned+=int(guest.game.inventory.get(24,0))
 	if not check(returned==1 and host.changes.get(top)==0 and host.changes.get(door)==0,"breaking either half returns one item only"): return
@@ -273,8 +300,10 @@ func run() -> void:
 	host.changes[coal]=40
 	first.request_block(false,ore,41)
 	await create_timer(.25).timeout
+	await collect_near(first,ore)
 	first.request_block(false,coal,40)
 	await create_timer(.25).timeout
+	await collect_near(first,coal)
 	if not check(first.game.inventory.get(41)==1 and first.game.inventory.get(40)==1,"ore mining exact inventory"): return
 	if not check(host_lan._stock_add(zico_id,3,8),"furnace fixture stone"): return
 	host_lan._send_stock(zico_id)
@@ -347,6 +376,7 @@ func run() -> void:
 		if not check(guest.game.changes.get(slab)==48 and guest.game.changes.get(roof)==49 and guest.orientations.get(roof)==host_lan.orientations.get(roof),"slab and roof, including orientation, synced"): return
 	first.request_block(false,roof,49)
 	await create_timer(.25).timeout
+	await collect_near(first,roof)
 	if not check(first.game.inventory.get(49)==3 and not host_lan.orientations.has(roof),"roof break returns correct item"): return
 	first.request_block(true,roof,49)
 	await create_timer(.25).timeout
@@ -365,6 +395,7 @@ func run() -> void:
 		if not check(guest.game.changes.get(sign_cell)==57 and guest.shared_signs.get(sign_cell)=="Casa do Davi","sign edit synced"): return
 	first.request_block(false,sign_cell,57)
 	await create_timer(.25).timeout
+	await collect_near(first,sign_cell)
 	if not check(first.game.inventory.get(57)==3 and not host_lan.shared_signs.has(sign_cell),"break clears sign text, returns stock"): return
 	first.request_block(true,sign_cell,57)
 	await create_timer(.25).timeout
@@ -373,6 +404,7 @@ func run() -> void:
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
+	await collect_near(first,Vector3i(3,-1,0))
 	var first_key: int=first.multiplayer.get_unique_id()
 	host_lan._stock_add(first_key,10,3)
 	host_lan._stock_add(first_key,11,2)
