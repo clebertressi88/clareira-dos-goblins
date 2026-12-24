@@ -193,6 +193,12 @@ func _run() -> void:
 		printerr("VOXEL FAIL: goblin swim exit")
 		quit(1)
 		return
+	var shore_floor:=Vector3i(floori(shore.x),floori(shore.y-.08),floori(shore.z))
+	var entry_water: Vector3=game.call("goblin_water_entry",shore_floor,Vector3(-9.5,-1.0,-6.5))
+	if not entry_water.is_finite() or not game.call("in_water",entry_water):
+		printerr("VOXEL FAIL: goblin water entry")
+		quit(1)
+		return
 	if game.call("block_at",Vector3i(-10,0,-7))!=7 or not game.call("in_water",Vector3(-9.5,.2,-6.5)) or game.get("water_meshes").is_empty():
 		printerr("VOXEL FAIL: lake")
 		quit(1)
