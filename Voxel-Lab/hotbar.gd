@@ -19,7 +19,7 @@ func _draw() -> void:
 		draw_circle(center,32,Color("#172425e8"))
 		draw_arc(center,31,0,TAU,48,Color("#fff0ad") if active else Color("#b4bfc4"),4.0 if active else 1.5,true)
 		draw_string(font,center+Vector2(-25,-16),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color.WHITE)
-		if i<5:
+		if i<5 and amounts[i]>0:
 			var base: Color = BASE[i]
 			var top := Color("#8eab54") if i==0 else base.lightened(.25)
 			var p := center+Vector2(0,-11)
@@ -30,4 +30,4 @@ func _draw() -> void:
 				draw_colored_polygon(PackedVector2Array([p+Vector2(-17,2),p+Vector2(0,11),p+Vector2(0,15),p+Vector2(-17,6)]),top.darkened(.18))
 				draw_colored_polygon(PackedVector2Array([p+Vector2(0,11),p+Vector2(17,2),p+Vector2(17,6),p+Vector2(0,15)]),top)
 			draw_string(font,center+Vector2(-20,26),str(amounts[i]),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		draw_string(font,center+Vector2(-36,52),NAMES[i],HORIZONTAL_ALIGNMENT_CENTER,72,14,Color.WHITE)
+			draw_string(font,center+Vector2(-36,52),NAMES[i],HORIZONTAL_ALIGNMENT_CENTER,72,14,Color.WHITE)
