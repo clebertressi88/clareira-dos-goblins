@@ -214,6 +214,19 @@ func make_texture() -> ImageTexture:
 	for x in range(32):
 		for y in range(5+(x%3)):
 			atlas.set_pixel(128+x,y,tiles[0].get_pixel(x,y))
+	# One-pixel perimeter and a subtle inner highlight; no extra mesh geometry.
+	for k in range(5):
+		for y in range(32):
+			for x in range(32):
+				var px := k*32+x
+				var color := atlas.get_pixel(px,y)
+				if x==0 or y==0 or x==31 or y==31:
+					color=color.darkened(.20)
+				elif x==1 or y==1:
+					color=color.lightened(.045)
+				else:
+					continue
+				atlas.set_pixel(px,y,color)
 	return ImageTexture.create_from_image(atlas)
 
 func update_target() -> void:
@@ -249,7 +262,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.7"
+	title.text="Clareira Voxel 0.1.8"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -329,7 +342,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.7"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.8"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -478,7 +491,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.7\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.8\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
