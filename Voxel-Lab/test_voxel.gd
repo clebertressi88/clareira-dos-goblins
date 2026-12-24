@@ -276,6 +276,12 @@ func _run() -> void:
 	var sprout_cell:=Vector3i(12,12,12)
 	edits[sprout_cell+Vector3i.DOWN]=2
 	game.set("sapling_count",1)
+	game.call("refresh_inventory")
+	var grid: GridContainer=game.get("inventory_items")
+	if grid.columns!=4 or grid.get_child_count()!=12 or grid.get_child(0).get_child_count()!=1:
+		printerr("VOXEL FAIL: circular inventory grid")
+		quit(1)
+		return
 	var preserved_apples:=int(game.get("apple_count"))
 	if not game.call("assign_slot",6,9) or game.call("selected_material")!=9 or int(game.get("apple_count"))!=preserved_apples:
 		printerr("VOXEL FAIL: assign inventory slot")
@@ -290,5 +296,5 @@ func _run() -> void:
 		printerr("VOXEL FAIL: grow planted tree")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory")
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
