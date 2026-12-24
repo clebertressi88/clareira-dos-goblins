@@ -6,8 +6,8 @@ const MAX_EDITS := 20000
 const MAX_CROPS := 256
 const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
-const BLOCKS := [1,2,3,5,6,10,15]
-const ITEMS := [1,2,3,5,6,10,11,15,44,45]
+const BLOCKS := [1,2,3,5,6,10,15,26,32]
+const ITEMS := [1,2,3,5,6,10,11,15,26,32,44,45]
 const DEFAULT_SLOTS := [1,2,3,5,6,10]
 
 static func token() -> String:
