@@ -49,6 +49,7 @@ var water_material := ShaderMaterial.new()
 var flooded: Dictionary = {}
 var water_target: Dictionary = {}
 var pending_fill: Array[Vector3i] = []
+var draining: Dictionary = {}
 var water_timer := 0.0
 var void_overlay: ColorRect
 var void_red := 0.0
@@ -190,7 +191,7 @@ func block_at(p: Vector3i) -> int:
 	return solid
 
 func surface_height(p: Vector3i) -> float:
-	return maxf(.26,.9-float(water_level.get(p,0))*.09)
+	return maxf(.02,maxf(.26,.9-float(water_level.get(p,0))*.09)*float(draining.get(p,1.0)))
 
 func water_region(p: Vector3i) -> bool:
 	return p.y>MIN_Y and p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE
@@ -222,6 +223,7 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	target_levels=levels
 	pending_fill.clear()
 	if instant:
+		draining.clear()
 		flooded=next_water.duplicate()
 		water_level=levels.duplicate()
 		return
@@ -229,12 +231,18 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	for p: Vector3i in flooded:
 		if next_water.has(p):
 			retained[p]=true
-			if int(water_level.get(p,0))!=int(levels[p]): dirty[sector_at(p)]=true
+			if int(water_level.get(p,0))!=int(levels[p]) or draining.has(p): dirty[sector_at(p)]=true
+			draining.erase(p)
+			water_level[p]=levels[p]
+		elif solid_at(p)==AIR:
+			# Disconnected water recedes from its exposed top instead of vanishing.
+			retained[p]=true
+			if not draining.has(p): draining[p]=1.0
 		else:
 			dirty[sector_at(p)]=true
+			draining.erase(p)
 			water_level.erase(p)
 	flooded=retained
-	for p: Vector3i in retained: water_level[p]=levels[p]
 	var queued: Dictionary={}
 	# Breadth-first order creates an advancing water front instead of a sudden fill.
 	for p: Vector3i in queue:
@@ -244,7 +252,7 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	water_timer=0.0
 
 func advance_water(dt: float) -> void:
-	if pending_fill.is_empty(): return
+	if pending_fill.is_empty() and draining.is_empty(): return
 	water_timer+=dt
 	if water_timer<.18: return
 	water_timer=0.0
@@ -258,6 +266,19 @@ func advance_water(dt: float) -> void:
 			dirty[sector_at(p)]=true
 			for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 				dirty[sector_at(p+n)]=true
+	var exposed_drains: Array[Vector3i]=[]
+	for p: Vector3i in draining.keys():
+		if block_at(p+Vector3i.UP)!=WATER: exposed_drains.append(p)
+	for p: Vector3i in exposed_drains:
+		var progress := float(draining[p])-.075
+		if progress<=0.0:
+			draining.erase(p)
+			flooded.erase(p)
+			water_level.erase(p)
+		else: draining[p]=progress
+		dirty[sector_at(p)]=true
+		for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+			dirty[sector_at(p+n)]=true
 	for key: Vector2i in dirty:
 		if chunks.has(key): build_water_sector(key)
 
@@ -585,7 +606,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.17"
+	title.text="Clareira Voxel 0.1.18"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -750,7 +771,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.17"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.18"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -953,7 +974,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.17\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.18\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
