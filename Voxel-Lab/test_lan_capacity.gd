@@ -262,6 +262,48 @@ func run() -> void:
 	await create_timer(.25).timeout
 	for guest in guests:
 		if not check(guest.shared_chests[chest][5]==6,"all clients see shared chest balance"): return
+	# Natural ore ids are accepted by host excavation and smelted by a shared timer.
+	var ore:=Vector3i(4,-1,1)
+	var coal:=Vector3i(4,-1,2)
+	host.changes[ore]=41
+	host.changes[coal]=40
+	first.request_block(false,ore,41)
+	await create_timer(.25).timeout
+	first.request_block(false,coal,40)
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(41)==1 and first.game.inventory.get(40)==1,"ore mining exact inventory"): return
+	if not check(host_lan._stock_add(zico_id,3,8),"furnace fixture stone"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_craft([3,3,3,3,0,3,3,3,3])
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(31)==1,"furnace crafted"): return
+	var furnace:=Vector3i(2,0,3)
+	first.request_block(true,furnace,31)
+	await create_timer(.25).timeout
+	if not check(host.changes.get(furnace)==31 and int(first.game.inventory.get(31,0))==0,"furnace placed once"): return
+	first.request_furnace(furnace,true,41,40)
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(41,0))==0 and int(first.game.inventory.get(40,0))==0 and host_lan.shared_furnaces[furnace]["output"]==43,"host consumes ore and fuel once"): return
+	guests[1].request_furnace(furnace,false)
+	await create_timer(.25).timeout
+	if not check(not guests[1].game.inventory.has(43) and host_lan.shared_furnaces.has(furnace),"premature pickup denied"): return
+	first.request_block(false,furnace,31)
+	await create_timer(.25).timeout
+	if not check(host.changes.get(furnace)==31,"busy furnace not breakable"): return
+	await create_timer(5.0).timeout
+	for guest in guests:
+		if not check(float(guest.shared_furnaces[furnace]["remaining"])==0.0,"furnace completion synchronized"): return
+	guests[1].request_furnace(furnace,false)
+	guests[2].request_furnace(furnace,false)
+	await create_timer(.4).timeout
+	var ingots:=int(guests[1].game.inventory.get(43,0))+int(guests[2].game.inventory.get(43,0))
+	if not check(ingots==1 and not host_lan.shared_furnaces.has(furnace),"concurrent collection conserves one ingot"): return
+	if not check(host_lan._stock_add(zico_id,5,1) and host_lan._stock_add(zico_id,10,1),"charcoal fixture"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_furnace(furnace,true,5,10)
+	await create_timer(.25).timeout
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
@@ -291,6 +333,7 @@ func run() -> void:
 	if not check(restored.game.changes.get(fence)==26 and restored.game.torch_cells.has(torch),"reconnect receives construction and light"): return
 	if not check(restored.game.changes.get(door)==24 and restored.game.changes.get(top)==33 and restored.game.changes.get(gate)==28 and restored.orientations.get(top)==host_lan.orientations.get(top),"reconnect receives both structures and orientation"): return
 	if not check(restored.shared_chests[chest][5]==6,"reconnecting client receives shared chest"): return
+	if not check(restored.shared_furnaces[furnace]["output"]==36,"reconnecting client receives active/ready furnace"): return
 	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
 	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
 	for guest in guests:
@@ -307,6 +350,10 @@ func run() -> void:
 	var bad_chest:Dictionary=data.duplicate(true)
 	bad_chest["chests"][0][3][0][1]=65
 	if not check(not STORE.valid_world(bad_chest),"save rejects invalid chest balances"): return
+	var bad_furnace:Dictionary=data.duplicate(true)
+	bad_furnace["furnaces"][0][3]=6.0
+	if not check(not STORE.valid_world(bad_furnace),"save rejects invalid furnace timer"): return
+	print("LAN FURNACE ORE OK: ore, recipes, fuel, timer, busy protection, one ingot, reconnect and save validation")
 	print("LAN CHEST OK: recipe, shared storage, stack bound, protection, race conserved, reconnect and validation")
 	print("LAN DOOR GATE OK: recipes, paired edits, opening, occupancy, no duplicate, persistent orientations")
 	print("LAN CONSTRUCTION OK: recipes, stock, fence and torch synchronize, recover after reconnect")
