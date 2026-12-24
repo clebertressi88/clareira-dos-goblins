@@ -96,6 +96,8 @@ var sprout_material := StandardMaterial3D.new()
 var drop_kinds: Dictionary = {}
 var drop_pickup_delay: Dictionary = {}
 var drop_lifetime: Dictionary = {}
+var drop_amounts: Dictionary = {}
+var drop_batches: Dictionary = {}
 var dropped_block_mesh := BoxMesh.new()
 var dropped_block_materials: Dictionary = {}
 var last_place_tick := -1
@@ -342,42 +344,88 @@ func prepare_dropped_blocks() -> void:
 		mat.roughness=1.0
 		dropped_block_materials[kind]=mat
 
+func drop_amount(id: int) -> int:
+	return int(drop_amounts.get(id,1))
+
+func remove_drop(id: int) -> void:
+	apple_drops.erase(id)
+	drop_kinds.erase(id)
+	drop_lifetime.erase(id)
+	drop_pickup_delay.erase(id)
+	drop_amounts.erase(id)
+	drop_batches.erase(id)
+	if apple_nodes.has(id):
+		apple_nodes[id].queue_free()
+		apple_nodes.erase(id)
+
+func age_drop(id: int,dt: float) -> bool:
+	if not drop_batches.has(id):
+		var remaining:=float(drop_lifetime.get(id,300.0))-dt
+		drop_lifetime[id]=remaining
+		return remaining>0.0
+	var live: Array=[]
+	var amount:=0
+	var remaining:=0.0
+	for batch: Array in drop_batches[id]:
+		var left:=float(batch[1])-dt
+		if left<=0.0: continue
+		var count:=int(batch[0])
+		live.append([count,left])
+		amount+=count
+		remaining=maxf(remaining,left)
+	if amount<=0: return false
+	drop_batches[id]=live
+	drop_amounts[id]=amount
+	drop_lifetime[id]=remaining
+	return true
+
+func merge_drops(keep: int,other: int) -> void:
+	if keep==other or not apple_drops.has(keep) or not apple_drops.has(other): return
+	var batches: Array=drop_batches.get(keep,[[drop_amount(keep),float(drop_lifetime.get(keep,300.0))]])
+	var extra: Array=drop_batches.get(other,[[drop_amount(other),float(drop_lifetime.get(other,300.0))]])
+	batches.append_array(extra)
+	drop_batches[keep]=batches
+	drop_amounts[keep]=drop_amount(keep)+drop_amount(other)
+	drop_lifetime[keep]=maxf(float(drop_lifetime.get(keep,300.0)),float(drop_lifetime.get(other,300.0)))
+	var delay:=maxf(float(drop_pickup_delay.get(keep,0.0)),float(drop_pickup_delay.get(other,0.0)))
+	if delay>0.0: drop_pickup_delay[keep]=delay
+	remove_drop(other)
+
 func update_apples(dt: float) -> void:
+	var stacks: Dictionary={}
 	for id: int in apple_drops.keys():
-		var left:=float(drop_lifetime.get(id,300.0))-dt
-		if left<=0.0:
-			apple_drops.erase(id)
-			drop_kinds.erase(id)
-			drop_lifetime.erase(id)
-			drop_pickup_delay.erase(id)
-			if apple_nodes.has(id):
-				apple_nodes[id].queue_free()
-				apple_nodes.erase(id)
+		if not age_drop(id,dt):
+			remove_drop(id)
 			continue
-		drop_lifetime[id]=left
+		var delay:=maxf(0.0,float(drop_pickup_delay.get(id,0.0))-dt)
+		if delay>0: drop_pickup_delay[id]=delay
+		else: drop_pickup_delay.erase(id)
 		var pos: Vector3=apple_drops[id]
-		var key := sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
+		var key:=sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
 		if not chunks.has(key):
 			if apple_nodes.has(id):
 				apple_nodes[id].queue_free()
 				apple_nodes.erase(id)
 			continue
-		pos.y=move_toward(pos.y,apple_rest_y(pos),dt*4.5)
+		var rest:=apple_rest_y(pos)
+		pos.y=move_toward(pos.y,rest,dt*4.5)
 		apple_drops[id]=pos
-		var delay:=maxf(0.0,float(drop_pickup_delay.get(id,0.0))-dt)
-		if delay>0: drop_pickup_delay[id]=delay
-		else: drop_pickup_delay.erase(id)
+		if absf(pos.y-rest)<.01:
+			var stack_key:=Vector4i(floori(pos.x),floori(pos.y),floori(pos.z),int(drop_kinds.get(id,ITEM_APPLE)))
+			if stacks.has(stack_key):
+				merge_drops(int(stacks[stack_key]),id)
+			else:
+				stacks[stack_key]=id
+	for id: int in apple_drops.keys():
+		var pos: Vector3=apple_drops[id]
+		if not chunks.has(sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))): continue
+		var delay:=float(drop_pickup_delay.get(id,0.0))
 		if delay<=0.0 and (player.position.distance_to(pos)<1.35 or (player.position+Vector3(0,.8,0)).distance_to(pos)<1.2):
 			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
-			change_stock(kind,1)
-			drop_lifetime.erase(id)
-			drop_pickup_delay.erase(id)
-			drop_kinds.erase(id)
-			apple_drops.erase(id)
-			if apple_nodes.has(id):
-				apple_nodes[id].queue_free()
-				apple_nodes.erase(id)
-			hit_text="Coletou "+item_name(kind)+"!"
+			var amount:=drop_amount(id)
+			change_stock(kind,amount)
+			hit_text="Coletou %s × %d!" % [item_name(kind),amount]
+			remove_drop(id)
 			continue
 		var node: MeshInstance3D
 		if apple_nodes.has(id): node=apple_nodes[id]
@@ -1089,7 +1137,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.46"
+	title.text="Clareira Voxel 0.1.47"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1426,7 +1474,7 @@ func save_lab() -> bool:
 	var fruits: Array=[]
 	for id: int in apple_drops:
 		var pos: Vector3=apple_drops[id]
-		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0)])
+		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0),drop_amount(id),drop_batches.get(id,[])])
 	var plants:Array=[]
 	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
 	var planted:Array=[]
@@ -1502,6 +1550,8 @@ func load_lab() -> void:
 					apple_drops[id]=pos
 					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
+					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
+					if row.size()>=8 and row[7] is Array and not row[7].is_empty(): drop_batches[id]=row[7]
 					next_apple_id=maxi(next_apple_id,id+1)
 
 func _notification(what: int) -> void:
@@ -1509,7 +1559,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.46"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.47"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2284,7 +2334,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.46 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.47 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
