@@ -102,6 +102,7 @@ var water_overlay: ColorRect
 var water_meshes: Dictionary = {}
 var water_material := ShaderMaterial.new()
 var flooded: Dictionary = {}
+var flooded_by_sector: Dictionary = {}
 var water_target: Dictionary = {}
 var pending_fill: Array[Vector3i] = []
 var draining: Dictionary = {}
@@ -141,6 +142,7 @@ var drop_batches: Dictionary = {}
 var dropped_block_mesh := BoxMesh.new()
 var dropped_block_materials: Dictionary = {}
 var last_place_tick := -1
+var airborne_support_placed := false
 var apple_drops: Dictionary = {}
 var apple_nodes: Dictionary = {}
 var next_apple_id := 1
@@ -868,6 +870,7 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	if instant:
 		draining.clear()
 		flooded=next_water.duplicate()
+		rebuild_flooded_index()
 		water_level=levels.duplicate()
 		for p: Vector3i in flooded:
 			var below:=p+Vector3i.DOWN
@@ -889,6 +892,7 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 			draining.erase(p)
 			water_level.erase(p)
 	flooded=retained
+	rebuild_flooded_index()
 	var queued: Dictionary={}
 	# Breadth-first order creates an advancing water front instead of a sudden fill.
 	for p: Vector3i in queue:
@@ -909,6 +913,7 @@ func advance_water(dt: float) -> void:
 		var p: Vector3i=pending_fill.pop_front()
 		if water_target.has(p) and solid_at(p)==AIR:
 			flooded[p]=true
+			index_flooded_cell(p)
 			water_level[p]=target_levels.get(p,0)
 			var below:=p+Vector3i.DOWN
 			if solid_at(below)==GRASS:
@@ -925,6 +930,7 @@ func advance_water(dt: float) -> void:
 		if progress<=0.0:
 			draining.erase(p)
 			flooded.erase(p)
+			unindex_flooded_cell(p)
 			water_level.erase(p)
 			grass_after_edit(p)
 		else: draining[p]=progress
@@ -1028,12 +1034,30 @@ func build_sector(key: Vector2i) -> void:
 	var faces := append_sector_rows(key,st,key.y*SIZE,(key.y+1)*SIZE)
 	finish_sector(key,st,faces,Time.get_ticks_usec()-start)
 
+func index_flooded_cell(p: Vector3i) -> void:
+	var key:=sector_at(p)
+	var cells: Dictionary=flooded_by_sector.get(key,{})
+	cells[p]=true
+	flooded_by_sector[key]=cells
+
+func unindex_flooded_cell(p: Vector3i) -> void:
+	var key:=sector_at(p)
+	if not flooded_by_sector.has(key): return
+	var cells: Dictionary=flooded_by_sector[key]
+	cells.erase(p)
+	if cells.is_empty(): flooded_by_sector.erase(key)
+
+func rebuild_flooded_index() -> void:
+	flooded_by_sector.clear()
+	for p: Vector3i in flooded:
+		index_flooded_cell(p)
+
 func build_water_sector(key: Vector2i) -> void:
 	var wt := SurfaceTool.new()
 	wt.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var water_faces := 0
-	for p: Vector3i in flooded:
-		if sector_at(p)!=key: continue
+	var cells: Dictionary=flooded_by_sector.get(key,{})
+	for p: Vector3i in cells:
 		var top_exposed := block_at(p+Vector3i.UP)==AIR
 		for face: Array in FACE_DATA:
 			var n: Vector3i=face[0]
@@ -1120,7 +1144,9 @@ func stream_step(_dt: float) -> void:
 	var key: Vector2i=stream_job["key"]
 	var tool: SurfaceTool=stream_job["tool"]
 	var row: int=stream_job["row"]
-	var end_row:=mini(row+2,(key.y+1)*SIZE)
+	# Adapt the row count to the previous slice to avoid expensive two-row frames.
+	var row_count:=1 if stream_slice_ms>4.0 else 2
+	var end_row:=mini(row+row_count,(key.y+1)*SIZE)
 	var start:=Time.get_ticks_usec()
 	var faces:=append_sector_rows(key,tool,row,end_row)
 	var elapsed:=Time.get_ticks_usec()-start
@@ -1224,17 +1250,24 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
+	var airborne_foot_block:=false
 	if is_instance_valid(player):
-		var bridge_at_feet := float(p.y)+1.0<=player.position.y+.18
-		var bounds := AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
+		var top:=float(p.y)+1.0
+		# Permit a tiny safe standing tolerance, never a block substantially inside the feet.
+		var bridge_at_feet:=top<=player.position.y+.05
+		var bounds:=AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
 		if not bridge_at_feet and bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
 			return false
+		var near_footprint:=absf(player.position.x-float(p.x)-.5)<.82 and absf(player.position.z-float(p.z)-.5)<.82
+		airborne_foot_block=bridge_at_feet and top>=player.position.y-.25 and near_footprint and not player.is_on_floor() and not edge_anchor and not swimming
+		if airborne_foot_block and airborne_support_placed: return false
 	if is_instance_valid(goblin) and goblin_health>0:
 		var npc_bounds:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 		if npc_bounds.intersects(AABB(Vector3(p),Vector3.ONE)): return false
 	if custom_water_sources.has(p): custom_water_sources.erase(p)
 	elif is_natural_water_source(p): removed_water_sources[p]=true
 	changes[p]=kind
+	if airborne_foot_block: airborne_support_placed=true
 	grass_after_edit(p)
 	match kind:
 		GRASS: grass_count-=1
@@ -1415,7 +1448,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.56"
+	title.text="Clareira Voxel 0.1.57"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2020,7 +2053,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.56"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.57"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2145,8 +2178,8 @@ func has_support(pos: Vector3) -> bool:
 
 func has_edge_support(pos: Vector3) -> bool:
 	if has_support(pos): return true
-	for n: Vector3 in [Vector3.LEFT,Vector3.RIGHT,Vector3.FORWARD,Vector3.BACK]:
-		if has_support(pos+n*.17): return true
+	for n: Vector3 in [Vector3.LEFT,Vector3.RIGHT,Vector3.FORWARD,Vector3.BACK,Vector3(-1,0,-1),Vector3(-1,0,1),Vector3(1,0,-1),Vector3(1,0,1)]:
+		if has_support(pos+n.normalized()*.17): return true
 	return false
 
 func edge_lean_for(pos: Vector3,preferred: Vector3) -> Vector3:
@@ -2418,6 +2451,10 @@ func goblin_choose_destination() -> void:
 			goblin_target=Vector3(step)+Vector3(.5,1.04,.5)
 			goblin_rethink=1.0
 			return
+		# No reachable improvement: stay rather than pace between stairs.
+		goblin_target=goblin.position
+		goblin_rethink=.6
+		return
 	var nearby_steps:=goblin_next_steps(base)
 	nearby_steps.shuffle()
 	if not nearby_steps.is_empty():
@@ -2445,10 +2482,12 @@ func find_goblin_shore(origin: Vector3) -> Vector3:
 	var cz:=floori(origin.z)
 	var best:=Vector3.INF
 	var best_score:=INF
-	# The current lake is bounded. Find a dry, two-block-high shore next to water.
+	# Search near the actual height of water, including player-built elevated pools.
+	var highest:=mini(MAX_Y-1,floori(origin.y)+6)
+	var lowest:=maxi(MIN_Y,floori(origin.y)-4)
 	for z in range(cz-10,cz+11):
 		for x in range(cx-10,cx+11):
-			for y in range(1,-5,-1):
+			for y in range(highest,lowest-1,-1):
 				var floor_cell:=Vector3i(x,y,z)
 				if not goblin_ground(floor_cell) or not chunks.has(sector_at(floor_cell)): continue
 				var water_neighbor:=false
@@ -2487,7 +2526,12 @@ func advance_goblin_swim(dt: float,chase_water: bool=false) -> bool:
 		goblin_exit_refresh=0.0
 	goblin_exit_refresh-=dt
 	if goblin_exit_refresh<=0.0:
-		if wet: goblin_exit_target=find_goblin_shore(goblin.position)
+		if wet:
+			var valid_target:=goblin_exit_target.is_finite()
+			if valid_target:
+				var floor_cell:=Vector3i(floori(goblin_exit_target.x),floori(goblin_exit_target.y-.08),floori(goblin_exit_target.z))
+				valid_target=goblin_ground(floor_cell)
+			if not valid_target: goblin_exit_target=find_goblin_shore(goblin.position)
 		goblin_exit_refresh=1.0
 	if not goblin_exit_target.is_finite():
 		if wet:
@@ -2506,10 +2550,14 @@ func advance_goblin_swim(dt: float,chase_water: bool=false) -> bool:
 		goblin_rethink=0.0
 		return false
 	var dir:=flat.normalized() if flat.length()>.09 else Vector3.ZERO
-	goblin.velocity.x=dir.x*1.5
-	goblin.velocity.z=dir.z*1.5
-	if wet or toward.y>.12:
-		goblin.velocity.y=clampf(toward.y*3.0,.25,2.5)
+	# Rise first in deep water, then move into the shore without pressing against its wall.
+	var shore_speed:=.5 if wet and toward.y>.35 else 1.5
+	goblin.velocity.x=dir.x*shore_speed
+	goblin.velocity.z=dir.z*shore_speed
+	if wet:
+		goblin.velocity.y=clampf(toward.y*3.0,-.75,2.5)
+	elif toward.y>.12 and flat.length()<.8:
+		goblin.velocity.y=clampf(toward.y*3.0,0.0,2.5)
 	else:
 		goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
 	if dir.length_squared()>.01:
@@ -2517,6 +2565,26 @@ func advance_goblin_swim(dt: float,chase_water: bool=false) -> bool:
 	goblin.move_and_slide()
 	animate_goblin(dt,true)
 	return true
+
+func pose_goblin_defeat(fall: float) -> void:
+	if not is_instance_valid(goblin_model): return
+	# Neutral limbs before laying the model flat, rather than retaining a walking stride.
+	for i in range(2):
+		for joint in [goblin_arms[i],goblin_legs[i],goblin_elbows[i],goblin_knees[i]]:
+			if is_instance_valid(joint): joint.rotation.x=lerpf(joint.rotation.x,0.0,fall)
+	if is_instance_valid(goblin_head): goblin_head.rotation.y=lerpf(goblin_head.rotation.y,0.0,fall)
+	goblin_model.rotation.x=-PI*.5*fall
+	goblin_model.position=Vector3.ZERO
+	# Rest the body bounding box on the foot plane. Do not let the held club lift the body.
+	var min_y:=INF
+	for child in goblin_model.find_children("*","MeshInstance3D",true,false):
+		var part:=child as MeshInstance3D
+		if String(part.name).begins_with("Porrete"): continue
+		var box:=part.get_aabb()
+		for corner in range(8):
+			var local_corner:=goblin.to_local(part.to_global(box.get_endpoint(corner)))
+			min_y=minf(min_y,local_corner.y)
+	if is_finite(min_y): goblin_model.position.y=.02-min_y
 
 func advance_goblin(dt: float) -> void:
 	if not is_instance_valid(goblin): return
@@ -2530,9 +2598,7 @@ func advance_goblin(dt: float) -> void:
 		goblin_respawn_timer-=dt
 		var elapsed:=15.0-goblin_respawn_timer
 		var fall:=smoothstep(0.0,.65,elapsed)
-		if is_instance_valid(goblin_model):
-			goblin_model.rotation.x=-PI*.5*fall
-			goblin_model.position.y=.32*fall
+		if elapsed<=3.0 and is_instance_valid(goblin_model) and (fall<1.0 or absf(goblin_model.rotation.x+PI*.5)>.001): pose_goblin_defeat(fall)
 		goblin.visible=elapsed<3.0 and goblin.position.distance_to(player.position)<36.0
 		if goblin_respawn_timer<=0.0: goblin_reset()
 		return
@@ -2555,7 +2621,7 @@ func advance_goblin(dt: float) -> void:
 	goblin_chasing=distance<20.0
 	var player_wet:=goblin_player_wet()
 	var npc_wet:=in_water(goblin.position+Vector3.UP*.15)
-	if goblin_chasing and goblin_clear_attack():
+	if goblin_chasing and goblin_clear_attack() and (not npc_wet or player_wet):
 		var facing:=player.position-goblin.position
 		goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(facing.x,facing.z),minf(1.,dt*12.))
 		goblin.velocity.x=0
@@ -2576,7 +2642,9 @@ func advance_goblin(dt: float) -> void:
 	goblin_entry_timer=maxf(0.0,goblin_entry_timer-dt)
 	if not player_wet: goblin_entry_timer=0.0
 	goblin_rethink-=dt
-	if goblin_entry_timer<=0.0 and (goblin_rethink<=0.0 or Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12):
+	var reached_step:=Vector2(goblin.position.x-goblin_target.x,goblin.position.z-goblin_target.z).length()<.12 and absf(goblin.position.y-goblin_target.y)<.25
+	# Commit to a chosen jump until landing, instead of reconsidering the staircase in midair.
+	if goblin_entry_timer<=0.0 and goblin.is_on_floor() and (goblin_rethink<=0.0 or reached_step):
 		goblin_choose_destination()
 	var delta:=goblin_target-goblin.position
 	var target_height:=delta.y
@@ -2640,6 +2708,7 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
 	var grounded := player.is_on_floor() or edge_anchor
+	if grounded: airborne_support_placed=false
 	var jumping := not grounded or Input.is_physical_key_pressed(KEY_SPACE)
 	swimming=in_water(player.position+Vector3(.0,.15,.0))
 	var cautious := not swimming and grounded and Input.is_physical_key_pressed(KEY_SHIFT) and not Input.is_physical_key_pressed(KEY_SPACE)
@@ -2866,7 +2935,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.56 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.57 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % sword_durability[0]
@@ -2875,4 +2944,4 @@ func hud_update() -> void:
 		for item: int in slot_items: slot_counts.append(stock(item))
 		hotbar.call("refresh",selected,slot_counts,PackedInt32Array(slot_items))
 
-# 0.1.56: validação no runner alternativo, sem mudar o jogo.
+# 0.1.57: validação no runner alternativo, sem mudar o jogo.
