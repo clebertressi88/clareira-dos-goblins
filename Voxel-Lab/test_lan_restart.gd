@@ -40,6 +40,7 @@ func run() -> void:
 		return
 	var host_cell:=Vector3i(1,int(game.call("height_at",1,0)),0)
 	var guest_cell:=Vector3i(4,int(game.call("height_at",4,3)),3)
+	var sign_cell:=Vector3i(2,int(game.call("height_at",2,-2))+1,-2)
 	var roof_cell:=Vector3i(-1,int(game.call("height_at",-1,2))+1,2)
 	var glass_cell:=Vector3i(0,int(game.call("height_at",0,-2))+1,-2)
 	var furnace_cell:=Vector3i(-1,int(game.call("height_at",-1,-1))+1,-1)
@@ -136,6 +137,20 @@ func run() -> void:
 			if game.call("block_at",roof_cell)!=49:
 				fail("actual roof placement")
 				return
+			await create_timer(.25).timeout
+			if not bool(lan.call("_stock_add",1,57,1)):
+				fail("sign fixture stock")
+				return
+			lan.call("_send_stock",1)
+			lan.call("request_block",true,sign_cell,57)
+			await create_timer(.25).timeout
+			game.call("open_sign_editor",sign_cell)
+			game.get("sign_entry").text="Base do Davi"
+			game.get("sign_dialog").confirmed.emit()
+			game.get("sign_dialog").hide()
+			if game.get("sign_texts").get(sign_cell)!="Base do Davi":
+				fail("actual sign editor")
+				return
 			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
@@ -200,6 +215,9 @@ func run() -> void:
 			return
 		if game.call("block_at",roof_cell)!=49 or int(game.get("structure_orientation").get(roof_cell,-1))<0:
 			fail("oriented roof lost on actual restart")
+			return
+		if game.call("block_at",sign_cell)!=57 or game.get("sign_texts").get(sign_cell)!="Base do Davi":
+			fail("sign lost on actual restart")
 			return
 		if int(game.call("stock",1))<1:
 			fail("own inventory lost after restart")
