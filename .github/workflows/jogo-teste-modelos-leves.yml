@@ -1,7 +1,7 @@
-name: Clareira teste renderizacao local e horizonte
+name: Clareira atualizador de teste rustico
 on:
   push:
-    branches: [teste/render-visual-horizonte-leve]
+    branches: [teste/atualizador-rustico]
     paths: ['.github/workflows/jogo-teste-modelos-leves.yml', 'Projeto-Godot/main.gd', 'Projeto-Godot/distant_horizon.gd']
   workflow_dispatch:
 permissions:
@@ -116,10 +116,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $project = 'Projeto-Godot/project.godot'
-          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Render Horizonte"')
+          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Modelos Leves Rustico"')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $project),$p,(New-Object Text.UTF8Encoding($false)))
           $updater = 'Projeto-Godot/game_updater.gd'
-          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-render-horizonte-original-windows')
+          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-modelos-leves-rustico-windows')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $updater),$u,(New-Object Text.UTF8Encoding($false)))
           if (-not (Get-Content 'Projeto-Godot/npc_goblin_skirmisher.gd' -Raw).Contains('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn')) { throw 'Modelo goblin original ausente.' }
           if (-not (Get-Content 'Projeto-Godot/dire_wolf_model.gd' -Raw).Contains('res://modelos/dire_wolf/Dire_Wolf_Lite.glb')) { throw 'Modelo lobo original ausente.' }
@@ -200,6 +200,10 @@ jobs:
           Write-Host $log
           $ErrorActionPreference = 'Stop'
           if ($rc -ne 0 -or -not (Test-Path $exe) -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Exportacao do jogo falhou.' }
+          $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'),"$exeHash  Clareira-dos-Goblins.exe`n",(New-Object Text.UTF8Encoding($false)))
+          [IO.File]::WriteAllText((Join-Path $dist 'versao-github.txt'),"$env:GITHUB_SHA`n",(New-Object Text.UTF8Encoding($false)))
+          Write-Host 'ATUALIZADOR: EXE, HASH E VERSAO PRONTOS'
           $zip = Join-Path $env:GITHUB_WORKSPACE 'Clareira-dos-Goblins-Windows.zip'
           Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -Force
           Get-FileHash $zip -Algorithm SHA256
@@ -208,7 +212,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = 'jogo-teste-render-horizonte-original-windows'
+          $tag = 'jogo-teste-modelos-leves-rustico-windows'
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - teste renderizacao local e horizonte' --notes 'Build experimental Windows com modelos originais e renderizacao local. Usa saves separados. FPS real ainda precisa ser medido.'
@@ -216,5 +220,13 @@ jobs:
           }
           gh release upload $tag Clareira-dos-Goblins-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar ZIP.' }
+          gh release edit $tag --prerelease --notes "Build Windows gerado do commit $env:GITHUB_SHA. Modelos originais, horizonte, caminhada 2.9 m/s. Canal de teste rustico; preserva o nome e o save do teste."
+          if ($LASTEXITCODE -ne 0) { throw 'Metadados do atualizador nao publicados.' }
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.body -notmatch $env:GITHUB_SHA) { throw 'Versao publicada nao confere.' }
+          $asset = $release.assets | Where-Object { $_.name -eq 'Clareira-dos-Goblins-Windows.zip' } | Select-Object -First 1
+          $zipHash = (Get-FileHash -LiteralPath 'Clareira-dos-Goblins-Windows.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $asset -or $asset.digest -ne "sha256:$zipHash") { throw 'Digest publico do ZIP nao confere.' }
+          Write-Host 'ATUALIZADOR RUSTICO OK: TAG, COMMIT, ZIP E DIGEST VERIFICADOS'
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao verificar ZIP.' }
