@@ -372,6 +372,17 @@ func plant_sapling(p: Vector3i) -> bool:
 	hit_text="Muda plantada!"
 	return true
 
+func break_sapling(p: Vector3i) -> bool:
+	if not plantings.has(p): return false
+	plantings.erase(p)
+	if sapling_nodes.has(p):
+		sapling_nodes[p].queue_free()
+		sapling_nodes.erase(p)
+	sapling_count+=1
+	hit_text="Coletou muda!"
+	hud_update()
+	return true
+
 func advance_plantings(dt: float) -> void:
 	for p: Vector3i in plantings.keys():
 		if not chunks.has(sector_at(p)):
@@ -393,6 +404,16 @@ func advance_plantings(dt: float) -> void:
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
 			node.position=Vector3(p)+Vector3(.5,.22,.5)
+			var click_body:=StaticBody3D.new()
+			click_body.collision_layer=4
+			click_body.collision_mask=0
+			click_body.set_meta("sapling_cell",p)
+			var hitbox:=CollisionShape3D.new()
+			var selection_shape:=BoxShape3D.new()
+			selection_shape.size=Vector3(.50,.46,.50)
+			hitbox.shape=selection_shape
+			click_body.add_child(hitbox)
+			node.add_child(click_body)
 			sapling_nodes[p]=node
 		plantings[p]=maxf(0,float(plantings[p])-dt)
 		if float(plantings[p])>0.0 or not tree_space_clear(p): continue
@@ -929,10 +950,13 @@ func make_texture() -> ImageTexture:
 
 func update_target() -> void:
 	var origin := camera.global_position
-	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
+	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,5,[player.get_rid()])
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	target_text="—"
 	if not hit.is_empty():
+		if hit.collider.has_meta("sapling_cell"):
+			target_text="Muda plantada"
+			return
 		var point: Vector3=hit.position-hit.normal*.015
 		var kind := block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z)))
 		target_text=["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água"][kind]
@@ -1008,7 +1032,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.31"
+	title.text="Clareira Voxel 0.1.32"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1299,7 +1323,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.31"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.32"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1695,9 +1719,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var from := camera.global_position
 		var to := from-camera.global_transform.basis.z*5.0
-		var query := PhysicsRayQueryParameters3D.create(from,to,1,[player.get_rid()])
+		var query := PhysicsRayQueryParameters3D.create(from,to,5 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
+			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider.has_meta("sapling_cell"):
+				break_sapling(hit.collider.get_meta("sapling_cell"))
+				return
 			var placing: bool = event.button_index==MOUSE_BUTTON_RIGHT
 			var point: Vector3 = hit.position+hit.normal*(.015 if placing else -.015)
 			var p := Vector3i(floori(point.x),floori(point.y),floori(point.z))
@@ -1723,7 +1750,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.31\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.32\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
