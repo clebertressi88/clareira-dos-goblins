@@ -45,8 +45,19 @@ static func inventory_rows(inv: Dictionary) -> Array:
 		if int(inv.get(kind,0))>0: rows.append([kind,int(inv[kind])])
 	return rows
 
+static func clean_name(raw: String) -> String:
+	var result: String=""
+	for i in range(mini(raw.length(),32)):
+		var cp:=raw.unicode_at(i)
+		if (cp>=48 and cp<=57) or (cp>=65 and cp<=90) or (cp>=97 and cp<=122) or (cp>=192 and cp<=255) or cp in [32,45,95]:
+			result+=raw[i]
+		if result.length()>=16: break
+	return result.strip_edges()
+
 static func valid_profile(record: Variant) -> bool:
 	if not record is Dictionary: return false
+	if record.has("display_name") and (not record["display_name"] is String or clean_name(record["display_name"])!=record["display_name"]): return false
+	if record.has("preferred_slot") and not whole(record["preferred_slot"],1,8): return false
 	if not valid_pose(record.get("pose",null)) or not whole(record.get("health",null),1,100): return false
 	if not whole(record.get("selected",null),1,6): return false
 	var slots: Variant=record.get("slots",null)
