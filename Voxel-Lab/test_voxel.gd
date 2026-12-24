@@ -113,6 +113,17 @@ func _run() -> void:
 		printerr("VOXEL FAIL: streaming and edits")
 		quit(1)
 		return
+	var before_load:=chunks.size()
+	game.call("stream_step",.016)
+	if game.get("stream_job").is_empty() or chunks.size()!=before_load:
+		printerr("VOXEL FAIL: sector not split into frames")
+		quit(1)
+		return
+	for frame in range(7): game.call("stream_step",.016)
+	if chunks.size()!=before_load+1:
+		printerr("VOXEL FAIL: streamed sector did not finish")
+		quit(1)
+		return
 	if game.call("execute_command","/spawn")!="" or not chunks.has(Vector2i.ZERO) or game.call("block_at",stone)!=0:
 		printerr("VOXEL FAIL: return and persistent edits")
 		quit(1)
@@ -220,9 +231,15 @@ func _run() -> void:
 		printerr("VOXEL FAIL: recover after death")
 		quit(1)
 		return
-	if game.call("swim_vertical_target",false,false)!=-2.0 or game.call("swim_vertical_target",false,true)!=-4.0 or game.call("swim_vertical_target",true,true)!=3.5:
+	if game.call("swim_vertical_target",false,false)!=-2.0 or game.call("swim_vertical_target",false,true)!=-4.0 or game.call("swim_vertical_target",true,true)!=2.8:
 		printerr("VOXEL FAIL: swim controls")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health")
+	edits[Vector3i(50,20,50)]=3
+	var stopped: Vector3=game.call("safe_edge_velocity",Vector3(50.95,21.05,50.5),Vector3(2,0,0),.1)
+	if absf(stopped.x)>.001 or not game.call("crossed_water",Vector3(-9.5,20,-6.5),Vector3(-9.5,-2.5,-6.5)):
+		printerr("VOXEL FAIL: edge safety or water cushioning")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, water cushion")
 	quit(0)
