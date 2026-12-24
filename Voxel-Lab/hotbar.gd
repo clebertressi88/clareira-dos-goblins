@@ -1,12 +1,13 @@
 extends Control
 var selected_slot := 1
 var amounts := PackedInt32Array([0,0,0,0,0,0])
+var item_ids := PackedInt32Array([1,2,3,5,6,8])
 var health := 100
 var loss := 0
 var loss_until := 0
 var atlas: Texture2D
-const NAMES := ["Grama","Terra","Pedra","Madeira","Folhas","Maçã"]
-const TILES := [0,1,2,5,6]
+const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda"]
+const TILES := [0,0,1,2,3,5,6,0,0,0]
 
 func set_atlas(tex: Texture2D) -> void:
 	atlas=tex
@@ -27,8 +28,9 @@ func _process(_dt: float) -> void:
 		loss=0
 		queue_redraw()
 
-func refresh(slot: int, counts: PackedInt32Array) -> void:
-	if selected_slot==slot and amounts==counts: return
+func refresh(slot: int, counts: PackedInt32Array, ids: PackedInt32Array) -> void:
+	if selected_slot==slot and amounts==counts and item_ids==ids: return
+	item_ids=ids
 	selected_slot=slot
 	amounts=counts
 	queue_redraw()
@@ -58,17 +60,18 @@ func _draw() -> void:
 		draw_circle(center,29,Color("#26393d"))
 		draw_arc(center,33,0,TAU,48,Color("#fff0ad") if active else Color("#b4bfc4"),4.0 if active else 1.5,true)
 		draw_string(font,center+Vector2(-25,-17),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color.WHITE)
-		if i<5 and amounts[i]>0:
-			var top: int=TILES[i]
-			var side: int=4 if i==0 else top
+		var item:int=item_ids[i]
+		if item in [1,2,3,5,6] and amounts[i]>0:
+			var top: int=TILES[item]
+			var side: int=4 if item==1 else top
 			var p := center+Vector2(0,-10)
 			textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
 			textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
 			textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
 			draw_string(font,center+Vector2(-20,27),str(amounts[i]),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-			draw_string(font,center+Vector2(-38,54),NAMES[i],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+			draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
-		elif i==5 and amounts[i]>0:
+		elif item==8 and amounts[i]>0:
 			var p:=center+Vector2(0,1)
 			draw_circle(p+Vector2(2,3),17,Color("#592220"))
 			draw_circle(p+Vector2(-4,0),14,Color("#c43d32"))
@@ -77,4 +80,12 @@ func _draw() -> void:
 			draw_line(p+Vector2(0,-10),p+Vector2(3,-21),Color("#76512a"),3)
 			draw_colored_polygon(PackedVector2Array([p+Vector2(2,-16),p+Vector2(12,-22),p+Vector2(9,-13)]),Color("#8ab65a"))
 			draw_string(font,center+Vector2(-20,27),str(amounts[i]),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-			draw_string(font,center+Vector2(-38,54),NAMES[i],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+			draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+		elif item==9 and amounts[i]>0:
+			var p:=center+Vector2(0,5)
+			draw_line(p+Vector2(0,13),p+Vector2(0,-18),Color("#8c643a"),4)
+			draw_colored_polygon(PackedVector2Array([p+Vector2(0,-13),p+Vector2(-18,-19),p+Vector2(-11,-5)]),Color("#80b653"))
+			draw_colored_polygon(PackedVector2Array([p+Vector2(0,-8),p+Vector2(16,-17),p+Vector2(12,2)]),Color("#a3ca67"))
+			draw_string(font,center+Vector2(-20,27),str(amounts[i]),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+			draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
