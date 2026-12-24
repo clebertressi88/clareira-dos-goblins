@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.72" or game.get_window().title!="Reino Goblin 0.1.72" or menu_title.text!="Reino Goblin 0.1.72" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.72") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.73" or game.get_window().title!="Reino Goblin 0.1.73" or menu_title.text!="Reino Goblin 0.1.73" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.73") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -105,6 +105,42 @@ func _run() -> void:
 	game.structure_orientation.erase(roof_cell)
 	game.build_sector(glass_key)
 	print("ROOF VISUAL OK: half slab, sloped wedge collision and logical placement")
+	var sign_cell:=Vector3i(floori(game.player.position.x)+2,floori(game.player.position.y)+2,floori(game.player.position.z))
+	game.changes[sign_cell]=game.WOOD_SIGN
+	game.structure_orientation[sign_cell]=1
+	game.build_sector(game.sector_at(sign_cell))
+	if not game.set_sign_text(sign_cell,"Casa do Davi\n") or game.sign_texts.get(sign_cell)!="Casa do Davi":
+		printerr("SIGN FAIL: clean text")
+		quit(1)
+		return
+	game.advance_signs(.7)
+	if not game.sign_nodes.has(sign_cell) or game.sign_nodes[sign_cell].no_depth_test or game.sign_nodes[sign_cell].text!="Casa do Davi":
+		printerr("SIGN FAIL: real label")
+		quit(1)
+		return
+	game.open_sign_editor(sign_cell)
+	if game.sign_entry.text!="Casa do Davi":
+		printerr("SIGN FAIL: editor")
+		quit(1)
+		return
+	game.sign_entry.text="Base do Davi"
+	game.sign_dialog.confirmed.emit()
+	game.sign_dialog.hide()
+	if game.sign_texts.get(sign_cell)!="Base do Davi" or not game.save_lab():
+		printerr("SIGN FAIL: editor save")
+		quit(1)
+		return
+	game.lan_apply_sign(sign_cell,"")
+	game.load_lab(true)
+	if game.sign_texts.get(sign_cell)!="Base do Davi":
+		printerr("SIGN FAIL: reload")
+		quit(1)
+		return
+	game.changes.erase(sign_cell)
+	game.structure_orientation.erase(sign_cell)
+	game.lan_apply_sign(sign_cell,"")
+	game.build_sector(game.sector_at(sign_cell))
+	print("SIGN VISUAL OK: rotated sign, real label, editor and solo save reload")
 
 
 
@@ -1349,7 +1385,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=47:
+	if visual_kinds.size()!=48:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1413,7 +1449,7 @@ func _run() -> void:
 		quit(1)
 		return
 	for id: int in visual_ids.values(): game.call("remove_drop",id)
-	print("ITEM VISUAL OK: 47 actual dropped meshes, ground alignment, distinct ore atlas and full door")
+	print("ITEM VISUAL OK: 48 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
