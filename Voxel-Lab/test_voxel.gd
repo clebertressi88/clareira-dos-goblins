@@ -493,5 +493,24 @@ func _run() -> void:
 		quit(1)
 		return
 	print("TREE OK: live planted canopy protected from stale decay")
+	var drop_cell:=Vector3i(20,int(game.call("height_at",20,20))+1,20)
+	var stack_id:=int(game.get("next_apple_id"))
+	game.call("drop_item",drop_cell,3)
+	game.call("drop_item",drop_cell,3)
+	var next_cell:=Vector3i(22,int(game.call("height_at",22,20))+1,20)
+	game.call("drop_item",next_cell,3)
+	game.call("update_apples",.4)
+	if int(game.call("drop_amount",stack_id))!=2 or game.get("apple_drops").has(stack_id+1) or not game.get("apple_drops").has(stack_id+2):
+		printerr("VOXEL FAIL: drop stacks by ground block")
+		quit(1)
+		return
+	var before_stack:=int(game.get("stone_count"))
+	player_body.position=game.get("apple_drops")[stack_id]
+	game.call("update_apples",.01)
+	if int(game.get("stone_count"))!=before_stack+2 or game.get("apple_drops").has(stack_id) or not game.get("apple_drops").has(stack_id+2):
+		printerr("VOXEL FAIL: entire stack pickup")
+		quit(1)
+		return
+	print("DROP OK: same-block stack and total pickup")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
