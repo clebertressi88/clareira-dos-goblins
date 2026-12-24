@@ -200,7 +200,7 @@ func _run() -> void:
 		return
 	var tex: ImageTexture = game.call("make_texture")
 	var img := tex.get_image()
-	if img.get_width()!=320 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+	if img.get_width()!=384 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
@@ -1245,6 +1245,73 @@ func _run() -> void:
 		quit(1)
 		return
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
+	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
+	var visual_kinds: Array=game.call("inventory_kinds")
+	if visual_kinds.size()!=43:
+		printerr("VOXEL FAIL: inventory kind audit changed")
+		quit(1)
+		return
+	var visual_chunk: Vector2i=game.get("chunks").keys()[0]
+	var visual_cell:=Vector3i(visual_chunk.x*16+3,20,visual_chunk.y*16+3)
+	var visual_ids: Dictionary={}
+	for kind: int in visual_kinds:
+		var id:=int(game.get("next_apple_id"))
+		game.call("drop_item",visual_cell,kind)
+		game.get("drop_pickup_delay")[id]=2.0
+		visual_ids[kind]=id
+	game.call("update_apples",0.0)
+	for kind: int in visual_kinds:
+		var id: int=visual_ids[kind]
+		var visual: MeshInstance3D=game.get("apple_nodes").get(id)
+		if not is_instance_valid(visual) or visual.mesh==null or visual.mesh.get_surface_count()==0 or visual.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size()<=0 or visual.material_override==null:
+			printerr("VOXEL FAIL: missing dropped appearance for item ",kind)
+			quit(1)
+			return
+		var box:=visual.mesh.get_aabb()
+		var lo:=Vector3(INF,INF,INF)
+		var hi:=Vector3(-INF,-INF,-INF)
+		for audit_corner in range(8):
+			var point: Vector3=visual.transform*box.get_endpoint(audit_corner)
+			lo=lo.min(point)
+			hi=hi.max(point)
+		var logical: Vector3=game.get("apple_drops")[id]
+		if absf(lo.y-(logical.y-.18))>.002 or absf((lo.x+hi.x)*.5-logical.x)>.002 or absf((lo.z+hi.z)*.5-logical.z)>.002:
+			printerr("VOXEL FAIL: ground alignment for item ",kind)
+			quit(1)
+			return
+		if kind in [8,12,13,14,16,32,36,43,44,45,54,55,56]:
+			var arrays:=visual.mesh.surface_get_arrays(0)
+			var colors: PackedColorArray=arrays[Mesh.ARRAY_COLOR]
+			var distinct: Dictionary={}
+			for color: Color in colors: distinct[color]=true
+			if distinct.size()<3:
+				printerr("VOXEL FAIL: generic uncolored mesh for item ",kind)
+				quit(1)
+				return
+	# Face-specific UVs use the same terrain atlas, including newly distinctive ore tiles.
+	for kind: int in [1,15,40,41]:
+		var mesh: ArrayMesh=game.get("dropped_block_meshes")[kind]
+		var arrays:=mesh.surface_get_arrays(0)
+		var uv: PackedVector2Array=arrays[Mesh.ARRAY_TEX_UV]
+		var normals: PackedVector3Array=arrays[Mesh.ARRAY_NORMAL]
+		for i in range(uv.size()):
+			var actual:=floori(uv[i].x*384.0/32.0)
+			var expected: int=int(game.call("voxel_texture_kind",kind,Vector3i(normals[i])))-1
+			if actual!=expected:
+				printerr("VOXEL FAIL: atlas UV mapping for dropped item ",kind)
+				quit(1)
+				return
+	var audit_atlas: Image=game.get("material").albedo_texture.get_image()
+	if audit_atlas.get_region(Rect2i(320,0,32,32)).get_data()==audit_atlas.get_region(Rect2i(352,0,32,32)).get_data() or audit_atlas.get_pixel(327,9).r>=.4 or audit_atlas.get_pixel(359,9).r<=audit_atlas.get_pixel(359,9).b:
+		printerr("VOXEL FAIL: ore atlas distinctions")
+		quit(1)
+		return
+	if game.get("dropped_structure_meshes")[24].get_aabb().size.y<1.9:
+		printerr("VOXEL FAIL: miniature door only contains half")
+		quit(1)
+		return
+	for id: int in visual_ids.values(): game.call("remove_drop",id)
+	print("ITEM VISUAL OK: 43 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
