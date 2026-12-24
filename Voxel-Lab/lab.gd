@@ -113,6 +113,9 @@ var goblin: CharacterBody3D
 var goblin_target := Vector3.ZERO
 var goblin_clock := 0.0
 var goblin_health := 100
+var goblin_hurt_timer := 0.0
+var goblin_knockback := Vector3.ZERO
+var goblin_palette: StandardMaterial3D
 var goblin_attack_timer := 0.0
 var goblin_player_hit_timer := 0.0
 var goblin_attack_flash := 0.0
@@ -1045,7 +1048,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.36"
+	title.text="Clareira Voxel 0.1.37"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1401,7 +1404,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.36"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.37"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1586,6 +1589,7 @@ func setup_goblin() -> void:
 	var model: Node3D=GOBLIN_MODEL.instantiate()
 	goblin.add_child(model)
 	var palette:=StandardMaterial3D.new()
+	goblin_palette=palette
 	palette.vertex_color_use_as_albedo=true
 	palette.albedo_color=Color.WHITE
 	palette.roughness=.85
@@ -1627,6 +1631,9 @@ func goblin_reset() -> void:
 	goblin.velocity=Vector3.ZERO
 	goblin_rethink=0.0
 	goblin_health=100
+	goblin_hurt_timer=0.0
+	goblin_knockback=Vector3.ZERO
+	if is_instance_valid(goblin_palette): goblin_palette.emission_enabled=false
 	goblin_respawn_timer=0.0
 	goblin_attack_timer=1.0
 	goblin.collision_layer=2
@@ -1635,6 +1642,14 @@ func goblin_reset() -> void:
 func damage_goblin(amount: int) -> bool:
 	if goblin_health<=0 or amount<=0: return false
 	goblin_health=maxi(0,goblin_health-amount)
+	goblin_hurt_timer=.22
+	var away:=goblin.position-player.position
+	away.y=0.0
+	goblin_knockback=away.normalized()*2.8 if away.length_squared()>.001 else -goblin.basis.z*2.8
+	if is_instance_valid(goblin_palette):
+		goblin_palette.emission_enabled=true
+		goblin_palette.emission=Color("#e2352f")
+		goblin_palette.emission_energy_multiplier=.7
 	hit_text="Goblin: %d/100" % goblin_health
 	if goblin_health==0:
 		goblin.visible=false
@@ -1716,6 +1731,9 @@ func advance_goblin(dt: float) -> void:
 	goblin_player_hit_timer=maxf(0.0,goblin_player_hit_timer-dt)
 	goblin_attack_timer=maxf(0.0,goblin_attack_timer-dt)
 	goblin_attack_flash=maxf(0.0,goblin_attack_flash-dt)
+	var was_hurt:=goblin_hurt_timer>0.0
+	goblin_hurt_timer=maxf(0.0,goblin_hurt_timer-dt)
+	if was_hurt and goblin_hurt_timer<=0.0 and is_instance_valid(goblin_palette): goblin_palette.emission_enabled=false
 	if goblin_health<=0:
 		goblin_respawn_timer-=dt
 		if goblin_respawn_timer<=0.0: goblin_reset()
@@ -1723,6 +1741,15 @@ func advance_goblin(dt: float) -> void:
 	var nearby:=goblin.position.distance_to(player.position)<36.0
 	goblin.visible=nearby
 	if not nearby: return
+	if goblin_hurt_timer>0.0:
+		goblin.velocity.x=goblin_knockback.x
+		goblin.velocity.z=goblin_knockback.z
+		goblin.velocity.y=-.05 if goblin.is_on_floor() else goblin.velocity.y-12.0*dt
+		goblin.move_and_slide()
+		animate_goblin(dt,false)
+		goblin_target=goblin.position
+		goblin_rethink=0.0
+		return
 	if goblin.position.y<MIN_Y-8:
 		goblin_reset()
 		return
@@ -1948,7 +1975,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.36\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.37\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
