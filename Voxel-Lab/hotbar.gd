@@ -129,17 +129,26 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(-9,-11),p+Vector2(13,-11),Color("#ecf2f5"),2.0,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Lingote",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
-	elif item in [1,2,3,5,6,10,15,40,41] and amount>0:
-		var top: int=10 if item==40 else (11 if item==41 else TILES[item])
+	elif item in [1,2,3,5,6,10,15,40,41,46] and amount>0:
+		var top: int=12 if item==46 else (10 if item==40 else (11 if item==41 else TILES[item]))
 		var side: int=4 if item==1 else (8 if item==15 else top)
 		var p := center+Vector2(0,-10)
 		textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
 		textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
 		textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		var display_name: String="Min. carvão" if item==40 else ("Min. ferro" if item==41 else NAMES[item])
+		var display_name: String="Areia" if item==46 else ("Min. carvão" if item==40 else ("Min. ferro" if item==41 else NAMES[item]))
 		if show_name: draw_string(font,center+Vector2(-38,54),display_name,HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 
+	elif item==47 and amount>0:
+		var p:=center+Vector2(0,-3)
+		var rect:=Rect2(p-Vector2(17,17),Vector2(34,34))
+		draw_rect(rect,Color(.58,.86,.98,.34),true)
+		draw_rect(rect,Color("#a4dce7"),false,3)
+		draw_line(p+Vector2(-9,7),p+Vector2(8,-10),Color(.92,1,1,.85),2,true)
+		draw_line(p+Vector2(2,11),p+Vector2(11,2),Color(.92,1,1,.65),2,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Vidro",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==8 and amount>0:
 		var p:=center+Vector2(0,1)
 		draw_circle(p+Vector2(2,3),17,Color("#592220"))
