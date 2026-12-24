@@ -26,6 +26,12 @@ const PLANKS := 10
 const ITEM_STICK := 11
 const ITEM_BUCKET := 12
 const ITEM_WATER_BUCKET := 13
+const ITEM_CLUB := 14
+const CLUB_MAX_DURABILITY := 40
+var club_durability: Array[int]=[]
+var drop_club_durability: Dictionary={}
+var dropped_club_mesh:=CylinderMesh.new()
+var dropped_club_material:=StandardMaterial3D.new()
 var bucket_count := 0
 var water_bucket_count := 0
 var craft_bucket_button: Button
@@ -345,7 +351,9 @@ func drop_selected() -> bool:
 	var pos: Vector3=player.position+Vector3.UP*.8+forward*1.75
 	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 	if solid_at(cell)!=AIR: pos=player.position+Vector3.UP*.8
-	change_stock(kind,-1)
+	if kind==ITEM_CLUB:
+		drop_club_durability[next_apple_id]=club_durability.pop_front()
+	else: change_stock(kind,-1)
 	apple_drops[next_apple_id]=pos
 	drop_kinds[next_apple_id]=kind
 	drop_pickup_delay[next_apple_id]=2.0
@@ -365,6 +373,11 @@ func prepare_dropped_blocks() -> void:
 	dropped_bucket_mesh.radial_segments=10
 	empty_bucket_mat.albedo_color=Color("#ab8253")
 	full_bucket_mat.albedo_color=Color("#3e92bd")
+	dropped_club_mesh.top_radius=.095
+	dropped_club_mesh.bottom_radius=.035
+	dropped_club_mesh.height=.54
+	dropped_club_mesh.radial_segments=8
+	dropped_club_material.albedo_color=Color("#795332")
 	var atlas:=material.albedo_texture.get_image()
 	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS]:
 		var tile: int=7 if kind==PLANKS else (kind-1 if kind<=STONE else kind)
@@ -385,6 +398,7 @@ func remove_drop(id: int) -> void:
 	drop_pickup_delay.erase(id)
 	drop_amounts.erase(id)
 	drop_batches.erase(id)
+	drop_club_durability.erase(id)
 	if apple_nodes.has(id):
 		apple_nodes[id].queue_free()
 		apple_nodes.erase(id)
@@ -442,7 +456,7 @@ func update_apples(dt: float) -> void:
 		pos.y=move_toward(pos.y,rest,dt*4.5)
 		apple_drops[id]=pos
 		if absf(pos.y-rest)<.01:
-			var stack_key:=Vector4i(floori(pos.x),floori(pos.y),floori(pos.z),int(drop_kinds.get(id,ITEM_APPLE)))
+			var stack_key:=Vector4i(floori(pos.x),floori(pos.y),floori(pos.z),int(drop_kinds.get(id,ITEM_APPLE))*64+int(drop_club_durability.get(id,0)))
 			if stacks.has(stack_key):
 				merge_drops(int(stacks[stack_key]),id)
 			else:
@@ -454,7 +468,9 @@ func update_apples(dt: float) -> void:
 		if delay<=0.0 and (player.position.distance_to(pos)<1.35 or (player.position+Vector3(0,.8,0)).distance_to(pos)<1.2):
 			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
 			var amount:=drop_amount(id)
-			change_stock(kind,amount)
+			if kind==ITEM_CLUB:
+				for k in range(amount): club_durability.append(clampi(int(drop_club_durability.get(id,20)),1,CLUB_MAX_DURABILITY))
+			else: change_stock(kind,amount)
 			hit_text="Coletou %s × %d!" % [item_name(kind),amount]
 			remove_drop(id)
 			continue
@@ -473,6 +489,10 @@ func update_apples(dt: float) -> void:
 			elif kind==ITEM_STICK:
 				node.mesh=dropped_stick_mesh
 				node.material_override=dropped_stick_material
+				node.rotation.z=PI/2.0
+			elif kind==ITEM_CLUB:
+				node.mesh=dropped_club_mesh
+				node.material_override=dropped_club_material
 				node.rotation.z=PI/2.0
 			elif kind in [ITEM_BUCKET,ITEM_WATER_BUCKET]:
 				node.mesh=dropped_bucket_mesh
@@ -1076,6 +1096,7 @@ func stock(kind: int) -> int:
 		ITEM_STICK: return stick_count
 		ITEM_BUCKET: return bucket_count
 		ITEM_WATER_BUCKET: return water_bucket_count
+		ITEM_CLUB: return club_durability.size()
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
@@ -1259,7 +1280,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.50"
+	title.text="Clareira Voxel 0.1.51"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1293,7 +1314,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	make_inventory(root)
 
 func item_name(kind: int) -> String:
-	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água"][kind]
+	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete"][kind]
 
 func make_inventory(root: Control) -> void:
 	inventory_panel=PanelContainer.new()
@@ -1346,7 +1367,7 @@ func refresh_inventory() -> void:
 	for child in inventory_items.get_children():
 		inventory_items.remove_child(child)
 		child.queue_free()
-	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET]:
+	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB]:
 		if stock(item)<=0: continue
 		add_inventory_circle(item,stock(item))
 	while inventory_items.get_child_count()<12:
@@ -1381,6 +1402,7 @@ func add_inventory_circle(item: int, amount: int) -> void:
 	button.focus_mode=Control.FOCUS_NONE
 	if item>0:
 		button.tooltip_text="%s × %d" % [item_name(item),amount]
+		if item==ITEM_CLUB and not club_durability.is_empty(): button.tooltip_text+=" | Durabilidade %d/40" % club_durability[0]
 		button.pressed.connect(_assign_inventory_item.bind(item))
 		button.set_drag_forwarding(_inventory_drag.bind(item,button),Callable(),Callable())
 	else:
@@ -1426,7 +1448,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -1637,7 +1659,7 @@ func save_lab() -> bool:
 	var fruits: Array=[]
 	for id: int in apple_drops:
 		var pos: Vector3=apple_drops[id]
-		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0),drop_amount(id),drop_batches.get(id,[])])
+		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0),drop_amount(id),drop_batches.get(id,[]),drop_club_durability.get(id,0)])
 	var plants:Array=[]
 	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
 	var planted:Array=[]
@@ -1648,7 +1670,7 @@ func save_lab() -> bool:
 	for p: Vector3i in removed_water_sources: removed_sources.append([p.x,p.y,p.z])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -1664,6 +1686,8 @@ func load_lab() -> void:
 			saved_player_position=pos
 			saved_player_yaw=float(pose[3]) if is_finite(float(pose[3])) else 0.0
 			saved_player_pitch=clampf(float(pose[4]),-1.52,1.52) if is_finite(float(pose[4])) else 0.0
+	for durability in data.get("club_durability",[]):
+		if int(durability)>0: club_durability.append(clampi(int(durability),1,CLUB_MAX_DURABILITY))
 	var stored_commands: Variant=data.get("command_history",[])
 	if stored_commands is Array:
 		for line in stored_commands:
@@ -1708,7 +1732,7 @@ func load_lab() -> void:
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET]: slot_items[i]=kind
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -1727,10 +1751,11 @@ func load_lab() -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
 					if row.size()>=8 and row[7] is Array and not row[7].is_empty(): drop_batches[id]=row[7]
+					if int(drop_kinds[id])==ITEM_CLUB: drop_club_durability[id]=clampi(int(row[8]),1,CLUB_MAX_DURABILITY) if row.size()>=9 else 20
 					next_apple_id=maxi(next_apple_id,id+1)
 
 func _notification(what: int) -> void:
@@ -1738,7 +1763,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.50"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.51"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1999,6 +2024,24 @@ func goblin_reset() -> void:
 		goblin_model.position=Vector3.ZERO
 	goblin.visible=true
 
+func drop_goblin_club(roll: float) -> bool:
+	if roll>=.20: return false
+	var p:=Vector3i(floori(goblin.position.x),floori(goblin.position.y),floori(goblin.position.z))
+	var id:=next_apple_id
+	drop_item(p,ITEM_CLUB)
+	drop_club_durability[id]=randi_range(10,35)
+	return true
+
+func player_attack_goblin() -> bool:
+	if selected_material()==ITEM_CLUB and not club_durability.is_empty():
+		if not damage_goblin(30): return false
+		club_durability[0]-=1
+		if club_durability[0]<=0:
+			club_durability.pop_front()
+			hit_text="Porrete quebrou!"
+		return true
+	return damage_goblin(20)
+
 func damage_goblin(amount: int) -> bool:
 	if goblin_health<=0 or amount<=0: return false
 	goblin_health=maxi(0,goblin_health-amount)
@@ -2016,6 +2059,7 @@ func damage_goblin(amount: int) -> bool:
 		goblin.collision_layer=0
 		goblin.velocity=Vector3.ZERO
 		goblin_respawn_timer=15.0
+		drop_goblin_club(randf())
 		hit_text="Goblin derrotado!"
 	return true
 
@@ -2508,7 +2552,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not hit.is_empty():
 			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider==goblin:
 				if from.distance_to(hit.position)<=3.0 and goblin_player_hit_timer<=0.0:
-					if damage_goblin(20): goblin_player_hit_timer=.45
+					if player_attack_goblin(): goblin_player_hit_timer=.45
 				return
 			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider.has_meta("sapling_cell"):
 				break_sapling(hit.collider.get_meta("sapling_cell"))
@@ -2540,8 +2584,9 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.50 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.51 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
+	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
 		for item: int in slot_items: slot_counts.append(stock(item))
