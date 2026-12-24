@@ -40,6 +40,7 @@ func run() -> void:
 		return
 	var host_cell:=Vector3i(1,int(game.call("height_at",1,0)),0)
 	var guest_cell:=Vector3i(4,int(game.call("height_at",4,3)),3)
+	var door_cell:=Vector3i(2,int(game.call("height_at",2,0))+1,0)
 	var guest_pose:=Vector3(3.5,float(game.call("height_at",3,3))+1.05,3.5)
 	for i in range(200):
 		await create_timer(.1).timeout
@@ -61,6 +62,23 @@ func run() -> void:
 			if game.call("block_at",host_cell)!=0 or int(game.call("stock",1))<1:
 				fail("host excavation not committed")
 				return
+			await create_timer(.2).timeout
+			game.get("player").rotation.y=PI*.5
+			await create_timer(.2).timeout
+			if not bool(lan.call("_stock_add",1,24,1)):
+				fail("door fixture stock")
+				return
+			lan.call("_send_stock",1)
+			lan.call("request_block",true,door_cell,24)
+			if game.call("block_at",door_cell)!=24 or game.call("block_at",door_cell+Vector3i.UP)!=33:
+				fail("door placement in actual host")
+				return
+			await create_timer(.2).timeout
+			lan.call("request_toggle",door_cell)
+			if game.call("block_at",door_cell)!=25:
+				fail("door opening in actual host")
+				return
+			game.get("player").rotation.y=0.0
 			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
@@ -107,6 +125,9 @@ func run() -> void:
 		if game.call("block_at",host_cell)!=0 or game.call("block_at",guest_cell)!=0:
 			fail("shared world edits lost after host restart")
 			return
+		if game.call("block_at",door_cell)!=25 or game.call("block_at",door_cell+Vector3i.UP)!=34 or int(game.get("structure_orientation").get(door_cell,-1))<0 or game.get("structure_orientation").get(door_cell)!=game.get("structure_orientation").get(door_cell+Vector3i.UP):
+			fail("open door or orientation lost after actual host restart")
+			return
 		if int(game.call("stock",1))<1:
 			fail("own inventory lost after restart")
 			return
@@ -141,5 +162,5 @@ func run() -> void:
 	if not host and FileAccess.file_exists(HOST):
 		fail("guest wrote host world save")
 		return
-	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, edits, identity, stock, profile and solo sentinel")
+	print("LAN RESTART OK: "+("host" if host else "client")+" "+args[2]+" actual scene, edits, open door and orientation, identity, stock, profile and solo sentinel")
 	quit(0)
