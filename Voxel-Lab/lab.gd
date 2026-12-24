@@ -16,6 +16,10 @@ const GRASS := 1
 const DIRT := 2
 const STONE := 3
 const BEDROCK := 4
+const WOOD := 5
+const LEAVES := 6
+const WATER := 7
+const POND := Vector2i(-10,-7)
 const FACE_DATA := [
 	[Vector3i(0,0,1),Vector3.RIGHT,Vector3.UP],
 	[Vector3i(0,0,-1),Vector3.LEFT,Vector3.UP],
@@ -24,9 +28,12 @@ const FACE_DATA := [
 	[Vector3i(0,1,0),Vector3.RIGHT,Vector3.FORWARD],
 	[Vector3i(0,-1,0),Vector3.RIGHT,Vector3.BACK]
 ]
-const COLORS := [Color.TRANSPARENT,Color("#79984d"),Color("#94704c"),Color("#7f878b"),Color("#3f4447")]
+const COLORS := [Color.TRANSPARENT,Color("#79984d"),Color("#94704c"),Color("#7f878b"),Color("#3f4447"),Color("#916337"),Color("#63864d"),Color("#428fbc")]
 var changes: Dictionary = {}
 var chunks: Dictionary = {}
+var feature_blocks: Dictionary = {}
+var water_meshes: Dictionary = {}
+var water_material := StandardMaterial3D.new()
 var material := StandardMaterial3D.new()
 var player: CharacterBody3D
 var camera: Camera3D
@@ -34,6 +41,9 @@ var hud: Label
 var stone_count := 0
 var dirt_count := 0
 var grass_count := 0
+var wood_count := 0
+var leaf_count := 0
+var swimming := false
 var look_pitch := 0.0
 var mesh_ms := 0.0
 var hit_text := ""
@@ -55,17 +65,45 @@ const SAVE_PATH := "user://voxel_lab_save.json"
 const UPDATER = preload("res://updater.gd")
 
 func height_at(x: int,z: int) -> int:
-	return 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
+	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
+	var d := Vector2(x-POND.x,z-POND.y).length()
+	if d<2.7: return mini(natural,-3)
+	if d<4.8: return mini(natural,-1)
+	if d<6.0: return maxi(natural,0)
+	return natural
+
+func make_trees() -> void:
+	for pos: Vector2i in [Vector2i(-6,5),Vector2i(8,6),Vector2i(16,0),Vector2i(-20,8),Vector2i(8,-15),Vector2i(-17,-14),Vector2i(18,15),Vector2i(-21,21)]:
+		var base := height_at(pos.x,pos.y)+1
+		var tall := 3+absi(hash(pos))%2
+		for y in range(base,base+tall):
+			feature_blocks[Vector3i(pos.x,y,pos.y)]=WOOD
+		for dy in range(-1,2):
+			for dz in range(-2,3):
+				for dx in range(-2,3):
+					if absi(dx)+absi(dz)+absi(dy)>3: continue
+					var p := Vector3i(pos.x+dx,base+tall-1+dy,pos.y+dz)
+					if not feature_blocks.has(p) and p.y>height_at(p.x,p.z):
+						feature_blocks[p]=LEAVES
+
+func selected_material() -> int:
+	return [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,AIR][selected]
+
+func in_water(pos: Vector3) -> bool:
+	return block_at(Vector3i(floori(pos.x),floori(pos.y),floori(pos.z)))==WATER
 
 func block_at(p: Vector3i) -> int:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<MIN_Y or p.y>MAX_Y:
 		return AIR
 	if changes.has(p):
 		return int(changes[p])
+	if feature_blocks.has(p):
+		return int(feature_blocks[p])
 	if p.y==MIN_Y:
 		return BEDROCK
 	var top := height_at(p.x,p.z)
 	if p.y>top:
+		if p.y<=0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8: return WATER
 		return AIR
 	if p.y==top:
 		return GRASS
@@ -99,6 +137,9 @@ func build_sector(key: Vector2i) -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var faces := 0
+	var water_faces := 0
+	var wt := SurfaceTool.new()
+	wt.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for z in range(key.y*SIZE,(key.y+1)*SIZE):
 		for x in range(key.x*SIZE,(key.x+1)*SIZE):
 			for y in range(MIN_Y,MAX_Y+1):
@@ -106,9 +147,18 @@ func build_sector(key: Vector2i) -> void:
 				var kind := block_at(p)
 				if kind==AIR:
 					continue
+				if kind==WATER:
+					if block_at(p+Vector3i.UP)==AIR:
+						var q := Vector3(p)+Vector3(0,.9,0)
+						var verts: Array[Vector3] = [q+Vector3(0,0,1),q+Vector3(1,0,1),q+Vector3(1,0,0),q]
+						for index in [0,2,1,0,3,2]:
+							wt.set_normal(Vector3.UP)
+							wt.add_vertex(verts[index])
+						water_faces+=1
+					continue
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
-					if block_at(p+n)!=AIR:
+					if block_at(p+n) not in [AIR,WATER]:
 						continue
 					var normal := Vector3(n)
 					var u: Vector3 = face[1]
@@ -116,6 +166,8 @@ func build_sector(key: Vector2i) -> void:
 					var center := Vector3(p)+Vector3.ONE*.5+normal*.5
 					var corners: Array[Vector3] = [center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
 					var texture_kind := kind
+					if kind==WOOD: texture_kind=6
+					elif kind==LEAVES: texture_kind=7
 					if kind==GRASS:
 						if n.y<0: texture_kind=DIRT
 						elif n.y==0: texture_kind=5
@@ -128,7 +180,7 @@ func build_sector(key: Vector2i) -> void:
 						var orientation := absi(hash(p+n*31)) % 4
 						if orientation%2==1: coord.x=1.0-coord.x
 						if n.y!=0 and orientation>=2: coord.y=1.0-coord.y
-						var tex_u := (float(texture_kind-1)*32.0+0.5+coord.x*31.0)/160.0
+						var tex_u := (float(texture_kind-1)*32.0+0.5+coord.x*31.0)/224.0
 						var tex_v := (0.5+coord.y*31.0)/32.0
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
@@ -140,6 +192,18 @@ func build_sector(key: Vector2i) -> void:
 		var mesh := st.commit()
 		visual.mesh=mesh
 		collider.shape=mesh.create_trimesh_shape()
+	if water_faces>0:
+		var water_node: MeshInstance3D
+		if water_meshes.has(key): water_node=water_meshes[key]
+		else:
+			water_node=MeshInstance3D.new()
+			water_node.material_override=water_material
+			water_node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(water_node)
+			water_meshes[key]=water_node
+		water_node.mesh=wt.commit()
+	elif water_meshes.has(key):
+		water_meshes[key].mesh=null
 	mesh_ms=float(Time.get_ticks_usec()-start)/1000.0
 	body.set_meta("faces",faces)
 
@@ -152,7 +216,7 @@ func rebuild_around(p: Vector3i) -> void:
 			build_sector(key)
 func dig_block(p: Vector3i) -> int:
 	var kind := block_at(p)
-	if kind==AIR or kind==BEDROCK:
+	if kind in [AIR,BEDROCK,WATER]:
 		return AIR
 	changes[p]=AIR
 	rebuild_around(p)
@@ -160,6 +224,8 @@ func dig_block(p: Vector3i) -> int:
 		DIRT: dirt_count+=1
 		STONE: stone_count+=1
 		GRASS: grass_count+=1
+		WOOD: wood_count+=1
+		LEAVES: leaf_count+=1
 	return kind
 
 func stock(kind: int) -> int:
@@ -167,10 +233,12 @@ func stock(kind: int) -> int:
 		GRASS: return grass_count
 		DIRT: return dirt_count
 		STONE: return stone_count
+		WOOD: return wood_count
+		LEAVES: return leaf_count
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
-	if kind<GRASS or kind>STONE or stock(kind)<=0 or block_at(p)!=AIR:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
@@ -183,11 +251,13 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		GRASS: grass_count-=1
 		DIRT: dirt_count-=1
 		STONE: stone_count-=1
+		WOOD: wood_count-=1
+		LEAVES: leaf_count-=1
 	rebuild_around(p)
 	return true
 
 func make_texture() -> ImageTexture:
-	var atlas := Image.create(160,32,false,Image.FORMAT_RGB8)
+	var atlas := Image.create(224,32,false,Image.FORMAT_RGB8)
 	var tiles: Array[Image] = []
 	var organic := FastNoiseLite.new()
 	organic.seed=7919
@@ -219,8 +289,17 @@ func make_texture() -> ImageTexture:
 	for x in range(32):
 		for y in range(5+(x%3)):
 			atlas.set_pixel(128+x,y,tiles[0].get_pixel(x,y))
+	for k in range(5,7):
+		for y in range(32):
+			for x in range(32):
+				var base:=Color("#916337") if k==5 else Color("#63864d")
+				var r := float(absi(hash(Vector3i(x,y,k)))%21)/20.0
+				var v:=.82+r*.18
+				if k==5 and (x*7)%13<3: v*=.72
+				if k==6 and organic.get_noise_2d(x*2.0,y*2.0)>.25: v+=.09
+				atlas.set_pixel(k*32+x,y,base*Color(v,v,v,1))
 	# One-pixel perimeter and a subtle inner highlight; no extra mesh geometry.
-	for k in range(5):
+	for k in range(7):
 		for y in range(32):
 			for x in range(32):
 				var px := k*32+x
@@ -242,7 +321,7 @@ func update_target() -> void:
 	if not hit.is_empty():
 		var point: Vector3=hit.position-hit.normal*.015
 		var kind := block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z)))
-		target_text=["—","Grama","Terra","Pedra","Base resistente"][kind]
+		target_text=["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água"][kind]
 
 func safe_spawn() -> Vector3:
 	var fallback := Vector3(.5,float(MAX_Y)+1.05,.5)
@@ -251,10 +330,10 @@ func safe_spawn() -> Vector3:
 			for x in range(-radius,radius+1):
 				if maxi(absi(x),absi(z))!=radius: continue
 				for y in range(MAX_Y,MIN_Y-1,-1):
-					if block_at(Vector3i(x,y,z))!=AIR:
+					if block_at(Vector3i(x,y,z)) not in [AIR,WATER]:
 						var candidate := Vector3(x+.5,y+1.05,z+.5)
 						if radius==0: fallback=candidate
-						if absi(y-height_at(x,z))<=2:
+						if absi(y-height_at(x,z))<=2 and block_at(Vector3i(x,y+1,z))==AIR:
 							return candidate
 						break
 	return fallback
@@ -288,7 +367,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.11"
+	title.text="Clareira Voxel 0.1.12"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -412,7 +491,7 @@ func save_lab() -> bool:
 		entries.append([p.x,p.y,p.z,changes[p]])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"counts":[grass_count,dirt_count,stone_count]}))
+	file.store_string(JSON.stringify({"edits":entries,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count]}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -426,24 +505,31 @@ func load_lab() -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind>=AIR and kind<=STONE:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES]:
 				changes[p]=kind
 	var counts: Variant = data.get("counts",[])
-	if counts is Array and counts.size()==3:
+	if counts is Array and counts.size()>=3:
 		grass_count=maxi(0,int(counts[0]))
 		dirt_count=maxi(0,int(counts[1]))
 		stone_count=maxi(0,int(counts[2]))
+		if counts.size()>=5:
+			wood_count=maxi(0,int(counts[3]))
+			leaf_count=maxi(0,int(counts[4]))
 
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(player):
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.11"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.12"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	load_lab()
+	make_trees()
+	water_material.albedo_color=Color(.22,.52,.72,.68)
+	water_material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+	water_material.roughness=.35
 	material.roughness=1.0
 	var environment := Environment.new()
 	environment.background_mode=Environment.BG_COLOR
@@ -511,11 +597,14 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
 	var jumping := not player.is_on_floor() or Input.is_physical_key_pressed(KEY_SPACE)
-	var speed := AIR_SPEED if jumping else movement_speed(Input.is_physical_key_pressed(KEY_SHIFT))
+	swimming=in_water(player.position+Vector3(.0,.15,.0))
+	var speed := 2.7 if swimming else (AIR_SPEED if jumping else movement_speed(Input.is_physical_key_pressed(KEY_SHIFT)))
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
-	if not player.is_on_floor():
+	if swimming:
+		player.velocity.y=3.5 if Input.is_physical_key_pressed(KEY_SPACE) else -.45
+	elif not player.is_on_floor():
 		player.velocity.y-=12.0*dt
 	elif Input.is_physical_key_pressed(KEY_SPACE):
 		player.velocity.y=5.4
@@ -582,10 +671,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			var point: Vector3 = hit.position+hit.normal*(.015 if placing else -.015)
 			var p := Vector3i(floori(point.x),floori(point.y),floori(point.z))
 			if placing:
-				hit_text="Bloco colocado!" if place_block(p,selected) else "Sem material ou espaço para colocar"
+				hit_text="Bloco colocado!" if place_block(p,selected_material()) else "Sem material ou espaço para colocar"
 				return
 			var result := dig_block(p)
-			hit_text="Coletou pedra!" if result==STONE else "Coletou terra/grama" if result!=AIR else "Camada de base não escavável"
+			hit_text="Coletou "+["","grama","terra","pedra","","madeira","folhas"][result] if result!=AIR else "Não escavável"
 
 func hud_update() -> void:
 	if not is_instance_valid(hud):
@@ -594,7 +683,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.11\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.12\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
-		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
+		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
