@@ -548,7 +548,13 @@ func _run() -> void:
 		printerr("VOXEL FAIL: place movable water source")
 		quit(1)
 		return
-	print("BUCKET OK: manufacture, collect, place and preserve water source")
+	game.set("water_bucket_count",1)
+	var source_count:=game.get("custom_water_sources").size()
+	if not game.call("place_water",relocated_water) or int(game.get("water_bucket_count"))!=0 or game.get("custom_water_sources").size()!=source_count:
+		printerr("VOXEL FAIL: pouring into existing water source")
+		quit(1)
+		return
+	print("BUCKET OK: manufacture, collect, place, pour into existing source")
 	game.call("goblin_reset")
 	game.get("club_durability").clear()
 	for id in game.get("drop_kinds").keys():
