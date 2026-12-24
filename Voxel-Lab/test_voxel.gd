@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.71" or game.get_window().title!="Reino Goblin 0.1.71" or menu_title.text!="Reino Goblin 0.1.71" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.71") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.72" or game.get_window().title!="Reino Goblin 0.1.72" or menu_title.text!="Reino Goblin 0.1.72" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.72") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -74,6 +74,38 @@ func _run() -> void:
 		quit(1)
 		return
 	print("GLASS VISUAL OK: transparent shared surface, adjacent face cull, collision and no unused draw surface")
+	var slab_cell:=Vector3i(glass_key.x*16+4,20,glass_key.y*16+4)
+	var roof_cell:=slab_cell+Vector3i.RIGHT
+	game.changes[slab_cell]=game.WOOD_SLAB
+	game.changes[roof_cell]=game.WOOD_ROOF
+	game.structure_orientation[roof_cell]=0
+	game.build_sector(glass_key)
+	var slab_st:=SurfaceTool.new()
+	slab_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	game.append_structure_mesh(slab_st,Vector3i.ZERO,game.WOOD_SLAB,0)
+	var slab_mesh:=slab_st.commit()
+	var roof_st:=SurfaceTool.new()
+	roof_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	game.append_structure_mesh(roof_st,Vector3i.ZERO,game.WOOD_ROOF,0)
+	var roof_mesh:=roof_st.commit()
+	if absf(slab_mesh.get_aabb().size.y-.5)>.001 or absf(roof_mesh.get_aabb().size.y-1.0)>.001 or game.build_target(Vector3(slab_cell)+Vector3(.5,.5,.5),Vector3.UP)!=slab_cell+Vector3i.UP:
+		printerr("ROOF FAIL: dimensions or slab placement face")
+		quit(1)
+		return
+	await physics_frame
+	var start:=Vector3(roof_cell)+Vector3(.5,2,.75)
+	var ray:=PhysicsRayQueryParameters3D.create(start,start-Vector3.UP*2.2,1)
+	var roof_hit:Dictionary=game.get_world_3d().direct_space_state.intersect_ray(ray)
+	if roof_hit.is_empty() or absf(float(roof_hit.position.y)-(float(roof_cell.y)+.78))>.03:
+		printerr("ROOF FAIL: sloped physical collision ",roof_hit)
+		quit(1)
+		return
+	game.changes.erase(slab_cell)
+	game.changes.erase(roof_cell)
+	game.structure_orientation.erase(roof_cell)
+	game.build_sector(glass_key)
+	print("ROOF VISUAL OK: half slab, sloped wedge collision and logical placement")
+
 
 
 	var goblin: CharacterBody3D=game.get("goblin")
@@ -794,8 +826,8 @@ func _run() -> void:
 	cells[3]=10
 	cells[4]=10
 	cells[5]=10
-	if game.call("craft_grid_result")!=Vector2i.ZERO:
-		printerr("VOXEL FAIL: bucket rejects straight row")
+	if game.call("craft_grid_result")!=Vector2i(48,6):
+		printerr("VOXEL FAIL: straight plank row should craft slabs, not bucket")
 		quit(1)
 		return
 	cells[4]=0
@@ -1317,7 +1349,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=45:
+	if visual_kinds.size()!=47:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1381,7 +1413,7 @@ func _run() -> void:
 		quit(1)
 		return
 	for id: int in visual_ids.values(): game.call("remove_drop",id)
-	print("ITEM VISUAL OK: 45 actual dropped meshes, ground alignment, distinct ore atlas and full door")
+	print("ITEM VISUAL OK: 47 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
