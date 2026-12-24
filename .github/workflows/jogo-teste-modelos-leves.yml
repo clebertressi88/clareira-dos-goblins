@@ -112,137 +112,18 @@ jobs:
           } else { Copy-Item -LiteralPath $source -Destination $target -Force }
           if ((Get-Item -LiteralPath $target).Length -lt 1000) { throw 'GLB vazio ou invalido.' }
           Write-Host 'Modelo original incorporado ao projeto para importacao. O arquivo bruto nao sera publicado isoladamente.'
-      - name: Gerar malhas leves e aplicar aos controladores do jogo
+      - name: Preservar os modelos originais e isolar saves do teste
         run: |
-          function Invoke-Godot([string]$arguments) {
-            $proc = New-Object System.Diagnostics.Process
-            $proc.StartInfo.FileName = $env:GODOT_EXE
-            $proc.StartInfo.Arguments = $arguments
-            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
-            $proc.StartInfo.UseShellExecute = $false
-            $proc.StartInfo.RedirectStandardOutput = $true
-            $proc.StartInfo.RedirectStandardError = $true
-            $proc.StartInfo.CreateNoWindow = $true
-            [void]$proc.Start()
-            $stdout = $proc.StandardOutput.ReadToEndAsync()
-            $stderr = $proc.StandardError.ReadToEndAsync()
-            if (-not $proc.WaitForExit(240000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot excedeu 240 segundos.' }
-            $rc = $proc.ExitCode
-            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
-            $proc.Dispose()
-            Write-Host "Godot exit code: $rc"
-            return [PSCustomObject]@{Code=$rc;Text=$output}
-          }
           $ErrorActionPreference = 'Stop'
-          $base = 'Projeto-Godot/experimentos/modelos_leves'
-          $source = @'
-          extends SceneTree
-          const REDUCER = preload("res://experimentos/modelos_leves/reducer.gd")
-          const DIR := "res://experimentos/modelos_leves/gerados"
-          func _initialize() -> void:
-          	call_deferred("_run")
-          func own_nodes(node: Node, scene_root: Node) -> void:
-          	for child in node.get_children():
-          		child.scene_file_path = ""
-          		child.owner = scene_root
-          		own_nodes(child,scene_root)
-          func bake(kind: String, source: String, target: int) -> bool:
-          	var packed := load(source) as PackedScene
-          	if packed == null:
-          		return false
-          	var wrap := Node3D.new()
-          	root.add_child(wrap)
-          	var actor := packed.instantiate() as Node3D
-          	if actor == null:
-          		return false
-          	wrap.add_child(actor)
-          	var before := REDUCER.stats(wrap)
-          	var result := REDUCER.optimize(wrap,0.55,target)
-          	if not result.ok:
-          		printerr("BAKE FAILED ",kind," ",JSON.stringify(result))
-          		return false
-          	var after: Dictionary = result.stats
-          	if after.bones >= before.bones or after.triangles >= before.triangles:
-          		return false
-          	own_nodes(actor,actor)
-          	var optimized := PackedScene.new()
-          	if optimized.pack(actor)!=OK:
-          		return false
-          	if ResourceSaver.save(optimized,DIR+"/"+kind+"_jogo.scn")!=OK:
-          		return false
-          	print("JOGO LIGHT ",kind," original=",JSON.stringify(before)," reduced=",JSON.stringify(after))
-          	wrap.free()
-          	return true
-          func _run() -> void:
-          	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(DIR))
-          	if not bake("goblin","res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn",20):
-          		quit(1)
-          		return
-          	if not bake("wolf","res://modelos/dire_wolf/Dire_Wolf_Lite.glb",25):
-          		quit(1)
-          		return
-          	print("JOGO LIGHT BAKE OK")
-          	quit(0)
-          '@
-          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE "$base/bake_game.gd"),$source,(New-Object Text.UTF8Encoding($false)))
-          $ErrorActionPreference = 'Continue'
-          $result = Invoke-Godot '--headless --path Projeto-Godot --import'
-          $log = $result.Text
-          $rc = $result.Code
-          Write-Host $log
-          if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao falhou.' }
-          $result = Invoke-Godot '--headless --path Projeto-Godot --script res://experimentos/modelos_leves/bake_game.gd'
-          $log = $result.Text
-          $rc = $result.Code
-          Write-Host $log
-          if ($rc -ne 0 -or $log -notmatch 'JOGO LIGHT BAKE OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Malhas leves nao validadas.' }
-          $ErrorActionPreference = 'Stop'
-          $g = 'Projeto-Godot/npc_goblin_skirmisher.gd'
-          $w = 'Projeto-Godot/dire_wolf_model.gd'
-          $gt = Get-Content $g -Raw
-          $wt = Get-Content $w -Raw
-          if (-not $gt.Contains('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn') -or -not $wt.Contains('res://modelos/dire_wolf/Dire_Wolf_Lite.glb')) { throw 'Caminhos originais mudaram.' }
-          $gt = $gt.Replace('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn','res://experimentos/modelos_leves/gerados/goblin_jogo.scn')
-          $wt = $wt.Replace('res://modelos/dire_wolf/Dire_Wolf_Lite.glb','res://experimentos/modelos_leves/gerados/wolf_jogo.scn')
-          # Imported fallback retains the original rig check. Gameplay accepts a reduced validated rig.
-          $wt = $wt.Replace('if animation_player == null or skeleton == null or skeleton.get_bone_count() != 35:', 'if animation_player == null or skeleton == null or skeleton.get_bone_count() > 35 or skeleton.get_bone_count() < 1:')
-          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $g),$gt,(New-Object Text.UTF8Encoding($false)))
-          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $w),$wt,(New-Object Text.UTF8Encoding($false)))
           $project = 'Projeto-Godot/project.godot'
           $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Render Horizonte"')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $project),$p,(New-Object Text.UTF8Encoding($false)))
-          # Do not let this experimental executable update itself to the regular release.
           $updater = 'Projeto-Godot/game_updater.gd'
-          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-render-horizonte-windows')
+          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-render-horizonte-original-windows')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $updater),$u,(New-Object Text.UTF8Encoding($false)))
-          $smoke = @'
-          extends SceneTree
-          const GOBLIN = preload("res://npc_goblin_skirmisher.gd")
-          const WOLF = preload("res://dire_wolf_model.gd")
-          const REDUCER = preload("res://experimentos/modelos_leves/reducer.gd")
-          func _initialize() -> void:
-          	call_deferred("_run")
-          func _run() -> void:
-          	var goblin := GOBLIN.new()
-          	var wolf := WOLF.new()
-          	root.add_child(goblin)
-          	root.add_child(wolf)
-          	if not goblin.install() or not wolf.install():
-          		printerr("JOGO LIGHT CONTROLLER FAIL")
-          		quit(1)
-          		return
-          	goblin.set_equipment(true,true)
-          	goblin.animate(Vector3(2,0,0),0.1,true)
-          	wolf.animate(Vector3(2,0,0))
-          	wolf.bite()
-          	var g := REDUCER.stats(goblin)
-          	var w := REDUCER.stats(wolf)
-          	print("JOGO LIGHT CONTROLLERS OK ",JSON.stringify(g)," ",JSON.stringify(w))
-          	goblin.free()
-          	wolf.free()
-          	quit(0)
-          '@
-          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE "$base/smoke_game.gd"),$smoke,(New-Object Text.UTF8Encoding($false)))
+          if (-not (Get-Content 'Projeto-Godot/npc_goblin_skirmisher.gd' -Raw).Contains('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn')) { throw 'Modelo goblin original ausente.' }
+          if (-not (Get-Content 'Projeto-Godot/dire_wolf_model.gd' -Raw).Contains('res://modelos/dire_wolf/Dire_Wolf_Lite.glb')) { throw 'Modelo lobo original ausente.' }
+          Write-Host 'MODELOS ORIGINAIS PRESERVADOS'
       - name: Testar controladores e entrada do jogo completo
         run: |
           function Invoke-Godot([string]$arguments) {
@@ -270,11 +151,11 @@ jobs:
           $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao final falhou.' }
-          $result = Invoke-Godot '--headless --path Projeto-Godot --script res://experimentos/modelos_leves/smoke_game.gd'
+          $result = Invoke-Godot '--headless --path Projeto-Godot --script res://tests/test_current_creature_lab.gd'
           $log = $result.Text
           $rc = $result.Code
           Write-Host $log
-          if ($rc -ne 0 -or $log -notmatch 'JOGO LIGHT CONTROLLERS OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Controladores nao validados.' }
+          if ($rc -ne 0 -or $log -notmatch 'CREATURE LAB OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Controladores nao validados.' }
           $result = Invoke-Godot '--headless --path Projeto-Godot --quit-after 120'
           $log = $result.Text
           $rc = $result.Code
@@ -325,10 +206,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = 'jogo-teste-render-horizonte-windows'
+          $tag = 'jogo-teste-render-horizonte-original-windows'
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - teste renderizacao local e horizonte' --notes 'Build experimental Windows, com goblins e lobo reduzidos. Usa saves separados. FPS real ainda precisa ser medido.'
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - teste renderizacao local e horizonte' --notes 'Build experimental Windows com modelos originais e renderizacao local. Usa saves separados. FPS real ainda precisa ser medido.'
             if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar release experimental.' }
           }
           gh release upload $tag Clareira-dos-Goblins-Windows.zip --clobber
