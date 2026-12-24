@@ -2580,7 +2580,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.65"
+	title.text="Reino Goblin 0.1.66"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2749,7 +2749,7 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 	lan_host_list.clear()
 	for host: Dictionary in hosts:
 		var address: String=host["address"]
-		lan_host_list.add_item("Clareira · %s · %d/%d · PvP %s" % [address,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
+		lan_host_list.add_item("Reino Goblin · %s · %d/%d · PvP %s" % [address,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
 	lan_join_button.disabled=hosts.is_empty()
@@ -4119,7 +4119,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.65"
+	get_window().title = "Reino Goblin 0.1.66"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -5326,7 +5326,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.65 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.66 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
