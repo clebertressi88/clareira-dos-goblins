@@ -65,9 +65,9 @@ func _run() -> void:
 		if durable and int(game.call("equipment_items",kind)[0])!=durability: fail(label+" chest durability")
 		checked+=1
 		print("ITEM LIFECYCLE OK: "+label)
-	for raw: int in [5,41]:
+	for raw: int in [5,41,46]:
 		for fuel: int in [10,36,40]:
-			var output:=36 if raw==5 else 43
+			var output:=36 if raw==5 else 43 if raw==41 else 47
 			game.call("change_stock",raw,2)
 			game.call("change_stock",fuel,2)
 			var raw_before: int=game.call("stock",raw)
@@ -93,6 +93,6 @@ func _run() -> void:
 			if game.get("furnace_states").has(furnace) or int(game.call("stock",output))!=output_before+1-(1 if output==fuel else 0): fail("furnace output/duplicate "+str([raw,fuel]))
 			game.call("set_inventory",false)
 			print("FURNACE RECIPE OK: %s + %s -> %s" % [game.call("item_name",raw),game.call("item_name",fuel),game.call("item_name",output)])
-	print("ITEM LIFECYCLE AUDIT: %d types, six furnace recipes, %d errors" % [checked,errors])
+	print("ITEM LIFECYCLE AUDIT: %d types, nine furnace recipes, %d errors" % [checked,errors])
 	quit(0 if errors==0 else 1)
 
