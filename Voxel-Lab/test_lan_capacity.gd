@@ -1,0 +1,190 @@
+extends SceneTree
+const LAN=preload("res://lan_session.gd")
+const STORE=preload("res://lan_store.gd")
+const DISCOVERY=preload("res://lan_discovery.gd")
+class FakeWorld:
+	extends Node3D
+	var player:=Node3D.new()
+	var changes: Dictionary={}
+	var chunks: Dictionary={}
+	var inventory: Dictionary={}
+	var crop_growth: Dictionary={}
+	var hit_text: String=""
+	var health:=100
+	var day_clock:=0.0
+	var slots: Array=[1,2,3,5,6,10]
+	var selected:=1
+	var craft_ok:=false
+	func _ready() -> void: add_child(player)
+	func sector_at(_cell: Vector3i) -> Vector2i: return Vector2i.ZERO
+	func ensure_dynamic_tree(_sector: Vector2i) -> void: pass
+	func recompute_water(_dirty: Dictionary,_instant: bool) -> void: pass
+	func build_sector(_sector: Vector2i) -> void: pass
+	func rebuild_around(_cell: Vector3i) -> void: pass
+	func solid_at(cell: Vector3i) -> int: return int(changes.get(cell,2 if cell.y<0 else 0))
+	func block_at(cell: Vector3i) -> int: return solid_at(cell)
+	func change_stock(kind: int,delta: int) -> void: inventory[kind]=int(inventory.get(kind,0))+delta
+	func item_name(_kind: int) -> String: return "Terra"
+	func hud_update() -> void: pass
+	func apply_damage(amount: int,_reason: String) -> void: health-=amount
+	func apply_daylight() -> void: pass
+	func safe_spawn() -> Vector3: return Vector3(.5,1,.5)
+	func crop_water_near(_cell: Vector3i) -> bool: return false
+	func lan_render_crops() -> void: pass
+	func lan_capture_profile() -> Dictionary:
+		var p:=player.position
+		return {"pose":[p.x,p.y,p.z,player.rotation.y,0.0],"health":health,"slots":slots.duplicate(),"selected":selected,"inventory":STORE.inventory_rows(inventory)}
+	func lan_restore_profile(record: Dictionary) -> void:
+		var p: Array=record["pose"]
+		player.position=Vector3(p[0],p[1],p[2])
+		player.rotation.y=float(p[3])
+		health=int(record["health"])
+		slots=record["slots"].duplicate()
+		selected=int(record["selected"])
+		lan_apply_inventory(record["inventory"])
+	func lan_apply_inventory(rows: Array) -> void: inventory=STORE.inventory_from_rows(rows)
+	func lan_craft_result(ok: bool,_kind: int,_amount: int) -> void: craft_ok=ok
+	func lan_set_health(hp: int) -> void: health=hp
+
+
+var worlds: Array=[]
+var guests: Array=[]
+var test_prefix: String=""
+var host: FakeWorld
+var host_lan: Node
+var listener: Node
+
+func _initialize() -> void: run.call_deferred()
+func check(good: bool,reason: String) -> bool:
+	if good: return true
+	printerr("LAN CAPACITY FAIL: "+reason)
+	quit(1)
+	return false
+
+func create_guest(index: int,nickname: String="",suffix: String="") -> Node:
+	var game:=FakeWorld.new()
+	game.name="Guest%d%s" % [index,suffix]
+	root.add_child(game)
+	set_multiplayer(SceneMultiplayer.new(),game.get_path())
+	var manager:=LAN.new()
+	manager.name="LAN"
+	game.add_child(manager)
+	if not manager.start(game,false,"127.0.0.1",false,test_prefix+"_host.json",test_prefix+"_guest%d.json" % index,nickname):
+		return null
+	worlds.append(game)
+	return manager
+
+func run() -> void:
+	test_prefix="user://lan_capacity_ci_"+STORE.token()
+	host=FakeWorld.new()
+	host.name="TestHost"
+	root.add_child(host)
+	host.player.position=Vector3(.5,1,.5)
+	set_multiplayer(SceneMultiplayer.new(),host.get_path())
+	host_lan=LAN.new()
+	host_lan.name="LAN"
+	host.add_child(host_lan)
+	if not check(host_lan.start(host,true,"127.0.0.1",false,test_prefix+"_host.json",test_prefix+"_unused.json"),"host bind"): return
+	listener=DISCOVERY.new()
+	root.add_child(listener)
+	if not check(listener.start_listening(),"UDP listener bind"): return
+	if not check(host_lan.discovery.start_advertising("127.0.0.1",false,"127.0.0.1"),"UDP loopback advertising"): return
+	host_lan._refresh_capacity()
+	for i in range(40):
+		await create_timer(.1).timeout
+		if listener.list_hosts().size()==1: break
+	if not check(listener.list_hosts().size()==1 and int(listener.list_hosts()[0]["players"])==1,"initial available host advertised"): return
+	var first:=create_guest(0,"Zico")
+	if not check(first!=null,"Zico guest start"): return
+	guests.append(first)
+	for i in range(50):
+		await create_timer(.1).timeout
+		if first.ready_for_play and listener.list_hosts().size()==1 and int(listener.list_hosts()[0]["players"])==2: break
+	if not check(first.ready_for_play and listener.list_hosts().size()==1 and int(listener.list_hosts()[0]["players"])==2,"advertise seats with two players"): return
+	for i in range(1,7):
+		var manager:=create_guest(i,"Jogador"+str(i+2))
+		if not check(manager!=null,"guest start "+str(i)): return
+		guests.append(manager)
+	for tick in range(100):
+		await create_timer(.1).timeout
+		var ready_count:=0
+		for guest in guests:
+			if guest.ready_for_play and guest.avatars.size()==7: ready_count+=1
+		if ready_count==7 and host_lan.participants.size()==8 and host_lan.avatars.size()==7: break
+	if not check(host_lan.participants.size()==8 and host_lan.avatars.size()==7,"eight actual ENet participants"): return
+	var slots: Dictionary={}
+	var labels: Dictionary={}
+	var colors: Dictionary={}
+	for id in host_lan.participant_slots:
+		slots[host_lan.participant_slots[id]]=true
+	for avatar in host_lan.avatars.values():
+		labels[avatar.get_meta("lan_label")]=true
+		var mesh: MeshInstance3D=avatar.get_child(1)
+		colors[mesh.material_override.albedo_color]=true
+	if not check(slots.size()==8 and labels.size()==7 and colors.size()==7,"unique slots, avatar labels and colors"): return
+	var zico_id: int=first.multiplayer.get_unique_id()
+	var zico_slot: int=host_lan.participant_slots[zico_id]
+	if not check(host_lan.participant_names[zico_id]=="Zico" and str(host_lan.avatars[zico_id].get_meta("lan_label")).begins_with("Zico"),"named identity Zico"): return
+	for guest in guests:
+		if not check(guest.ready_for_play and guest.avatars.size()==7,"all guests see seven remote avatars"): return
+	if not check(not host_lan.discovery.advert_ready,"full host stops advertising"): return
+	for i in range(70):
+		await create_timer(.1).timeout
+		if listener.list_hosts().is_empty(): break
+	if not check(listener.list_hosts().is_empty(),"full host expires from discovery"): return
+	var ninth:=create_guest(7,"Excedente")
+	if not check(ninth!=null,"ninth attempted network connection"): return
+	await create_timer(2.0).timeout
+	if not check(not ninth.ready_for_play and host_lan.participants.size()==8 and host_lan.multiplayer.get_peers().size()==7,"ninth not admitted and ENet limit seven"): return
+	ninth.set_process(false)
+	ninth.multiplayer.multiplayer_peer.close()
+	ninth.game.queue_free()
+	var mine:=Vector3i(2,-1,0)
+	first.request_block(false,mine,2)
+	guests[1].request_block(false,mine,2)
+	await create_timer(.4).timeout
+	var total:=0
+	for guest in guests:
+		var inv: Dictionary=guest.game.inventory
+		total+=int(inv.get(2,0))
+	if not check(total==1 and host.changes.get(mine)==0 and not host.inventory.has(2),"two requests same block grant one item only"): return
+	for guest in guests:
+		if not check(guest.game.changes.get(mine)==0,"edit synchronized to all eight peers"): return
+	# Make Zico own a known additional stock item before graceful departure.
+	first.request_block(false,Vector3i(3,-1,0),2)
+	await create_timer(.3).timeout
+	var stock_before:=int(first.game.inventory.get(2,0))
+	if not check(stock_before>=1,"Zico inventory for reconnect"): return
+	first.begin_leave()
+	for i in range(30):
+		await create_timer(.1).timeout
+		if first.leave_finished: break
+	if not check(first.leave_finished and first.leave_ok,"host saved named player before exit"): return
+	var identity: String=first.device_identity
+	first.set_process(false)
+	first.multiplayer.multiplayer_peer.close()
+	first.game.queue_free()
+	for i in range(80):
+		await create_timer(.1).timeout
+		if host_lan.participants.size()==7 and listener.list_hosts().size()==1 and int(listener.list_hosts()[0]["players"])==7: break
+	if not check(host_lan.participants.size()==7 and listener.list_hosts().size()==1 and int(listener.list_hosts()[0]["players"])==7,"slot released and advertisement restored"): return
+	var restored:=create_guest(0,"","R")
+	if not check(restored!=null,"reconnecting profile start"): return
+	for i in range(80):
+		await create_timer(.1).timeout
+		if restored.ready_for_play and restored.avatars.size()==7 and host_lan.participants.size()==8: break
+	var restored_id: int=restored.multiplayer.get_unique_id()
+	if not check(restored.ready_for_play and restored.device_identity==identity and int(restored.game.inventory.get(2,0))==stock_before and host_lan.participant_names.get(restored_id)=="Zico" and int(host_lan.participant_slots.get(restored_id))==zico_slot,"stable identity, stock, nickname and preferred color/slot after reconnect"): return
+	if not check(host_lan.save_now(),"save eight-player map"): return
+	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
+	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
+	for guest in guests:
+		if is_instance_valid(guest): guest.multiplayer.multiplayer_peer.close()
+	restored.multiplayer.multiplayer_peer.close()
+	host_lan.multiplayer.multiplayer_peer.close()
+	listener.stop_listening()
+	host_lan.discovery.stop_advertising()
+	for name in DirAccess.get_files_at("user://"):
+		if name.begins_with(test_prefix.trim_prefix("user://")): DirAccess.remove_absolute(ProjectSettings.globalize_path("user://"+name))
+	print("LAN CAPACITY OK: eight real ENet players; ninth excluded; distinct labels/colors; Zico reconnect; authority and discovery capacity/expiry")
+	quit(0)
