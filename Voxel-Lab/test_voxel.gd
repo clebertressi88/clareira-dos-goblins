@@ -175,6 +175,18 @@ func _run() -> void:
 		quit(1)
 		return
 	var player_body: CharacterBody3D=game.get("player")
+	var saved_pose: Array=game.call("player_pose_for_save")
+	if saved_pose.size()!=5 or not is_equal_approx(float(saved_pose[0]),player_body.position.x):
+		printerr("VOXEL FAIL: saving player pose")
+		quit(1)
+		return
+	game.set("saved_player_position",player_body.position)
+	var restored: Vector3=game.call("restored_player_position")
+	if restored.distance_to(player_body.position)>.001 or game.call("position_is_clear",Vector3(0,-12,0)):
+		printerr("VOXEL FAIL: restored player position")
+		quit(1)
+		return
+	game.set("saved_player_position",Vector3.INF)
 	if floori(player_body.position.x)!=5 or floori(player_body.position.y)!=20 or floori(player_body.position.z)!=10 or game.call("execute_command","/tp 0 -12 0")=="" or game.call("execute_command","/tp 500000 3 0")=="" or game.call("execute_command","/spawn")!="":
 		printerr("VOXEL FAIL: teleport safe bounds")
 		quit(1)
