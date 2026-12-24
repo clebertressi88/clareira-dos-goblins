@@ -3,7 +3,7 @@ extends Node
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 8
+const PROTOCOL := 9
 const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000
