@@ -89,9 +89,13 @@ var inventory_slot: OptionButton
 var planted_origins: Dictionary = {}
 var plantings: Dictionary = {}
 var sapling_nodes: Dictionary = {}
-var sprout_mesh := SphereMesh.new()
+var sprout_mesh: ArrayMesh
 var sprout_material := StandardMaterial3D.new()
 var drop_kinds: Dictionary = {}
+var drop_pickup_delay: Dictionary = {}
+var drop_lifetime: Dictionary = {}
+var dropped_block_mesh := BoxMesh.new()
+var dropped_block_materials: Dictionary = {}
 var last_place_tick := -1
 var apple_drops: Dictionary = {}
 var apple_nodes: Dictionary = {}
@@ -191,12 +195,45 @@ func maybe_drop_apple(p: Vector3i) -> void:
 	if absi(hash(p))%18==0: drop_apple(p)
 	if absi(hash(p+Vector3i(17,11,-5)))%8==0: drop_item(p,ITEM_SAPLING)
 
+func sprout_triangle(st: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,tint: Color) -> void:
+	st.set_color(tint)
+	st.add_vertex(a)
+	st.add_vertex(b)
+	st.add_vertex(c)
+
+func make_sprout_mesh() -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var stem_color:=Color("#87613d")
+	var stem_light:=Color("#a98250")
+	# Two crossed narrow quads give the stem a visible profile from every side.
+	sprout_triangle(st,Vector3(-.025,-.2,0),Vector3(.025,-.2,0),Vector3(.018,.22,0),stem_color)
+	sprout_triangle(st,Vector3(-.025,-.2,0),Vector3(.018,.22,0),Vector3(-.018,.22,0),stem_light)
+	sprout_triangle(st,Vector3(0,-.2,-.025),Vector3(0,-.2,.025),Vector3(0,.22,.018),stem_color)
+	sprout_triangle(st,Vector3(0,-.2,-.025),Vector3(0,.22,.018),Vector3(0,.22,-.018),stem_light)
+	for i in range(4):
+		var ang:=float(i)*TAU/4.0+.4
+		var dir:=Vector3(cos(ang),0,sin(ang))
+		var cross:=Vector3(-dir.z,0,dir.x)
+		var base:=Vector3(0,-.02+float(i%2)*.10,0)
+		var tip:=base+dir*.26+Vector3.UP*.13
+		var center:=base+dir*.12+Vector3.UP*.10
+		var side_a:=base+dir*.105+cross*.095+Vector3.UP*.035
+		var side_b:=base+dir*.105-cross*.095+Vector3.UP*.035
+		sprout_triangle(st,base,side_a,center,Color("#579144"))
+		sprout_triangle(st,side_a,tip,center,Color("#83b94e"))
+		sprout_triangle(st,base,center,side_b,Color("#a1c96b"))
+		sprout_triangle(st,center,tip,side_b,Color("#6fa550"))
+	st.generate_normals()
+	return st.commit()
+
 func drop_apple(p: Vector3i) -> void:
 	drop_item(p,ITEM_APPLE)
 
 func drop_item(p: Vector3i,kind: int) -> void:
 	apple_drops[next_apple_id]=Vector3(p)+Vector3(.5,.65,.5)
 	drop_kinds[next_apple_id]=kind
+	drop_lifetime[next_apple_id]=300.0
 	next_apple_id+=1
 
 func apple_rest_y(pos: Vector3) -> float:
@@ -205,8 +242,58 @@ func apple_rest_y(pos: Vector3) -> float:
 			return float(y)+1.2
 	return float(MIN_Y)+1.2
 
+func change_stock(kind: int,delta: int) -> void:
+	match kind:
+		GRASS: grass_count+=delta
+		DIRT: dirt_count+=delta
+		STONE: stone_count+=delta
+		WOOD: wood_count+=delta
+		LEAVES: leaf_count+=delta
+		ITEM_APPLE: apple_count+=delta
+		ITEM_SAPLING: sapling_count+=delta
+
+func drop_selected() -> bool:
+	var kind:=selected_material()
+	if stock(kind)<=0: return false
+	var forward: Vector3=-player.global_transform.basis.z
+	var pos: Vector3=player.position+Vector3.UP*.8+forward*1.75
+	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+	if solid_at(cell)!=AIR: pos=player.position+Vector3.UP*.8
+	change_stock(kind,-1)
+	apple_drops[next_apple_id]=pos
+	drop_kinds[next_apple_id]=kind
+	drop_pickup_delay[next_apple_id]=2.0
+	drop_lifetime[next_apple_id]=300.0
+	next_apple_id+=1
+	hit_text="Soltou "+item_name(kind)
+	hud_update()
+	return true
+
+func prepare_dropped_blocks() -> void:
+	dropped_block_mesh.size=Vector3(.32,.32,.32)
+	var atlas:=material.albedo_texture.get_image()
+	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES]:
+		var tile: int=kind-1 if kind<=STONE else kind
+		var image:=atlas.get_region(Rect2i(tile*32,0,32,32))
+		var mat:=StandardMaterial3D.new()
+		mat.albedo_texture=ImageTexture.create_from_image(image)
+		mat.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		mat.roughness=1.0
+		dropped_block_materials[kind]=mat
+
 func update_apples(dt: float) -> void:
 	for id: int in apple_drops.keys():
+		var left:=float(drop_lifetime.get(id,300.0))-dt
+		if left<=0.0:
+			apple_drops.erase(id)
+			drop_kinds.erase(id)
+			drop_lifetime.erase(id)
+			drop_pickup_delay.erase(id)
+			if apple_nodes.has(id):
+				apple_nodes[id].queue_free()
+				apple_nodes.erase(id)
+			continue
+		drop_lifetime[id]=left
 		var pos: Vector3=apple_drops[id]
 		var key := sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
 		if not chunks.has(key):
@@ -216,24 +303,35 @@ func update_apples(dt: float) -> void:
 			continue
 		pos.y=move_toward(pos.y,apple_rest_y(pos),dt*4.5)
 		apple_drops[id]=pos
-		if player.position.distance_to(pos)<1.35 or (player.position+Vector3(0,.8,0)).distance_to(pos)<1.2:
+		var delay:=maxf(0.0,float(drop_pickup_delay.get(id,0.0))-dt)
+		if delay>0: drop_pickup_delay[id]=delay
+		else: drop_pickup_delay.erase(id)
+		if delay<=0.0 and (player.position.distance_to(pos)<1.35 or (player.position+Vector3(0,.8,0)).distance_to(pos)<1.2):
 			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
-			if kind==ITEM_SAPLING: sapling_count+=1
-			else: apple_count+=1
+			change_stock(kind,1)
+			drop_lifetime.erase(id)
+			drop_pickup_delay.erase(id)
 			drop_kinds.erase(id)
 			apple_drops.erase(id)
 			if apple_nodes.has(id):
 				apple_nodes[id].queue_free()
 				apple_nodes.erase(id)
-			hit_text="Coletou muda!" if kind==ITEM_SAPLING else "Coletou maçã!"
+			hit_text="Coletou "+item_name(kind)+"!"
 			continue
 		var node: MeshInstance3D
 		if apple_nodes.has(id): node=apple_nodes[id]
 		else:
 			node=MeshInstance3D.new()
 			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
-			node.mesh=sprout_mesh if kind==ITEM_SAPLING else apple_mesh
-			node.material_override=sprout_material if kind==ITEM_SAPLING else apple_material
+			if kind==ITEM_SAPLING:
+				node.mesh=sprout_mesh
+				node.material_override=sprout_material
+			elif kind==ITEM_APPLE:
+				node.mesh=apple_mesh
+				node.material_override=apple_material
+			else:
+				node.mesh=dropped_block_mesh
+				node.material_override=dropped_block_materials[kind]
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
 			apple_nodes[id]=node
@@ -899,7 +997,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.28"
+	title.text="Clareira Voxel 0.1.29"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1119,7 +1217,7 @@ func save_lab() -> bool:
 	var fruits: Array=[]
 	for id: int in apple_drops:
 		var pos: Vector3=apple_drops[id]
-		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE)])
+		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0)])
 	var plants:Array=[]
 	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
 	var planted:Array=[]
@@ -1181,7 +1279,8 @@ func load_lab() -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=ITEM_SAPLING if row.size()>=5 and int(row[4])==ITEM_SAPLING else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING] else ITEM_APPLE
+					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					next_apple_id=maxi(next_apple_id,id+1)
 
 func _notification(what: int) -> void:
@@ -1189,10 +1288,11 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.28"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.29"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	prepare_dropped_blocks()
 	load_lab()
 	apple_mesh.radius=.18
 	apple_mesh.height=.34
@@ -1200,11 +1300,10 @@ func _ready() -> void:
 	apple_mesh.rings=5
 	apple_material.albedo_color=Color("#c7362b")
 	apple_material.roughness=.7
-	sprout_mesh.radius=.12
-	sprout_mesh.height=.43
-	sprout_mesh.radial_segments=7
-	sprout_mesh.rings=3
-	sprout_material.albedo_color=Color("#75ab48")
+	sprout_mesh=make_sprout_mesh()
+	sprout_material.vertex_color_use_as_albedo=true
+	sprout_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+	sprout_material.cull_mode=BaseMaterial3D.CULL_DISABLED
 	make_trees()
 	recompute_water({},true)
 	for p: Vector3i in changes.keys(): grass_after_edit(p)
@@ -1457,6 +1556,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_command(true)
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_Q:
+		drop_selected()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed:
 		match event.keycode:
 			KEY_1: selected=GRASS
@@ -1516,7 +1619,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.28\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.29\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
