@@ -3,6 +3,7 @@ extends Node3D
 # Procedural layers and edits are data, never a Node per block.
 const WALK_SPEED := 5.7
 const RUN_SPEED := 7.5
+const AIR_SPEED := 3.3
 const SIZE := 16
 const MIN_X := -32
 const MAX_X := 32
@@ -262,7 +263,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.8"
+	title.text="Clareira Voxel 0.1.9"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -342,7 +343,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.8"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.9"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -413,7 +414,8 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_S): move.z+=1.0
 	if Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
-	var speed := movement_speed(Input.is_physical_key_pressed(KEY_SHIFT))
+	var jumping := not player.is_on_floor() or Input.is_physical_key_pressed(KEY_SPACE)
+	var speed := AIR_SPEED if jumping else movement_speed(Input.is_physical_key_pressed(KEY_SHIFT))
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
@@ -491,7 +493,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.8\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.9\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
