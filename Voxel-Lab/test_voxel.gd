@@ -534,5 +534,20 @@ func _run() -> void:
 		quit(1)
 		return
 	print("CRAFT OK: planks, sticks and plank construction; pick block")
+	game.set("plank_count",3)
+	if not game.call("craft_recipe",12) or int(game.get("bucket_count"))!=1:
+		printerr("VOXEL FAIL: craft bucket")
+		quit(1)
+		return
+	if not game.call("collect_water",Vector3i(-10,0,-7)) or int(game.get("water_bucket_count"))!=1:
+		printerr("VOXEL FAIL: collect source water")
+		quit(1)
+		return
+	var relocated_water:=Vector3i(25,20,25)
+	if not game.call("place_water",relocated_water) or not game.get("water_target").has(relocated_water) or int(game.get("bucket_count"))!=1 or int(game.get("water_bucket_count"))!=0:
+		printerr("VOXEL FAIL: place movable water source")
+		quit(1)
+		return
+	print("BUCKET OK: manufacture, collect, place and preserve water source")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
