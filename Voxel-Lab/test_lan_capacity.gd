@@ -9,6 +9,7 @@ class FakeWorld:
 	var chunks: Dictionary={}
 	var inventory: Dictionary={}
 	var crop_growth: Dictionary={}
+	var torch_cells: Dictionary={}
 	var hit_text: String=""
 	var health:=100
 	var day_clock:=0.0
@@ -31,6 +32,9 @@ class FakeWorld:
 	func safe_spawn() -> Vector3: return Vector3(.5,1,.5)
 	func crop_water_near(_cell: Vector3i) -> bool: return false
 	func lan_render_crops() -> void: pass
+	func lan_update_torch_cell(cell: Vector3i, kind: int) -> void:
+		if kind==32: torch_cells[cell]=true
+		else: torch_cells.erase(cell)
 	func lan_capture_profile() -> Dictionary:
 		var p:=player.position
 		return {"pose":[p.x,p.y,p.z,player.rotation.y,0.0],"health":health,"slots":slots.duplicate(),"selected":selected,"inventory":STORE.inventory_rows(inventory)}
@@ -150,6 +154,33 @@ func run() -> void:
 	if not check(total==1 and host.changes.get(mine)==0 and not host.inventory.has(2),"two requests same block grant one item only"): return
 	for guest in guests:
 		if not check(guest.game.changes.get(mine)==0,"edit synchronized to all eight peers"): return
+	# Shared construction: resource use is validated by the host for all peers.
+	if not check(host_lan._stock_add(zico_id,10,5) and host_lan._stock_add(zico_id,11,3),"fixture resources"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_craft([10,11,10,10,11,10,0,0,0])
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(26,0))==3,"fence craft host accepted"): return
+	first.request_craft([10,11,0,0])
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(32,0))==4,"torch craft host accepted"): return
+	var fence:=Vector3i(2,1,2)
+	var torch:=Vector3i(3,1,2)
+	first.request_block(true,fence,26)
+	await create_timer(.25).timeout
+	first.request_block(true,torch,32)
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(26)==2 and first.game.inventory.get(32)==3,"construction deducts exact stock"): return
+	for guest in guests:
+		if not check(guest.game.changes.get(fence)==26 and guest.game.changes.get(torch)==32 and guest.game.torch_cells.has(torch),"fence and torch synchronized to all"): return
+	if not check(host.torch_cells.has(torch),"shared torch host registered"): return
+	first.request_block(false,torch,32)
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(32)==4 and not host.torch_cells.has(torch),"torch removes and returns exactly one"): return
+	for guest in guests:
+		if not check(not guest.game.torch_cells.has(torch) and guest.game.changes.get(torch)==0,"shared extinguish synchronized"): return
+	first.request_block(true,torch,32)
+	await create_timer(.25).timeout
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
@@ -176,6 +207,7 @@ func run() -> void:
 	var restored_id: int=restored.multiplayer.get_unique_id()
 	if not check(restored.ready_for_play and restored.device_identity==identity and int(restored.game.inventory.get(2,0))==stock_before and host_lan.participant_names.get(restored_id)=="Zico" and int(host_lan.participant_slots.get(restored_id))==zico_slot,"stable identity, stock, nickname and preferred color/slot after reconnect"): return
 	if not check(host_lan.save_now(),"save eight-player map"): return
+	if not check(restored.game.changes.get(fence)==26 and restored.game.torch_cells.has(torch),"reconnect receives construction and light"): return
 	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
 	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
 	for guest in guests:
@@ -186,5 +218,6 @@ func run() -> void:
 	host_lan.discovery.stop_advertising()
 	for name in DirAccess.get_files_at("user://"):
 		if name.begins_with(test_prefix.trim_prefix("user://")): DirAccess.remove_absolute(ProjectSettings.globalize_path("user://"+name))
+	print("LAN CONSTRUCTION OK: recipes, stock, fence and torch synchronize, recover after reconnect")
 	print("LAN CAPACITY OK: eight real ENet players; ninth excluded; distinct labels/colors; Zico reconnect; authority and discovery capacity/expiry")
 	quit(0)
