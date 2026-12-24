@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 3
+const PROTOCOL := 4
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
@@ -92,6 +92,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 				game.ensure_dynamic_tree(game.sector_at(cell))
 				game.changes[cell]=int(row[3])
+				if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[3]))
 			for row in data["crops"]: game.crop_growth[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
 			game.day_clock=float(data["day_clock"])
 			_rebuild_snapshot()
@@ -337,6 +338,7 @@ func _snapshot(batch: Array) -> void:
 			var cell: Vector3i=row[0]
 			game.ensure_dynamic_tree(game.sector_at(cell))
 			game.changes[cell]=int(row[1])
+			if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[1]))
 
 @rpc("authority","call_remote","reliable")
 func _snapshot_crops(rows: Array) -> void:
@@ -556,6 +558,7 @@ func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) 
 func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	game.changes[cell]=kind
+	if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,kind)
 	game.rebuild_around(cell)
 	if id==multiplayer.get_unique_id():
 		game.change_stock(stock_kind,delta)
@@ -569,12 +572,14 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var filled:=0
 	var wood:=0
 	var planks:=0
+	var sticks:=0
 	for kind in cells:
 		if not STORE.whole(kind,0,45): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
 		if int(kind)==10: planks+=1
+		if int(kind)==11: sticks+=1
 	if filled==1 and wood==1: return Vector2i(10,4)
 	if filled==2 and planks==2:
 		for index in range(n-cols):
@@ -584,6 +589,11 @@ static func craft_preview(cells: Array) -> Vector2i:
 			for col in range(cols-1):
 				var index:=row*cols+col
 				if cells[index]==10 and cells[index+1]==10 and cells[index+cols]==10 and cells[index+cols+1]==10: return Vector2i(15,1)
+	if filled==2 and planks==1 and sticks==1: return Vector2i(32,4)
+	if n==9 and filled==6 and planks==4 and sticks==2:
+		for row in range(2):
+			var off:=row*3
+			if cells.slice(off,off+6)==[10,11,10,10,11,10]: return Vector2i(26,3)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
