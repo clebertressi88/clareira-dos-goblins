@@ -6,9 +6,10 @@ const MAX_EDITS := 20000
 const MAX_CROPS := 256
 const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,32,33,34]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41]
 const ORIENTED := [24,25,27,28,33,34]
-const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,32,44,45]
+const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,31,32,36,40,41,43,44,45]
+const MAX_FURNACES := 512
 const MAX_CHESTS := 512
 const CHEST_TYPES := 16
 const CHEST_STACK := 64
@@ -122,6 +123,14 @@ static func valid_world(data: Variant) -> bool:
 			if not item is Array or item.size()!=2 or not whole(item[0],1,45) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
+	var furnace_rows: Variant=data.get("furnaces",[])
+	if not furnace_rows is Array or furnace_rows.size()>MAX_FURNACES: return false
+	var furnace_seen: Dictionary={}
+	for row in furnace_rows:
+		if not row is Array or row.size()!=5 or not valid_cell(row[0],row[1],row[2]): return false
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if furnace_seen.has(cell) or int(seen.get(cell,0))!=31 or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>5.0 or not whole(row[4],1,45) or int(row[4]) not in [36,43]: return false
+		furnace_seen[cell]=true
 	seen.clear()
 	for row in crops:
 		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
