@@ -31,7 +31,7 @@ func run() -> void:
 		if game.get("changes").is_empty():
 			fail("real host never received remote dig")
 			return
-		await create_timer(1.0).timeout
+		await create_timer(2.5).timeout
 	else:
 		if not lan.get("avatars").has(1):
 			fail("client did not see host avatar")
@@ -57,8 +57,21 @@ func run() -> void:
 		for i in range(30):
 			if game.call("block_at",p)==0: break
 			await create_timer(.1).timeout
-		if game.call("block_at",p)!=0 or int(game.call("stock",picked))!=previous+1:
-			fail("real client did not receive edit and stock")
+		if game.call("block_at",p)!=0 or int(game.call("stock",picked))!=previous:
+			fail("real client did not receive edit without immediate stock")
+			return
+		var material_seen:=false
+		for id: int in game.apple_drops:
+			if int(game.drop_kinds[id])==picked and game.apple_nodes.has(id) and game.apple_nodes[id].mesh!=null: material_seen=true
+		if not material_seen:
+			fail("real client did not display mined material")
+			return
+		game.player.position=Vector3(p)+Vector3(.5,.2,.5)
+		for i in range(25):
+			if int(game.call("stock",picked))==previous+1: break
+			await create_timer(.1).timeout
+		if int(game.call("stock",picked))!=previous+1:
+			fail("real client could not walk onto dropped material")
 			return
 	if not bool(game.call("save_lab")) or FileAccess.file_exists("user://voxel_lab_save.json"):
 		fail("LAN attempted to write offline save")
