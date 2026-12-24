@@ -2,7 +2,7 @@ name: Clareira atualizador de teste rustico
 on:
   push:
     branches: [teste/atualizador-rustico]
-    paths: ['.github/workflows/jogo-teste-modelos-leves.yml', 'Projeto-Godot/main.gd', 'Projeto-Godot/distant_horizon.gd']
+    paths: ['.github/workflows/jogo-teste-modelos-leves.yml', 'Projeto-Godot/main.gd', 'Projeto-Godot/distant_horizon.gd', 'Projeto-Godot/project.godot', 'Projeto-Godot/medieval_main_menu.gd']
   workflow_dispatch:
 permissions:
   contents: write
@@ -203,7 +203,9 @@ jobs:
           $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'),"$exeHash  Clareira-dos-Goblins.exe`n",(New-Object Text.UTF8Encoding($false)))
           [IO.File]::WriteAllText((Join-Path $dist 'versao-github.txt'),"$env:GITHUB_SHA`n",(New-Object Text.UTF8Encoding($false)))
-          Write-Host 'ATUALIZADOR: EXE, HASH E VERSAO PRONTOS'
+          $v = [regex]::Match((Get-Content 'Projeto-Godot/project.godot' -Raw),'config/version="([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+          if (-not $v) { throw 'Versao legivel ausente.' }
+          Write-Host "ATUALIZADOR: EXE, HASH E VERSAO $v PRONTOS"
           $zip = Join-Path $env:GITHUB_WORKSPACE 'Clareira-dos-Goblins-Windows.zip'
           Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -Force
           Get-FileHash $zip -Algorithm SHA256
@@ -220,7 +222,8 @@ jobs:
           }
           gh release upload $tag Clareira-dos-Goblins-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar ZIP.' }
-          gh release edit $tag --prerelease --notes "Build Windows gerado do commit $env:GITHUB_SHA. Modelos originais, horizonte, caminhada 2.9 m/s. Canal de teste rustico; preserva o nome e o save do teste."
+          $v = [regex]::Match((Get-Content 'Projeto-Godot/project.godot' -Raw),'config/version="([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+          gh release edit $tag --prerelease --title "Clareira Beta $v - teste rustico" --notes "Beta $v. Build Windows gerado do commit $env:GITHUB_SHA. Modelos originais, horizonte, caminhada 2.9 m/s. Canal de teste rustico; preserva o nome e o save do teste."
           if ($LASTEXITCODE -ne 0) { throw 'Metadados do atualizador nao publicados.' }
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $release.body -notmatch $env:GITHUB_SHA) { throw 'Versao publicada nao confere.' }
