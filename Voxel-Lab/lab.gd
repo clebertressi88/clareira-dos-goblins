@@ -118,6 +118,7 @@ var day_sun: DirectionalLight3D
 var selected := GRASS
 var target_text := "—"
 var goblin: CharacterBody3D
+var goblin_model: Node3D
 var goblin_target := Vector3.ZERO
 var goblin_clock := 0.0
 var goblin_health := 100
@@ -1088,7 +1089,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.45"
+	title.text="Clareira Voxel 0.1.46"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1508,7 +1509,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.45"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.46"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1699,6 +1700,7 @@ func setup_goblin() -> void:
 	collider.position.y=.81
 	goblin.add_child(collider)
 	var model: Node3D=GOBLIN_MODEL.instantiate()
+	goblin_model=model
 	goblin.add_child(model)
 	var palette:=StandardMaterial3D.new()
 	goblin_palette=palette
@@ -1763,6 +1765,9 @@ func goblin_reset() -> void:
 	goblin_respawn_timer=0.0
 	goblin_attack_timer=1.0
 	goblin.collision_layer=2
+	if is_instance_valid(goblin_model):
+		goblin_model.rotation=Vector3.ZERO
+		goblin_model.position=Vector3.ZERO
 	goblin.visible=true
 
 func damage_goblin(amount: int) -> bool:
@@ -1778,7 +1783,7 @@ func damage_goblin(amount: int) -> bool:
 		goblin_palette.emission_energy_multiplier=.7
 	hit_text="Goblin: %d/100" % goblin_health
 	if goblin_health==0:
-		goblin.visible=false
+		goblin.visible=true
 		goblin.collision_layer=0
 		goblin.velocity=Vector3.ZERO
 		goblin_respawn_timer=15.0
@@ -1986,6 +1991,12 @@ func advance_goblin(dt: float) -> void:
 	if was_hurt and goblin_hurt_timer<=0.0 and is_instance_valid(goblin_palette): goblin_palette.emission_enabled=false
 	if goblin_health<=0:
 		goblin_respawn_timer-=dt
+		var elapsed:=15.0-goblin_respawn_timer
+		var fall:=smoothstep(0.0,.65,elapsed)
+		if is_instance_valid(goblin_model):
+			goblin_model.rotation.x=-PI*.5*fall
+			goblin_model.position.y=.32*fall
+		goblin.visible=elapsed<3.0 and goblin.position.distance_to(player.position)<36.0
 		if goblin_respawn_timer<=0.0: goblin_reset()
 		return
 	var nearby:=goblin.position.distance_to(player.position)<36.0
@@ -2273,7 +2284,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.45 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.46 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
