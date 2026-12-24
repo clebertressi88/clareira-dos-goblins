@@ -173,6 +173,7 @@ func _run() -> void:
 	await check_recipe("Escudo",[10,43,10,10,10,10,0,10,0],54,1,55)
 	await check_recipe("Arco",[0,11,6,11,0,6,0,11,6],55,1,45)
 	await check_recipe("Flechas",[0,3,0,0,11,0,0,6,0],56,4)
+	await check_recipe("Placa de madeira",[10,10,10,10,10,10,0,11,0],57,3)
 	await check_recipe("Laje superior",[10,10,10,0,0,0,0,0,0],48,6)
 	await check_recipe("Laje inferior",[0,0,0,0,0,0,10,10,10],48,6)
 	await check_recipe("Telhado diagonal",[10,0,0,0,10,0,0,0,10],49,3)
