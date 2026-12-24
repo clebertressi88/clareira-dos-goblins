@@ -9,8 +9,8 @@ var atlas: Texture2D
 var inventory_icon := false
 var inventory_id := 0
 var inventory_amount := 0
-const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete"]
-const TILES := [0,0,1,2,3,5,6,0,0,0,7,0,0,0,0]
+const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira"]
+const TILES := [0,0,1,2,3,5,6,0,0,0,7,0,0,0,0,9,0]
 
 func set_atlas(tex: Texture2D) -> void:
 	atlas=tex
@@ -39,8 +39,8 @@ func refresh(slot: int, counts: PackedInt32Array, ids: PackedInt32Array) -> void
 	queue_redraw()
 
 func textured_face(points: PackedVector2Array,tile: int,shade: float) -> void:
-	var u0: float=(tile*32.0+.5)/256.0
-	var u1: float=(tile*32.0+31.5)/256.0
+	var u0: float=(tile*32.0+.5)/320.0
+	var u1: float=(tile*32.0+31.5)/320.0
 	var uv := PackedVector2Array([Vector2(u0,.015625),Vector2(u1,.015625),Vector2(u1,.984375),Vector2(u0,.984375)])
 	draw_polygon(points,PackedColorArray([Color(shade,shade,shade,1)]),uv,atlas)
 
@@ -81,9 +81,9 @@ func _draw() -> void:
 
 func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> void:
 	var font := ThemeDB.fallback_font
-	if item in [1,2,3,5,6,10] and amount>0:
+	if item in [1,2,3,5,6,10,15] and amount>0:
 		var top: int=TILES[item]
-		var side: int=4 if item==1 else top
+		var side: int=4 if item==1 else (8 if item==15 else top)
 		var p := center+Vector2(0,-10)
 		textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
 		textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
@@ -140,5 +140,13 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_circle(p+Vector2(12,-15),10,Color("#805531"))
 		draw_circle(p+Vector2(10,-17),7,Color("#b1844f"))
 		draw_line(p+Vector2(-17,17),p+Vector2(-9,8),Color("#563a27"),4,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+	elif item==16 and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-9,5),p+Vector2(15,-21),p+Vector2(20,-12),p+Vector2(-2,11)]),Color("#c8a572"))
+		draw_line(p+Vector2(-13,1),p+Vector2(3,14),Color("#795333"),5,true)
+		draw_line(p+Vector2(-7,9),p+Vector2(-17,21),Color("#654426"),7,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
