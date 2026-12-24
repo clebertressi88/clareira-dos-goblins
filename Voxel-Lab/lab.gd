@@ -611,7 +611,7 @@ func _physics_process(dt: float) -> void:
 	else:
 		player.velocity.y=-.05
 	player.move_and_slide()
-	if player.position.y<=float(MIN_Y)-10.0:
+	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
 		player.velocity=Vector3.ZERO
 	hud_timer+=dt
