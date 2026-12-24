@@ -148,6 +148,24 @@ jobs:
           if ($recoveryAudit -notmatch 'SOLO RECOVERY DRIVE OK') { throw 'Auditoria da recuperacao falhou.' }
           $spawnAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_spawn_audit.gd' (Join-Path $testRoot 'spawn-audit')
           if ($spawnAudit -notmatch 'SPAWN AUDIT OK') { throw 'Auditoria do respawn seguro falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mining_visual.gd' (Join-Path $testRoot 'test_mining_visual')
+          if ($extra -notmatch 'MINING VISUAL OK') { throw 'Falhou: test_mining_visual.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mining_hold.gd' (Join-Path $testRoot 'test_mining_hold')
+          if ($extra -notmatch 'MINING HOLD SOLO OK' -or $extra -notmatch 'MINING HOLD LAN OK') { throw 'Falhou: test_mining_hold.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mining_debris.gd' (Join-Path $testRoot 'test_mining_debris')
+          if ($extra -notmatch 'MINING DEBRIS OK') { throw 'Falhou: test_mining_debris.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mined_drops.gd' (Join-Path $testRoot 'test_mined_drops')
+          if ($extra -notmatch 'MINED DROP OK') { throw 'Falhou: test_mined_drops.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cave_lighting.gd' (Join-Path $testRoot 'test_cave_lighting')
+          if ($extra -notmatch 'CAVE LIGHT OK') { throw 'Falhou: test_cave_lighting.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_craft_distribution.gd' (Join-Path $testRoot 'test_craft_distribution')
+          if ($extra -notmatch 'CRAFT DISTRIBUTION OK') { throw 'Falhou: test_craft_distribution.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_book.gd' (Join-Path $testRoot 'test_recipe_book')
+          if ($extra -notmatch 'RECIPE BOOK OK') { throw 'Falhou: test_recipe_book.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_leaf_support.gd' (Join-Path $testRoot 'test_leaf_support')
+          if ($extra -notmatch 'LEAF SUPPORT OK') { throw 'Falhou: test_leaf_support.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_ground_drops.gd' (Join-Path $testRoot 'test_lan_ground_drops')
+          if ($extra -notmatch 'LAN GROUND OK') { throw 'Falhou: test_lan_ground_drops.' }
           $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan.gd' (Join-Path $testRoot 'lan-unit')
           if ($lan -notmatch 'LAN OK' -or $lan -notmatch 'LAN TOOLS OK') { throw 'Teste LAN nao passou.' }
           $lanCapacity = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_capacity.gd' (Join-Path $testRoot 'lan-capacity')
@@ -174,6 +192,19 @@ jobs:
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          foreach ($phase in @('first','restart')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_leaves.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'leaf-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_leaves.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'leaf-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              $marker = if ($phase -eq 'restart') { 'LAN LEAVES RESTART OK' } else { 'LAN LEAVES OK' }
+              if ($h -notmatch $marker -or $g -notmatch $marker) { throw 'Queda de folhas LAN falhou.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
@@ -189,9 +220,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = 'laboratorio-voxel-escavavel'
+          $versionLine = Get-Content -LiteralPath 'Voxel-Lab/project.godot' | Where-Object { $_ -match '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$' } | Select-Object -First 1
+          if (-not $versionLine -or $versionLine -notmatch '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$') { throw 'Versao do projeto nao localizada.' }
+          $releaseTitle = "Reino Goblin $($Matches[1])"
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Reino Goblin 0.1.73' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title $releaseTitle --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
             if ($LASTEXITCODE -ne 0) { throw 'Erro ao criar release.' }
           }
           $immutable = "Clareira-Voxel-Lab-Windows-$env:GITHUB_SHA.zip"
@@ -212,7 +246,7 @@ jobs:
           if (-not $asset -or $asset.state -ne 'uploaded' -or $asset.size -ne $size -or $asset.digest -ne $digest) { throw 'Asset imutavel inconsistente. Publicacao interrompida.' }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Reino Goblin 0.1.73' --notes "Reino Goblin commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
+          gh release edit $tag --title $releaseTitle --notes "Reino Goblin commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
