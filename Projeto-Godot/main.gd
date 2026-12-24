@@ -269,6 +269,9 @@ var net_remote_world_uid := ""
 var net_offline_inventory_backup: Dictionary = {}
 
 func _ready() -> void:
+	var version_label := str(ProjectSettings.get_setting("application/config/version","")).strip_edges()
+	if not version_label.is_empty():
+		get_window().title = str(ProjectSettings.get_setting("application/config/name","Clareira dos Goblins")) + " | Beta " + version_label
 	var menu_preferences := ConfigFile.new()
 	menu_preferences.load(MENU_OPTIONS_FILE)
 	show_coordinates = bool(menu_preferences.get_value("display","show_coordinates",false))
