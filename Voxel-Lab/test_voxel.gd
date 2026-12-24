@@ -26,5 +26,9 @@ func _run() -> void:
 		printerr("VOXEL FAIL: bedrock")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 16 grouped chunks, layers and mining")
+	if not is_equal_approx(float(game.call("movement_speed",false)),5.7) or not is_equal_approx(float(game.call("movement_speed",true)),7.5):
+		printerr("VOXEL FAIL: walking/running speed")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5")
 	quit(0)
