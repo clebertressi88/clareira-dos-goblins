@@ -1,7 +1,7 @@
-name: Jogo completo modelos leves e paredes rusticas
+name: Clareira teste renderizacao local e horizonte
 on:
   push:
-    branches: [teste/jogo-modelos-leves-rustico]
+    branches: [teste/render-visual-horizonte-leve]
     paths: ['.github/workflows/jogo-teste-modelos-leves.yml']
   workflow_dispatch:
 permissions:
@@ -209,11 +209,11 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $g),$gt,(New-Object Text.UTF8Encoding($false)))
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $w),$wt,(New-Object Text.UTF8Encoding($false)))
           $project = 'Projeto-Godot/project.godot'
-          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Modelos Leves Rustico"')
+          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Render Horizonte"')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $project),$p,(New-Object Text.UTF8Encoding($false)))
           # Do not let this experimental executable update itself to the regular release.
           $updater = 'Projeto-Godot/game_updater.gd'
-          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-modelos-leves-rustico-windows')
+          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-render-horizonte-windows')
           [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $updater),$u,(New-Object Text.UTF8Encoding($false)))
           $smoke = @'
           extends SceneTree
@@ -280,6 +280,11 @@ jobs:
           $rc = $result.Code
           Write-Host $log
           if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Jogo completo nao iniciou.' }
+          $result = Invoke-Godot '--headless --path Projeto-Godot --script res://tests/test_distant_horizon.gd'
+          $log = $result.Text
+          $rc = $result.Code
+          Write-Host $log
+          if ($rc -ne 0 -or $log -notmatch 'VISUAL CHUNKS OK' -or $log -notmatch 'DISTANT HORIZON OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Teste de horizonte e visibilidade falhou.' }
       - name: Exportar jogo completo Windows
         run: |
           function Invoke-Godot([string]$arguments) {
@@ -320,10 +325,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = 'jogo-teste-modelos-leves-rustico-windows'
+          $tag = 'jogo-teste-render-horizonte-windows'
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - Jogo experimental com modelos leves e paredes rusticas' --notes 'Build experimental Windows, com goblins e lobo reduzidos. Usa saves separados. FPS real ainda precisa ser medido.'
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - teste renderizacao local e horizonte' --notes 'Build experimental Windows, com goblins e lobo reduzidos. Usa saves separados. FPS real ainda precisa ser medido.'
             if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar release experimental.' }
           }
           gh release upload $tag Clareira-dos-Goblins-Windows.zip --clobber
