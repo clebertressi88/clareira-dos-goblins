@@ -3,13 +3,16 @@ var selected_slot := 1
 var amounts := PackedInt32Array([0,0,0,0,0,0])
 var item_ids := PackedInt32Array([1,2,3,5,6,8])
 var health := 100
+var hunger := 100
+var oxygen := 100
+var durability_fraction:=PackedFloat32Array([-1,-1,-1,-1,-1,-1])
 var loss := 0
 var loss_until := 0
 var atlas: Texture2D
 var inventory_icon := false
 var inventory_id := 0
 var inventory_amount := 0
-const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira"]
+const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta M.","Picareta P.","Machado M.","Machado P.","Pá M.","Pá P.","Espada P.","Porta","","Cerca","Portão","","Escada","Baú","Fornalha","Tocha","","","Degraus","Carvão"]
 const TILES := [0,0,1,2,3,5,6,0,0,0,7,0,0,0,0,9,0]
 
 func set_atlas(tex: Texture2D) -> void:
@@ -19,6 +22,12 @@ func set_atlas(tex: Texture2D) -> void:
 
 func set_health(value: int) -> void:
 	health=clampi(value,0,100)
+	queue_redraw()
+
+func set_survival(food: int,air: int) -> void:
+	if hunger==food and oxygen==air: return
+	hunger=clampi(food,0,100)
+	oxygen=clampi(air,0,100)
 	queue_redraw()
 
 func flash_damage(amount: int) -> void:
@@ -36,6 +45,11 @@ func refresh(slot: int, counts: PackedInt32Array, ids: PackedInt32Array) -> void
 	item_ids=ids
 	selected_slot=slot
 	amounts=counts
+	queue_redraw()
+
+func set_durability(values: PackedFloat32Array) -> void:
+	if durability_fraction==values: return
+	durability_fraction=values
 	queue_redraw()
 
 func textured_face(points: PackedVector2Array,tile: int,shade: float) -> void:
@@ -62,7 +76,14 @@ func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	var step := 78.0
 	var x0 := (size.x-step*6.0)/2.0+step/2.0
-	var meter := Rect2(Vector2(size.x/2.0-115,8),Vector2(230,20))
+	for i in range(2):
+		var status_meter:=Rect2(Vector2(size.x/2.0-115+i*118,8),Vector2(112,18))
+		var value: int=hunger if i==0 else oxygen
+		draw_rect(Rect2(status_meter.position-Vector2(2,2),status_meter.size+Vector2(4,4)),Color("#101b20e8"))
+		draw_rect(status_meter,Color("#454548"))
+		draw_rect(Rect2(status_meter.position,Vector2(status_meter.size.x*float(value)/100.0,status_meter.size.y)),Color("#d39448") if i==0 else Color("#368ac6"))
+		draw_string(font,status_meter.position+Vector2(0,14),("Fome %d%%" if i==0 else "Ar %d%%") % value,HORIZONTAL_ALIGNMENT_CENTER,112,13,Color.WHITE)
+	var meter := Rect2(Vector2(size.x/2.0-115,32),Vector2(230,20))
 	draw_rect(Rect2(meter.position-Vector2(3,3),meter.size+Vector2(6,6)),Color("#101b20e8"))
 	draw_rect(meter,Color("#454548"))
 	draw_rect(Rect2(meter.position,Vector2(meter.size.x*float(health)/100.0,meter.size.y)),Color("#c34b4d"))
@@ -70,7 +91,7 @@ func _draw() -> void:
 	if loss>0:
 		draw_string(font,meter.position+Vector2(238,15),"-%d" % loss,HORIZONTAL_ALIGNMENT_LEFT,70,16,Color("#ffd2ba"))
 	for i in range(6):
-		var center := Vector2(x0+step*i,72)
+		var center := Vector2(x0+step*i,96)
 		var active := selected_slot==i+1
 		draw_circle(center+Vector2(0,3),35,Color("#00000070"))
 		draw_circle(center,34,Color("#172425f0"))
@@ -78,10 +99,44 @@ func _draw() -> void:
 		draw_arc(center,33,0,TAU,48,Color("#fff0ad") if active else Color("#b4bfc4"),4.0 if active else 1.5,true)
 		draw_string(font,center+Vector2(-25,-17),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color.WHITE)
 		draw_item_icon(center,item_ids[i],amounts[i],true)
+		if i<durability_fraction.size() and durability_fraction[i]>=0.0 and amounts[i]>0:
+			var wear_meter:=Rect2(center+Vector2(-19,35),Vector2(38,4))
+			draw_rect(wear_meter,Color("#283134"))
+			var fraction: float=durability_fraction[i]
+			draw_rect(Rect2(wear_meter.position,Vector2(wear_meter.size.x*fraction,4)),Color("#e3a548").lerp(Color("#75c793"),fraction))
 
 func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> void:
 	var font := ThemeDB.fallback_font
-	if item in [1,2,3,5,6,10,15] and amount>0:
+	if item in [44,45] and amount>0:
+		var p:=center+Vector2(0,-2)
+		if item==44:
+			for off in [Vector2(-10,-4),Vector2(1,6),Vector2(10,-6)]:
+				draw_circle(p+off,6.0,Color("#d5ba74"))
+				draw_circle(p+off+Vector2(1,-1),3.4,Color("#95804a"))
+		else:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-17,17),p+Vector2(5,-17),p+Vector2(19,-5)]),Color("#e98236"))
+			draw_line(p+Vector2(10,-12),p+Vector2(20,-23),Color("#75ba61"),4,true)
+			draw_line(p+Vector2(10,-12),p+Vector2(4,-24),Color("#9bc96b"),4,true)
+			draw_line(p+Vector2(-4,1),p+Vector2(2,5),Color("#b9672b"),2,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Semente" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item==43 and amount>0:
+		var p:=center+Vector2(0,-3)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,6),p+Vector2(-10,-14),p+Vector2(15,-14),p+Vector2(22,6)]),Color("#c5cfd5"))
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,6),p+Vector2(22,6),p+Vector2(16,16),p+Vector2(-14,16)]),Color("#82949e"))
+		draw_line(p+Vector2(-9,-11),p+Vector2(13,-11),Color("#ecf2f5"),2.0,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Lingote",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item in [40,41] and amount>0:
+		var p:=center+Vector2(0,-3)
+		var ore_color:=Color("#50565c") if item==40 else Color("#b88957")
+		var points:=PackedVector2Array([p+Vector2(-19,7),p+Vector2(-12,-16),p+Vector2(9,-21),p+Vector2(20,-5),p+Vector2(16,15),p+Vector2(-6,20)])
+		draw_colored_polygon(points,Color("#737a7b"))
+		for off in [Vector2(-8,-5),Vector2(5,-9),Vector2(6,8)]:
+			draw_circle(p+off,5.0,ore_color)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Carvão" if item==40 else "Ferro",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item in [1,2,3,5,6,10,15] and amount>0:
 		var top: int=TILES[item]
 		var side: int=4 if item==1 else (8 if item==15 else top)
 		var p := center+Vector2(0,-10)
@@ -143,10 +198,62 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
-	elif item==16 and amount>0:
+	elif item>=17 and item<=22 and amount>0:
 		var p:=center+Vector2(0,-1)
-		draw_colored_polygon(PackedVector2Array([p+Vector2(-9,5),p+Vector2(15,-21),p+Vector2(20,-12),p+Vector2(-2,11)]),Color("#c8a572"))
+		var head:=Color("#a2a7ac") if item in [18,20,22] else Color("#c8a572")
+		draw_line(p+Vector2(-15,18),p+Vector2(9,-11),Color("#634127"),7,true)
+		draw_line(p+Vector2(-13,15),p+Vector2(9,-11),Color("#ad7c49"),4,true)
+		if item in [17,18]:
+			draw_polyline(PackedVector2Array([p+Vector2(-13,-17),p+Vector2(-7,-22),p+Vector2(8,-17),p+Vector2(20,-4),p+Vector2(18,2)]),head,6,true)
+		elif item in [19,20]:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(1,-6),p+Vector2(3,-20),p+Vector2(20,-15),p+Vector2(24,0),p+Vector2(12,3)]),head)
+		else:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(0,-10),p+Vector2(7,-24),p+Vector2(22,-18),p+Vector2(22,-6),p+Vector2(10,-1)]),head)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+	elif item==36 and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,8),p+Vector2(-14,-14),p+Vector2(3,-21),p+Vector2(19,-9),p+Vector2(16,15),p+Vector2(-5,20)]),Color("#393633"))
+		draw_line(p+Vector2(-12,-9),p+Vector2(5,-16),Color("#77716a"),3,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item in [24,26,27,29,30,31,32,35] and amount>0:
+		var p:=center+Vector2(0,-1)
+		var wood:=Color("#ad8a54")
+		var dark:=Color("#664725")
+		match item:
+			24:
+				draw_rect(Rect2(p+Vector2(-13,-24),Vector2(26,43)),wood)
+				for x in [-5,4]: draw_line(p+Vector2(x,-24),p+Vector2(x,19),dark,2)
+				draw_circle(p+Vector2(8,0),3,Color("#504c46"))
+			26,27:
+				for x in [-17,17]: draw_rect(Rect2(p+Vector2(x-3,-20),Vector2(6,40)),dark)
+				for y in [-10,8]: draw_rect(Rect2(p+Vector2(-18,y-3),Vector2(36,6)),wood)
+			29:
+				for x in [-12,12]: draw_line(p+Vector2(x,-23),p+Vector2(x,21),dark,5)
+				for y in [-16,-4,8,20]: draw_line(p+Vector2(-12,y),p+Vector2(12,y),wood,4)
+			30:
+				draw_rect(Rect2(p+Vector2(-20,-13),Vector2(40,33)),wood)
+				draw_rect(Rect2(p+Vector2(-21,-18),Vector2(42,9)),dark)
+				draw_rect(Rect2(p+Vector2(-4,-9),Vector2(8,8)),Color("#c4c2b9"))
+			31:
+				draw_rect(Rect2(p+Vector2(-18,-20),Vector2(36,40)),Color("#888e91"))
+				draw_rect(Rect2(p+Vector2(-12,-3),Vector2(24,16)),Color("#30343a"))
+			32:
+				draw_line(p+Vector2(-4,18),p+Vector2(3,-12),dark,7)
+				draw_circle(p+Vector2(4,-14),10,Color("#f2a44b"))
+				draw_circle(p+Vector2(4,-17),6,Color("#ffdf77"))
+			35:
+				draw_colored_polygon(PackedVector2Array([p+Vector2(-21,18),p+Vector2(21,18),p+Vector2(21,-20),p+Vector2(1,-20),p+Vector2(1,-1),p+Vector2(-21,-1)]),wood)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+	elif item in [16,23] and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-9,5),p+Vector2(15,-21),p+Vector2(20,-12),p+Vector2(-2,11)]),Color("#a2a7ac") if item==23 else Color("#c8a572"))
 		draw_line(p+Vector2(-13,1),p+Vector2(3,14),Color("#795333"),5,true)
 		draw_line(p+Vector2(-7,9),p+Vector2(-17,21),Color("#654426"),7,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
