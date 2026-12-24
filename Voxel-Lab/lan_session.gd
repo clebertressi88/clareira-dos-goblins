@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 9
+const PROTOCOL := 10
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
@@ -12,6 +12,7 @@ const ORIENTED := STORE.ORIENTED
 var orientations: Dictionary={}
 var shared_chests: Dictionary={}
 var shared_furnaces: Dictionary={}
+var shared_signs:Dictionary={}
 var furnace_tick:=0.0
 const ITEMS := STORE.ITEMS
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
@@ -104,6 +105,8 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				_chest_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),row[3])
 			for row in data.get("furnaces",[]):
 				_furnace_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),float(row[3]),int(row[4]))
+			for row in data.get("signs",[]):
+				_sign_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),str(row[3]))
 			for row in data["crops"]: game.crop_growth[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
 			game.day_clock=float(data["day_clock"])
 			_rebuild_snapshot()
@@ -195,8 +198,10 @@ func save_now() -> bool:
 	for cell: Vector3i in shared_furnaces:
 		var f:Dictionary=shared_furnaces[cell]
 		furnaces.append([cell.x,cell.y,cell.z,float(f["remaining"]),int(f["output"])])
+	var signs:Array=[]
+	for cell:Vector3i in shared_signs: signs.append([cell.x,cell.y,cell.z,str(shared_signs[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces,"signs":signs}
 	if not STORE.write_atomic(world_path,data):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -321,6 +326,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	for cell: Vector3i in shared_furnaces:
 		var f:Dictionary=shared_furnaces[cell]
 		_furnace_sync.rpc_id(id,cell,float(f["remaining"]),int(f["output"]))
+	for cell:Vector3i in shared_signs: _sign_sync.rpc_id(id,cell,str(shared_signs[cell]))
 	_snapshot_end.rpc_id(id,pvp,record,float(game.day_clock))
 	_host_count_status()
 	_refresh_capacity()
@@ -553,7 +559,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old: int=game.block_at(cell)
-	if (placing and kind in [24,27,49]) or (not placing and old in ORIENTED):
+	if (placing and kind in [24,27,49,57]) or (not placing and old in ORIENTED):
 		_apply_structure_request(id,placing,cell,kind,old)
 		return
 	if placing and kind in ORIENTED: return
@@ -629,12 +635,13 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 	else:
 		var base:=_door_base(cell,old)
 		var rows:Array=[[base,0,-1]]
-		var item:=49 if old==49 else 27
+		var item:=old if old in [49,57] else 27
 		if old in [24,25,33,34]:
 			if not _valid_door(base): return
 			rows.append([base+Vector3i.UP,0,-1])
 			item=24
 		if not _stock_add(id,item,1): return
+		if old==57: _broadcast_sign(base,"")
 		_commit_structure_rows(rows,id,item,1)
 
 func request_toggle(cell: Vector3i) -> void:
@@ -767,6 +774,32 @@ func _furnace_sync(cell: Vector3i,remaining: float,output: int) -> void:
 	else: shared_furnaces[cell]={"remaining":remaining,"output":output}
 	if game.has_method("lan_apply_furnace_state"): game.lan_apply_furnace_state(cell,remaining,output)
 
+func request_sign(cell:Vector3i,raw:String) -> void:
+	if not ready_for_play: return
+	if hosting: _apply_sign(1,cell,raw)
+	else: _sign_request.rpc_id(1,cell,raw)
+
+@rpc("any_peer","call_remote","reliable")
+func _sign_request(cell:Vector3i,raw:String) -> void:
+	if multiplayer.is_server(): _apply_sign(multiplayer.get_remote_sender_id(),cell,raw)
+
+func _apply_sign(id:int,cell:Vector3i,raw:String) -> void:
+	if not _within_reach(id,cell) or not _rate_limit(id) or raw.length()>160 or game.block_at(cell)!=57: return
+	var text:=STORE.clean_sign(raw)
+	if not text.is_empty() and not shared_signs.has(cell) and shared_signs.size()>=STORE.MAX_SIGNS: return
+	_broadcast_sign(cell,text)
+
+func _broadcast_sign(cell:Vector3i,text:String) -> void:
+	_sign_sync(cell,text)
+	for peer:int in participants:
+		if peer!=1: _sign_sync.rpc_id(peer,cell,text)
+
+@rpc("authority","call_remote","reliable")
+func _sign_sync(cell:Vector3i,text:String) -> void:
+	if text.is_empty(): shared_signs.erase(cell)
+	else: shared_signs[cell]=text
+	if game.has_method("lan_apply_sign"): game.lan_apply_sign(cell,text)
+
 @rpc("authority","call_remote","reliable")
 func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
 	_apply_block(cell,kind,id,stock_kind,delta)
@@ -793,7 +826,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,49): return Vector2i.ZERO
+		if not STORE.whole(kind,0,57): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -830,6 +863,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 			if cells.slice(row*3,row*3+3)==[10,10,10]: return Vector2i(48,6)
 		if cells[0]==10 and cells[4]==10 and cells[8]==10: return Vector2i(49,3)
 		if cells[2]==10 and cells[4]==10 and cells[6]==10: return Vector2i(49,3)
+	if n==9 and filled==7 and planks==6 and sticks==1 and cells==[10,10,10,10,10,10,0,11,0]: return Vector2i(57,3)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
