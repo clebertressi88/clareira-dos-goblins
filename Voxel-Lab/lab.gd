@@ -109,16 +109,15 @@ func build_sector(key: Vector2i) -> void:
 					var center := Vector3(p)+Vector3.ONE*.5+normal*.5
 					var corners: Array[Vector3] = [center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
 					var texture_kind := kind
-					var color: Color = COLORS[kind]
-					if kind==GRASS and n.y<=0:
-						color = COLORS[DIRT]
-						texture_kind = DIRT
+					if kind==GRASS:
+						if n.y<0: texture_kind=DIRT
+						elif n.y==0: texture_kind=5
 					var variation := 0.91+float(absi(hash(p))%19)*.01
-					st.set_color(color*Color(variation,variation,variation,1.0))
+					st.set_color(Color(variation,variation,variation,1.0))
 					st.set_normal(normal)
 					for index in [0,2,1,0,3,2]:
 						var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
-						var tex_u := (float(texture_kind-1)*16.0+0.5+uv[index].x*15.0)/64.0
+						var tex_u := (float(texture_kind-1)*16.0+0.5+uv[index].x*15.0)/80.0
 						var tex_v := (0.5+uv[index].y*15.0)/16.0
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
@@ -177,15 +176,21 @@ func place_block(p: Vector3i, kind: int) -> bool:
 	return true
 
 func make_texture() -> ImageTexture:
-	var img := Image.create(64,16,false,Image.FORMAT_RGB8)
-	for k in range(4):
+	var img := Image.create(80,16,false,Image.FORMAT_RGB8)
+	for k in range(5):
 		for y in range(16):
 			for x in range(16):
-				var v := 0.75+float(absi(hash(Vector3i(x,y,k)))%26)*.01
-				if k==0 and (x+y*3)%7==0: v*=.83
-				if k==1 and (x*3+y)%11==0: v*=.76
-				if k==2 and (x+2*y)%9==0: v*=.81
-				img.set_pixel(k*16+x,y,Color(v,v,v))
+				var tex_kind: int = k+1
+				if k==4:
+					# Same dirt pixels on the side, with a distinct thin grassy cap.
+					tex_kind=GRASS if y<(3 if x%3==0 else 2) else DIRT
+				var seed_index := tex_kind-1
+				var v := 0.78+float(absi(hash(Vector3i(x,y,seed_index)))%23)*.01
+				if tex_kind==GRASS and (x+y*3)%7==0: v*=.8
+				if tex_kind==DIRT and (x*3+y)%11==0: v*=.74
+				if tex_kind==STONE and (x+2*y)%9==0: v*=.81
+				var base: Color = COLORS[tex_kind]
+				img.set_pixel(k*16+x,y,base*Color(v,v,v,1.0))
 	return ImageTexture.create_from_image(img)
 
 func make_menu(canvas: CanvasLayer) -> void:
@@ -214,7 +219,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.2"
+	title.text="Clareira Voxel 0.1.3"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -294,7 +299,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.2"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.3"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -422,7 +427,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func hud_update() -> void:
 	if not is_instance_valid(hud):
 		return
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.2\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.3\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
 
 	if is_instance_valid(hotbar):
 		var parts: PackedStringArray = []
