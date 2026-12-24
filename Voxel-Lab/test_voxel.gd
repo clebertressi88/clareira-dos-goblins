@@ -273,5 +273,22 @@ func _run() -> void:
 		printerr("VOXEL FAIL: apple healing")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained")
+	var sprout_cell:=Vector3i(12,12,12)
+	edits[sprout_cell+Vector3i.DOWN]=2
+	game.set("sapling_count",1)
+	var preserved_apples:=int(game.get("apple_count"))
+	if not game.call("assign_slot",6,9) or game.call("selected_material")!=9 or int(game.get("apple_count"))!=preserved_apples:
+		printerr("VOXEL FAIL: assign inventory slot")
+		quit(1)
+		return
+	if not game.call("plant_sapling",sprout_cell) or int(game.get("sapling_count"))!=0:
+		printerr("VOXEL FAIL: plant sapling")
+		quit(1)
+		return
+	game.call("advance_plantings",26.0)
+	if game.call("block_at",sprout_cell)!=5 or not game.get("planted_origins").has(Vector2i(12,12)):
+		printerr("VOXEL FAIL: grow planted tree")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory")
 	quit(0)
