@@ -6,9 +6,12 @@ const MAX_EDITS := 20000
 const MAX_CROPS := 256
 const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,32,33,34]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,32,33,34]
 const ORIENTED := [24,25,27,28,33,34]
-const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,32,44,45]
+const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,32,44,45]
+const MAX_CHESTS := 512
+const CHEST_TYPES := 16
+const CHEST_STACK := 64
 const DEFAULT_SLOTS := [1,2,3,5,6,10]
 
 static func token() -> String:
@@ -105,6 +108,20 @@ static func valid_world(data: Variant) -> bool:
 			var other:=cell+Vector3i.UP if kind in [24,25] else cell+Vector3i.DOWN
 			var other_kind:=kind+9 if kind in [24,25] else kind-9
 			if int(seen.get(other,0))!=other_kind or not turns.has(other) or turns[cell]!=turns[other]: return false
+	var chest_rows: Variant=data.get("chests",[])
+	if not chest_rows is Array or chest_rows.size()>MAX_CHESTS: return false
+	var chest_seen: Dictionary={}
+	for row in chest_rows:
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]): return false
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if chest_seen.has(cell) or int(seen.get(cell,0))!=30: return false
+		chest_seen[cell]=true
+		if not row[3] is Array or row[3].is_empty() or row[3].size()>CHEST_TYPES: return false
+		var kinds: Dictionary={}
+		for item in row[3]:
+			if not item is Array or item.size()!=2 or not whole(item[0],1,45) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
+			if kinds.has(int(item[0])): return false
+			kinds[int(item[0])]=true
 	seen.clear()
 	for row in crops:
 		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
