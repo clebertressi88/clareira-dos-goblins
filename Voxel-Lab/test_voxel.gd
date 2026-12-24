@@ -64,7 +64,7 @@ func _run() -> void:
 		return
 	var tex: ImageTexture = game.call("make_texture")
 	var img := tex.get_image()
-	if img.get_width()!=160 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+	if img.get_width()!=224 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
@@ -74,7 +74,7 @@ func _run() -> void:
 	var spawn: Vector3=game.call("safe_spawn")
 	var cell := Vector3i(floori(spawn.x),floori(spawn.y),floori(spawn.z))
 	if game.call("block_at",cell)!=0 or game.call("block_at",cell+Vector3i.UP)!=0 or game.call("block_at",cell+Vector3i.DOWN)==0:
-		printerr("VOXEL FAIL: safe spawn, teleport command")
+		printerr("VOXEL FAIL: safe spawn, teleport command, pond, trees")
 		quit(1)
 		return
 	if game.call("execute_command","/tp 5 20 10")!="":
@@ -84,6 +84,15 @@ func _run() -> void:
 	var player_body: CharacterBody3D=game.get("player")
 	if floori(player_body.position.x)!=5 or floori(player_body.position.y)!=20 or floori(player_body.position.z)!=10 or game.call("execute_command","/tp 0 -12 0")=="" or game.call("execute_command","/tp 500 3 0")=="" or game.call("execute_command","/spawn")!="":
 		printerr("VOXEL FAIL: teleport safe bounds")
+		quit(1)
+		return
+	if game.call("block_at",Vector3i(-10,0,-7))!=7 or not game.call("in_water",Vector3(-9.5,.2,-6.5)) or game.get("water_meshes").is_empty():
+		printerr("VOXEL FAIL: lake")
+		quit(1)
+		return
+	var tree_base := Vector3i(-6,int(game.call("height_at",-6,5))+1,5)
+	if game.call("block_at",tree_base)!=5 or game.call("dig_block",tree_base)!=5 or not game.call("place_block",Vector3i(10,20,10),5):
+		printerr("VOXEL FAIL: tree harvesting")
 		quit(1)
 		return
 	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots, distinct grass/dirt texture, safe spawn")
