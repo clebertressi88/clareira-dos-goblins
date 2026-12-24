@@ -1,11 +1,13 @@
 extends RefCounted
 # Isolated save format for the LAN host and the guest device identity.
-const FORMAT := "clareira-lan-v1"
+const FORMAT := "clareira-lan-v2"
+const LEGACY_FORMAT := "clareira-lan-v1"
 const ID_FORMAT := "clareira-device-v1"
 const MAX_EDITS := 20000
 const MAX_CROPS := 256
 const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
+const MAX_GROUND_ITEMS := 4096
 const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47,48,49,57]
 const ORIENTED := [24,25,27,28,33,34,49,57]
 const TOOL_IDS := [17,18,19,20,21,22]
@@ -126,7 +128,7 @@ static func valid_profile(record: Variant) -> bool:
 	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_world(data: Variant) -> bool:
-	if not data is Dictionary or data.get("format")!=FORMAT or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
+	if not data is Dictionary or data.get("format") not in [FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
 	var edits: Variant=data.get("edits",null)
@@ -196,6 +198,25 @@ static func valid_world(data: Variant) -> bool:
 	for id in profiles:
 		if id!="host" and not valid_token(id): return false
 		if not valid_profile(profiles[id]): return false
+	# Old worlds have no ground drops. A new world persists loot with the
+	# same atomic transaction as the authoritative inventories and edits.
+	var drops: Variant=data.get("drops",[])
+	if not drops is Array or drops.size()>MAX_GROUND_ITEMS: return false
+	var drop_ids: Dictionary={}
+	var drop_total:=0
+	for row in drops:
+		if not row is Array or row.size()!=7 or not whole(row[0],1,2000000000): return false
+		var id:=int(row[0])
+		if drop_ids.has(id): return false
+		drop_ids[id]=true
+		if not valid_number(row[1]) or not valid_number(row[2]) or not valid_number(row[3]): return false
+		if absf(float(row[1]))>=100000.0 or absf(float(row[3]))>=100000.0 or float(row[2])< -12.0 or float(row[2])>26.0: return false
+		if not whole(row[4],1,62) or int(row[4]) not in ITEMS or int(row[4]) in TOOL_IDS: return false
+		if not valid_number(row[5]) or float(row[5])<0.0 or float(row[5])>2.0 or not row[6] is Array or row[6].is_empty() or row[6].size()>MAX_GROUND_ITEMS: return false
+		for batch in row[6]:
+			if not batch is Array or batch.size()!=2 or not whole(batch[0],1,MAX_GROUND_ITEMS) or not valid_number(batch[1]) or float(batch[1])<=0.0 or float(batch[1])>300.0: return false
+			drop_total+=int(batch[0])
+			if drop_total>MAX_GROUND_ITEMS: return false
 	return true
 
 static func valid_identity(data: Variant) -> bool:
