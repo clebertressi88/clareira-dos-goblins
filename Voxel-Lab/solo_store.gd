@@ -24,7 +24,7 @@ static func valid_data(data: Variant,biomes: bool) -> bool:
 		if not whole(v,0,2147483647): return false
 	for row in edits:
 		if not row is Array or row.size()!=4 or not valid_xyz(row) or not whole(row[3],0,255): return false
-	for key in ["apples","slots","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn"]:
+	for key in ["apples","slots","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn","signs"]:
 		if data.has(key) and not data[key] is Array: return false
 	for key in ["tool_durability","structure_counts","worn_armor"]:
 		if data.has(key) and not data[key] is Dictionary: return false
@@ -37,6 +37,10 @@ static func valid_data(data: Variant,biomes: bool) -> bool:
 			if key=="chest_contents" and not row[3] is Dictionary: return false
 			if key=="furnace_states" and not row[3] is Dictionary: return false
 			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
+	var signs:Variant=data.get("signs",[])
+	if not signs is Array or signs.size()>512: return false
+	for row in signs:
+		if not row is Array or row.size()!=4 or not valid_xyz(row) or not row[3] is String or row[3].length()>40: return false
 	for key in ["water_sources","removed_water_sources"]:
 		for row in data.get(key,[]):
 			if not row is Array or row.size()!=3 or not valid_xyz(row): return false
