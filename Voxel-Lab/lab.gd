@@ -34,6 +34,7 @@ var changes: Dictionary = {}
 var chunks: Dictionary = {}
 var feature_blocks: Dictionary = {}
 var tree_records: Dictionary = {}
+var suppressed_trees: Dictionary = {}
 var dynamic_trees: Dictionary = {}
 var decay_queue: Array[Vector3i] = []
 var decay_marked: Dictionary = {}
@@ -93,8 +94,12 @@ func height_at(x: int,z: int) -> int:
 	return result
 
 func add_tree(pos: Vector2i) -> void:
-	if tree_records.has(pos): return
+	if tree_records.has(pos) or suppressed_trees.has(pos): return
 	var base := height_at(pos.x,pos.y)+1
+	for p: Vector3i in changes:
+		if int(changes[p])>AIR and absi(p.x-pos.x)<=3 and absi(p.z-pos.y)<=3 and p.y>=base-1 and p.y<=base+8:
+			suppressed_trees[pos]=true
+			return
 	var tall := 3+absi(hash(pos))%3
 	var trunks: Array[Vector3i] = []
 	var leaves: Array[Vector3i] = []
@@ -515,7 +520,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.14"
+	title.text="Clareira Voxel 0.1.15"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -640,9 +645,12 @@ func save_lab() -> bool:
 	var entries: Array = []
 	for p: Vector3i in changes:
 		entries.append([p.x,p.y,p.z,changes[p]])
+	var suppressed: Array = []
+	for pos: Vector2i in suppressed_trees:
+		suppressed.append([pos.x,pos.y])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count]}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count]}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -658,6 +666,11 @@ func load_lab() -> void:
 			var kind := int(row[3])
 			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES]:
 				changes[p]=kind
+	var excluded: Variant = data.get("suppressed_trees",[])
+	if excluded is Array:
+		for row in excluded:
+			if row is Array and row.size()==2:
+				suppressed_trees[Vector2i(int(row[0]),int(row[1]))]=true
 	var counts: Variant = data.get("counts",[])
 	if counts is Array and counts.size()>=3:
 		grass_count=maxi(0,int(counts[0]))
@@ -672,7 +685,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.14"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.15"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -703,7 +716,11 @@ void fragment() {
 	environment.ambient_light_energy=.75
 	environment.fog_enabled=true
 	environment.fog_light_color=environment.background_color
-	environment.fog_density=.055
+	environment.fog_mode=Environment.FOG_MODE_DEPTH
+	environment.fog_density=1.0
+	environment.fog_depth_begin=18.0
+	environment.fog_depth_end=33.0
+	environment.fog_depth_curve=1.0
 	var world := WorldEnvironment.new()
 	world.environment=environment
 	add_child(world)
@@ -870,7 +887,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.14\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.15\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
