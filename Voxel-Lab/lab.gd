@@ -24,6 +24,17 @@ const ITEM_APPLE := 8
 const ITEM_SAPLING := 9
 const PLANKS := 10
 const ITEM_STICK := 11
+const ITEM_BUCKET := 12
+const ITEM_WATER_BUCKET := 13
+var bucket_count := 0
+var water_bucket_count := 0
+var craft_bucket_button: Button
+var custom_water_sources: Dictionary={}
+var removed_water_sources: Dictionary={}
+var custom_water_columns: Dictionary={}
+var dropped_bucket_mesh:=CylinderMesh.new()
+var empty_bucket_mat:=StandardMaterial3D.new()
+var full_bucket_mat:=StandardMaterial3D.new()
 var plank_count := 0
 var stick_count := 0
 var craft_plank_button: Button
@@ -324,6 +335,8 @@ func change_stock(kind: int,delta: int) -> void:
 		ITEM_SAPLING: sapling_count+=delta
 		PLANKS: plank_count+=delta
 		ITEM_STICK: stick_count+=delta
+		ITEM_BUCKET: bucket_count+=delta
+		ITEM_WATER_BUCKET: water_bucket_count+=delta
 
 func drop_selected() -> bool:
 	var kind:=selected_material()
@@ -346,6 +359,12 @@ func prepare_dropped_blocks() -> void:
 	dropped_block_mesh.size=Vector3(.32,.32,.32)
 	dropped_stick_mesh.size=Vector3(.075,.39,.075)
 	dropped_stick_material.albedo_color=Color("#9a6f43")
+	dropped_bucket_mesh.top_radius=.17
+	dropped_bucket_mesh.bottom_radius=.12
+	dropped_bucket_mesh.height=.25
+	dropped_bucket_mesh.radial_segments=10
+	empty_bucket_mat.albedo_color=Color("#ab8253")
+	full_bucket_mat.albedo_color=Color("#3e92bd")
 	var atlas:=material.albedo_texture.get_image()
 	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS]:
 		var tile: int=7 if kind==PLANKS else (kind-1 if kind<=STONE else kind)
@@ -455,6 +474,9 @@ func update_apples(dt: float) -> void:
 				node.mesh=dropped_stick_mesh
 				node.material_override=dropped_stick_material
 				node.rotation.z=PI/2.0
+			elif kind in [ITEM_BUCKET,ITEM_WATER_BUCKET]:
+				node.mesh=dropped_bucket_mesh
+				node.material_override=full_bucket_mat if kind==ITEM_WATER_BUCKET else empty_bucket_mat
 			else:
 				node.mesh=dropped_block_mesh
 				node.material_override=dropped_block_materials[kind]
@@ -609,10 +631,74 @@ func block_at(p: Vector3i) -> int:
 func surface_height(p: Vector3i) -> float:
 	return maxf(.02,maxf(.26,.9-float(water_level.get(p,0))*.09)*float(draining.get(p,1.0)))
 
+func is_natural_water_source(p: Vector3i) -> bool:
+	return p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 and height_at(p.x,p.z)<0 and not removed_water_sources.has(p)
+
 func water_region(p: Vector3i) -> bool:
-	return p.y>MIN_Y and p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE
+	if p.y<=MIN_Y or p.y>MAX_Y: return false
+	if p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE: return true
+	return p.y<=int(custom_water_columns.get(Vector2i(p.x,p.z),MIN_Y))
+
+func prepare_water_columns() -> void:
+	custom_water_columns.clear()
+	for p: Vector3i in custom_water_sources:
+		for z in range(p.z-FLOW_REACH,p.z+FLOW_REACH+1):
+			for x in range(p.x-FLOW_REACH,p.x+FLOW_REACH+1):
+				var key:=Vector2i(x,z)
+				custom_water_columns[key]=maxi(int(custom_water_columns.get(key,MIN_Y)),p.y)
+
+func collect_water(p: Vector3i) -> bool:
+	if bucket_count<=0 or block_at(p)!=WATER: return false
+	if custom_water_sources.has(p):
+		custom_water_sources.erase(p)
+	elif is_natural_water_source(p):
+		removed_water_sources[p]=true
+	else:
+		hit_text="Mire numa fonte de água, não na corrente."
+		return false
+	bucket_count-=1
+	water_bucket_count+=1
+	assign_slot(selected,ITEM_WATER_BUCKET)
+	var dirty: Dictionary={}
+	recompute_water(dirty)
+	for key: Vector2i in dirty:
+		if chunks.has(key): build_water_sector(key)
+	hit_text="Balde cheio!"
+	return true
+
+func place_water(p: Vector3i) -> bool:
+	if water_bucket_count<=0 or solid_at(p)!=AIR or p.y<=MIN_Y or p.y>MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z:
+		return false
+	if custom_water_sources.has(p) or is_natural_water_source(p): return false
+	if custom_water_sources.size()>=32:
+		hit_text="Limite de 32 fontes de teste. Recolha uma antes."
+		return false
+	custom_water_sources[p]=true
+	water_bucket_count-=1
+	bucket_count+=1
+	assign_slot(selected,ITEM_BUCKET)
+	var dirty: Dictionary={}
+	recompute_water(dirty)
+	for key: Vector2i in dirty:
+		if chunks.has(key): build_water_sector(key)
+	hit_text="Água colocada!"
+	return true
+
+func pick_water_in_view() -> bool:
+	var origin:=camera.global_position
+	var direction: Vector3=-camera.global_transform.basis.z
+	for i in range(1,101):
+		var pos:=origin+direction*(float(i)*.05)
+		var p:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+		if solid_at(p)!=AIR: break
+		if block_at(p)==WATER and (custom_water_sources.has(p) or is_natural_water_source(p)):
+			return collect_water(p)
+	hit_text="Mire numa fonte de água próxima."
+	return false
+
 
 func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
+	prepare_water_columns()
 	var next_water: Dictionary = {}
 	var levels: Dictionary = {}
 	var queue: Array[Vector3i] = []
@@ -620,10 +706,15 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	for z in range(POND.y-4,POND.y+5):
 		for x in range(POND.x-4,POND.x+5):
 			var p:=Vector3i(x,0,z)
-			if Vector2(x-POND.x,z-POND.y).length()<4.8 and height_at(x,z)<0 and solid_at(p)==AIR:
+			if is_natural_water_source(p) and solid_at(p)==AIR:
 				next_water[p]=true
 				levels[p]=0
 				queue.append(p)
+	for p: Vector3i in custom_water_sources:
+		if solid_at(p)==AIR:
+			next_water[p]=true
+			levels[p]=0
+			queue.append(p)
 	var i := 0
 	while i<queue.size():
 		var p: Vector3i=queue[i]
@@ -983,6 +1074,8 @@ func stock(kind: int) -> int:
 		ITEM_SAPLING: return sapling_count
 		PLANKS: return plank_count
 		ITEM_STICK: return stick_count
+		ITEM_BUCKET: return bucket_count
+		ITEM_WATER_BUCKET: return water_bucket_count
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
@@ -1166,7 +1259,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.49"
+	title.text="Clareira Voxel 0.1.50"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1200,7 +1293,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	make_inventory(root)
 
 func item_name(kind: int) -> String:
-	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos"][kind]
+	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água"][kind]
 
 func make_inventory(root: Control) -> void:
 	inventory_panel=PanelContainer.new()
@@ -1239,6 +1332,10 @@ func make_inventory(root: Control) -> void:
 	craft_stick_button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	craft_stick_button.pressed.connect(_craft_from_inventory.bind(ITEM_STICK))
 	recipes.add_child(craft_stick_button)
+	craft_bucket_button=Button.new()
+	craft_bucket_button.text="3 tábuas → 1 balde de madeira"
+	craft_bucket_button.pressed.connect(_craft_from_inventory.bind(ITEM_BUCKET))
+	box.add_child(craft_bucket_button)
 	var close:=Button.new()
 	close.text="Voltar (E)"
 	close.pressed.connect(func(): set_inventory(false))
@@ -1249,13 +1346,14 @@ func refresh_inventory() -> void:
 	for child in inventory_items.get_children():
 		inventory_items.remove_child(child)
 		child.queue_free()
-	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK]:
+	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET]:
 		if stock(item)<=0: continue
 		add_inventory_circle(item,stock(item))
 	while inventory_items.get_child_count()<12:
 		add_inventory_circle(0,0)
 	craft_plank_button.disabled=wood_count<1
 	craft_stick_button.disabled=plank_count<2
+	craft_bucket_button.disabled=plank_count<3
 
 func craft_recipe(item: int) -> bool:
 	if item==PLANKS and wood_count>=1:
@@ -1264,9 +1362,12 @@ func craft_recipe(item: int) -> bool:
 	elif item==ITEM_STICK and plank_count>=2:
 		plank_count-=2
 		stick_count+=4
+	elif item==ITEM_BUCKET and plank_count>=3:
+		plank_count-=3
+		bucket_count+=1
 	else:
 		return false
-	hit_text="Fabricou "+item_name(item)+" × 4!"
+	hit_text="Fabricou %s × %d!" % [item_name(item),1 if item==ITEM_BUCKET else 4]
 	hud_update()
 	return true
 
@@ -1325,7 +1426,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -1541,9 +1642,13 @@ func save_lab() -> bool:
 	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
 	var planted:Array=[]
 	for pos: Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
+	var water_sources: Array=[]
+	for p: Vector3i in custom_water_sources: water_sources.append([p.x,p.y,p.z])
+	var removed_sources: Array=[]
+	for p: Vector3i in removed_water_sources: removed_sources.append([p.x,p.y,p.z])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save()}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -1571,6 +1676,14 @@ func load_lab() -> void:
 			var kind := int(row[3])
 			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS]:
 				changes[p]=kind
+	for row in data.get("water_sources",[]):
+		if row is Array and row.size()==3:
+			var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if p.y>MIN_Y and p.y<=MAX_Y and p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and custom_water_sources.size()<32: custom_water_sources[p]=true
+	for row in data.get("removed_water_sources",[]):
+		if row is Array and row.size()==3:
+			var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8: removed_water_sources[p]=true
 	var excluded: Variant = data.get("suppressed_trees",[])
 	if excluded is Array:
 		for row in excluded:
@@ -1589,11 +1702,13 @@ func load_lab() -> void:
 		if counts.size()>=7: sapling_count=maxi(0,int(counts[6]))
 		if counts.size()>=8: plank_count=maxi(0,int(counts[7]))
 		if counts.size()>=9: stick_count=maxi(0,int(counts[8]))
+		if counts.size()>=10: bucket_count=maxi(0,int(counts[9]))
+		if counts.size()>=11: water_bucket_count=maxi(0,int(counts[10]))
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK]: slot_items[i]=kind
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -1612,7 +1727,7 @@ func load_lab() -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
 					if row.size()>=8 and row[7] is Array and not row[7].is_empty(): drop_batches[id]=row[7]
@@ -1623,7 +1738,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.49"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.50"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2380,6 +2495,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 			return
+		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_BUCKET:
+			pick_water_in_view()
+			return
 		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_APPLE:
 			eat_apple()
 			return
@@ -2402,7 +2520,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				var tick:=Engine.get_physics_frames()
 				if tick==last_place_tick: return
 				var kind:=selected_material()
-				if kind==ITEM_SAPLING:
+				if kind==ITEM_WATER_BUCKET:
+					if place_water(p): last_place_tick=tick
+				elif kind==ITEM_SAPLING:
 					if plant_sapling(p): last_place_tick=tick
 				else:
 					if place_block(p,kind):
@@ -2420,7 +2540,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.49 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.50 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
