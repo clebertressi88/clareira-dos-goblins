@@ -53,5 +53,14 @@ func _run() -> void:
 		printerr("VOXEL FAIL: wrong release")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater")
+	if game.call("scroll_slot",6,1)!=1 or game.call("scroll_slot",1,-1)!=6 or game.call("scroll_slot",2,1)!=3:
+		printerr("VOXEL FAIL: hotbar scroll")
+		quit(1)
+		return
+	var bar: Control = game.get("hotbar")
+	if bar.get("amounts").size()!=6:
+		printerr("VOXEL FAIL: six hotbar slots")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots")
 	quit(0)
