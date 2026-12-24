@@ -248,6 +248,7 @@ var apple_nodes: Dictionary = {}
 var next_apple_id := 1
 var apple_mesh: ArrayMesh
 var torch_drop_mesh: ArrayMesh
+var bed_drop_mesh: ArrayMesh
 var dropped_block_meshes: Dictionary={}
 var apple_material := StandardMaterial3D.new()
 var swimming := false
@@ -793,6 +794,15 @@ func make_small_drop(kind: int) -> ArrayMesh:
 	elif kind==TORCH:
 		tool_box(st,Vector3(0,-.075,0),Vector3(.048,.29,.048),Color("#91603a"))
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.042,.045),Vector2(.067,.11),Vector2(.05,.17),Vector2(.012,.235)]),PackedColorArray([Color("#b66131"),Color("#f69238"),Color("#ffe083")]),8,1.0,.07)
+	elif kind==BED:
+		# Separate wood frame, legs, fabric mattress, blanket and pale pillow, without wood grain on cloth.
+		tool_box(st,Vector3(0,-.02,0),Vector3(.31,.075,.56),Color("#9b6d45"))
+		for x: float in [-.112,.112]:
+			for z: float in [-.216,.216]: tool_box(st,Vector3(x,-.09,z),Vector3(.047,.105,.047),Color("#735032"))
+		tool_box(st,Vector3(0,.052,0),Vector3(.285,.067,.525),Color("#e6cfb6"))
+		tool_box(st,Vector3(0,.096,.075),Vector3(.29,.04,.355),Color("#b9404b"))
+		tool_box(st,Vector3(0,.102,-.169),Vector3(.223,.05,.126),Color("#f2e8dc"))
+		tool_box(st,Vector3(0,.071,-.273),Vector3(.32,.223,.035),Color("#805635"))
 	st.generate_normals()
 	return st.commit()
 
@@ -835,8 +845,9 @@ func make_gear_mesh(kind: int) -> ArrayMesh:
 	var wood:=Color("#a57b4c")
 	if kind==ITEM_HELMET:
 		tool_box(st,Vector3(0,.09,0),Vector3(.39,.18,.32),metal)
-		tool_box(st,Vector3(-.15,-.045,0),Vector3(.09,.18,.32),trim)
-		tool_box(st,Vector3(.15,-.045,0),Vector3(.09,.18,.32),trim)
+		# Slightly inset cheeks avoid overlapping coplanar front/back faces of the crown.
+		tool_box(st,Vector3(-.15,-.045,0),Vector3(.09,.18,.30),trim)
+		tool_box(st,Vector3(.15,-.045,0),Vector3(.09,.18,.30),trim)
 		tool_box(st,Vector3(0,-.06,.11),Vector3(.30,.18,.09),metal)
 	elif kind==ITEM_CHESTPLATE:
 		tool_box(st,Vector3(0,0,0),Vector3(.31,.37,.12),metal)
@@ -857,8 +868,8 @@ func make_gear_mesh(kind: int) -> ArrayMesh:
 		tool_box(st,Vector3(0,0,-.073),Vector3(.10,.105,.05),metal)
 	elif kind==ITEM_BOW:
 		var arc:=PackedVector2Array([Vector2(-.10,-.22),Vector2(.035,-.17),Vector2(.12,-.075),Vector2(.14,.075),Vector2(.035,.17),Vector2(-.10,.22)])
-		for i in range(arc.size()-1): drop_bar(st,arc[i],arc[i+1],.055,.055,wood)
-		for i in range(1,arc.size()-1): tool_box(st,Vector3(arc[i].x,arc[i].y,0),Vector3(.044,.044,.055),wood)
+		for i in range(arc.size()-1): drop_bar(st,arc[i],arc[i+1],.055,.052+float(i%2)*.004,wood)
+		for i in range(1,arc.size()-1): tool_box(st,Vector3(arc[i].x,arc[i].y,0),Vector3(.044,.044,.062),wood)
 		drop_bar(st,arc[0],arc[arc.size()-1],.014,.018,Color("#ded6b8"))
 	else:
 		tool_box(st,Vector3(0,-.025,0),Vector3(.025,.30,.025),wood)
@@ -883,8 +894,9 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 	tool_box(st,Vector3(0,-.08,0),Vector3(.055,.46,.055),handle_color)
 	if kind in [ITEM_WOOD_PICK,ITEM_STONE_PICK]:
 		tool_box(st,Vector3(0,.18,0),Vector3(.38,.07,.08),head_color)
-		tool_box(st,Vector3(-.16,.145,0),Vector3(.06,.12,.08),head_color)
-		tool_box(st,Vector3(.16,.145,0),Vector3(.06,.12,.08),head_color)
+		# Give adjoining pick tips a distinct depth to avoid coplanar surfaces.
+		tool_box(st,Vector3(-.16,.145,0),Vector3(.06,.12,.09),head_color)
+		tool_box(st,Vector3(.16,.145,0),Vector3(.06,.12,.09),head_color)
 	elif kind in [ITEM_WOOD_AXE,ITEM_STONE_AXE]:
 		tool_box(st,Vector3(.1,.15,0),Vector3(.23,.18,.07),head_color)
 	elif kind in [ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL]:
@@ -908,6 +920,7 @@ func prepare_dropped_blocks() -> void:
 	charcoal_mesh=make_small_drop(ITEM_CHARCOAL)
 	apple_mesh=make_small_drop(ITEM_APPLE)
 	torch_drop_mesh=make_small_drop(TORCH)
+	bed_drop_mesh=make_small_drop(BED)
 	for mat: StandardMaterial3D in [iron_ingot_material,seed_drop_material,carrot_drop_material,charcoal_material,apple_material,dropped_club_material,dropped_sword_material]:
 		mat.vertex_color_use_as_albedo=true
 		mat.cull_mode=BaseMaterial3D.CULL_DISABLED
@@ -1085,11 +1098,15 @@ func update_apples(dt: float) -> void:
 				node.mesh=torch_drop_mesh
 				node.material_override=dropped_tool_material
 				node.rotation.x=PI/2.0
+			elif kind==BED:
+				node.mesh=bed_drop_mesh
+				node.material_override=dropped_tool_material
 			elif kind in STRUCTURE_ITEMS:
 				node.mesh=dropped_structure_meshes[kind]
 				node.material_override=material
 				var extent:=node.mesh.get_aabb().size
 				node.scale=Vector3.ONE*minf(.35,.60/maxf(extent.x,maxf(extent.y,extent.z)))
+				if kind in [DOOR,WOOD_LADDER]: node.rotation.x=PI/2.0
 			elif kind in NEW_TOOLS:
 				node.mesh=dropped_tool_meshes.get(kind,dropped_sword_mesh)
 				node.material_override=dropped_tool_material
@@ -2563,7 +2580,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.64"
+	title.text="Clareira Voxel 0.1.65"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -4102,7 +4119,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.64"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.65"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -5309,7 +5326,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.64 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.65 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -5340,5 +5357,5 @@ func hud_update() -> void:
 			fractions.append(f)
 		hotbar.call("set_durability",fractions)
 
-# 0.1.64: LAN persistente privada, biomas opcionais e equipamento solo.
+# 0.1.65: LAN persistente privada, biomas opcionais e equipamento solo.
 
