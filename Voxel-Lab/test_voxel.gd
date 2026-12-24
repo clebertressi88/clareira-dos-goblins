@@ -68,5 +68,14 @@ func _run() -> void:
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots, distinct grass/dirt texture")
+	var edits: Dictionary=game.get("changes")
+	for y in range(top+1,top+8):
+		edits[Vector3i(0,y,0)]=3
+	var spawn: Vector3=game.call("safe_spawn")
+	var cell := Vector3i(floori(spawn.x),floori(spawn.y),floori(spawn.z))
+	if game.call("block_at",cell)!=0 or game.call("block_at",cell+Vector3i.UP)!=0 or game.call("block_at",cell+Vector3i.DOWN)==0:
+		printerr("VOXEL FAIL: safe spawn")
+		quit(1)
+		return
+	print("VOXEL LAB OK: 16 grouped chunks, layers and mining; walking 5.7, running 7.5; building, inventory, isolated updater, six slots, distinct grass/dirt texture, safe spawn")
 	quit(0)
