@@ -754,6 +754,23 @@ func permanent_spawn_chunks() -> Dictionary:
 				keep[Vector2i(x,z)] = true
 	return keep
 
+# Render only local visual chunks; simulation and collision ownership remain unchanged.
+func chunk_visual_in_range(key: Vector2i, center: Vector2i) -> bool:
+	return maxi(absi(key.x-center.x),absi(key.y-center.y)) <= visible_chunk_radius
+
+func update_chunk_render_visibility(center: Vector2i) -> void:
+	for key: Vector2i in chunks.keys():
+		var chunk: Node3D = chunks[key]
+		if is_instance_valid(chunk):
+			chunk.visible = chunk_visual_in_range(key,center)
+
+func rendered_chunk_count() -> int:
+	var count := 0
+	for chunk in chunks.values():
+		if is_instance_valid(chunk) and chunk.visible:
+			count += 1
+	return count
+
 func load_chunks() -> void:
 	# Cada maquina desenha sua vizinhanca; o anfitriao mantem carregadas
 	# TODAS as vizinhancas ocupadas por jogadores, mesmo distantes entre si.
@@ -802,6 +819,7 @@ func load_chunks() -> void:
 			create_chunk(key)
 		else:
 			pending_chunks.append(key)
+	update_chunk_render_visibility(centers[0])
 	pending_horizon_center = centers[0]
 	horizon_pending = distant_horizon_center!=centers[0] or distant_horizon_radius!=visible_chunk_radius or not is_instance_valid(distant_horizon)
 	if initial_load:
@@ -840,7 +858,7 @@ func update_performance_monitor() -> void:
 		return
 	var fps := int(Engine.get_frames_per_second())
 	var draws := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
-	performance_label.text = "%d FPS | pico %.1f ms | %d quadros >33 ms\nCPU fisica %.1f / IA %.1f | setor %.1f / horizonte %.1f / save %.1f ms\nDraw calls %d | fila %d | sombras %s" % [fps,perf_frame_peak_ms,perf_slow_frames,perf_physics_peak_ms,perf_ai_peak_ms,perf_chunk_peak_ms,perf_horizon_peak_ms,perf_save_peak_ms,draws,pending_chunks.size(), "ON" if is_instance_valid(npc_sun) and npc_sun.shadow_enabled else "OFF"]
+	performance_label.text = "%d FPS | pico %.1f ms | %d quadros >33 ms\nCPU fisica %.1f / IA %.1f | setor %.1f / horizonte %.1f / save %.1f ms\nDraw calls %d | fila %d | sombras %s | chunks %d/%d" % [fps,perf_frame_peak_ms,perf_slow_frames,perf_physics_peak_ms,perf_ai_peak_ms,perf_chunk_peak_ms,perf_horizon_peak_ms,perf_save_peak_ms,draws,pending_chunks.size(), "ON" if is_instance_valid(npc_sun) and npc_sun.shadow_enabled else "OFF",rendered_chunk_count(),chunks.size()]
 	perf_window_seconds = 0.0
 	perf_frame_peak_ms = 0.0
 	perf_slow_frames = 0
@@ -863,6 +881,9 @@ func _process(_delta: float) -> void:
 func create_chunk(key: Vector2i) -> void:
 	var start_usec := Time.get_ticks_usec()
 	_create_chunk_content(key)
+	var chunk := chunks.get(key) as Node3D
+	if is_instance_valid(chunk) and is_instance_valid(player):
+		chunk.visible = chunk_visual_in_range(key,chunk_from_position(player.global_position))
 	perf_chunk_peak_ms = maxf(perf_chunk_peak_ms,float(Time.get_ticks_usec()-start_usec)/1000.0)
 
 func _create_chunk_content(key: Vector2i) -> void:
