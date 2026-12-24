@@ -6,9 +6,9 @@ const MAX_EDITS := 20000
 const MAX_CROPS := 256
 const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47]
-const ORIENTED := [24,25,27,28,33,34]
-const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,31,32,36,40,41,43,44,45,46,47]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47,48,49]
+const ORIENTED := [24,25,27,28,33,34,49]
+const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49]
 const MAX_FURNACES := 512
 const MAX_CHESTS := 512
 const CHEST_TYPES := 16
@@ -68,12 +68,12 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,1,47) or int(slot) not in ITEMS: return false
+		if not whole(slot,1,49) or int(slot) not in ITEMS: return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,47) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,49) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	return true
@@ -88,7 +88,7 @@ static func valid_world(data: Variant) -> bool:
 	if not edits is Array or edits.size()>MAX_EDITS or not crops is Array or crops.size()>MAX_CROPS or not profiles is Dictionary or profiles.size()>MAX_PROFILES or not profiles.has("host"): return false
 	var seen: Dictionary={}
 	for row in edits:
-		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,47): return false
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,49): return false
 		if int(row[3])!=0 and int(row[3]) not in BLOCKS: return false
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
@@ -120,7 +120,7 @@ static func valid_world(data: Variant) -> bool:
 		if not row[3] is Array or row[3].is_empty() or row[3].size()>CHEST_TYPES: return false
 		var kinds: Dictionary={}
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,47) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,49) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 	var furnace_rows: Variant=data.get("furnaces",[])
@@ -129,7 +129,7 @@ static func valid_world(data: Variant) -> bool:
 	for row in furnace_rows:
 		if not row is Array or row.size()!=5 or not valid_cell(row[0],row[1],row[2]): return false
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-		if furnace_seen.has(cell) or int(seen.get(cell,0))!=31 or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>5.0 or not whole(row[4],1,47) or int(row[4]) not in [36,43,47]: return false
+		if furnace_seen.has(cell) or int(seen.get(cell,0))!=31 or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>5.0 or not whole(row[4],1,49) or int(row[4]) not in [36,43,47]: return false
 		furnace_seen[cell]=true
 	seen.clear()
 	for row in crops:
