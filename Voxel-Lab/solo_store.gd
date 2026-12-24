@@ -1,0 +1,135 @@
+extends RefCounted
+# Solo save storage. No LAN paths or profile selection are changed here.
+const MAX_FILE_BYTES := 134217728
+
+static func numeric(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value))
+
+static func whole(value: Variant,lo: int,hi: int) -> bool:
+	return numeric(value) and float(value)>=float(lo) and float(value)<=float(hi) and floorf(float(value))==float(value)
+
+static func valid_xyz(row: Array,start: int=0) -> bool:
+	return row.size()>=start+3 and whole(row[start],-100000,99999) and whole(row[start+1],-100000,100000) and whole(row[start+2],-100000,99999)
+
+static func valid_data(data: Variant,biomes: bool) -> bool:
+	if not data is Dictionary: return false
+	if biomes:
+		if data.get("world_profile","")!="biomes-v1": return false
+	elif data.has("world_profile") and data["world_profile"]!="classic-v1": return false
+	# The original soloplayer format already had these two essential fields.
+	var edits: Variant=data.get("edits")
+	var counts: Variant=data.get("counts")
+	if not edits is Array or not counts is Array or counts.size()<3: return false
+	for v in counts:
+		if not whole(v,0,2147483647): return false
+	for row in edits:
+		if not row is Array or row.size()!=4 or not valid_xyz(row) or not whole(row[3],0,255): return false
+	for key in ["apples","slots","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn"]:
+		if data.has(key) and not data[key] is Array: return false
+	for key in ["tool_durability","structure_counts","worn_armor"]:
+		if data.has(key) and not data[key] is Dictionary: return false
+	for key in ["health","hunger","oxygen","day_clock","seed_count","carrot_count","coal_ore_count","iron_ore_count","iron_ingot_count","charcoal_count","arrow_count","mission_index","selected","drown_timer","starving_timer"]:
+		if data.has(key) and not numeric(data[key]): return false
+	for key in ["plantings","planted","structure_orientation","crops","chest_contents","furnace_states"]:
+		for row in data.get(key,[]):
+			var expected:=3 if key=="planted" else 4
+			if not row is Array or row.size()!=expected or not valid_xyz(row): return false
+			if key=="chest_contents" and not row[3] is Dictionary: return false
+			if key=="furnace_states" and not row[3] is Dictionary: return false
+			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
+	for key in ["water_sources","removed_water_sources"]:
+		for row in data.get(key,[]):
+			if not row is Array or row.size()!=3 or not valid_xyz(row): return false
+	for row in data.get("suppressed_trees",[]):
+		if not row is Array or row.size()!=2 or not numeric(row[0]) or not numeric(row[1]): return false
+	for row in data.get("apples",[]):
+		if not row is Array or row.size()<4 or not whole(row[0],1,2147483647): return false
+		for i in range(1,mini(row.size(),7)):
+			if not numeric(row[i]): return false
+		if row.size()>=8:
+			if not row[7] is Array: return false
+			for batch in row[7]:
+				if not batch is Array or batch.size()!=2 or not whole(batch[0],1,2147483647) or not numeric(batch[1]): return false
+		if row.size()>=9 and not numeric(row[8]): return false
+		if row.size()>=10 and not numeric(row[9]): return false
+	for key in ["club_durability","sword_durability","slots","player_pose","bed_spawn"]:
+		for value in data.get(key,[]):
+			if not numeric(value): return false
+	for key in data.get("tool_durability",{}):
+		var uses: Variant=data["tool_durability"][key]
+		if not uses is Array: return false
+		for value in uses:
+			if not numeric(value): return false
+	for row in data.get("chest_contents",[]):
+		for key in row[3]:
+			var entry: Variant=row[3][key]
+			if not entry is Array or entry.size()!=2 or not numeric(entry[0]) or not entry[1] is Array: return false
+			for value in entry[1]:
+				if not numeric(value): return false
+	for row in data.get("furnace_states",[]):
+		if not numeric(row[3].get("remaining",0)) or not numeric(row[3].get("output",0)): return false
+	return true
+
+static func read_valid(path: String,biomes: bool) -> Dictionary:
+	if not FileAccess.file_exists(path): return {}
+	var file:=FileAccess.open(path,FileAccess.READ)
+	if file==null or file.get_length()>MAX_FILE_BYTES: return {}
+	var parser:=JSON.new()
+	if parser.parse(file.get_as_text())!=OK: return {}
+	var data: Variant=parser.data
+	if not valid_data(data,biomes): return {}
+	return data
+
+static func staged_paths(path: String) -> Array[String]:
+	var result: Array[String]=[]
+	var base:=ProjectSettings.globalize_path(path).get_base_dir()
+	var prefix:=path.get_file()+".tmp-"
+	for name in DirAccess.get_files_at(base):
+		if name.begins_with(prefix): result.append(path.get_base_dir().path_join(name))
+	# Newest staged snapshot first, but only considered if primary and backup are invalid.
+	result.sort_custom(func(a: String,b: String): return FileAccess.get_modified_time(a)>FileAccess.get_modified_time(b))
+	return result
+
+static func recover(path: String,biomes: bool) -> Dictionary:
+	var candidates: Array[String]=[path,path+".bak",path+".tmp"]
+	candidates.append_array(staged_paths(path))
+	var exists:=false
+	for candidate: String in candidates:
+		if not FileAccess.file_exists(candidate): continue
+		exists=true
+		var data:=read_valid(candidate,biomes)
+		if not data.is_empty(): return {"ok":true,"exists":true,"data":data,"source":candidate}
+	return {"ok":not exists,"exists":exists}
+
+static func write_atomic(path: String,data: Dictionary,biomes: bool) -> bool:
+	if not valid_data(data,biomes): return false
+	var existing:=recover(path,biomes)
+	# Never replace an existing unreadable world when no recoverable copy exists.
+	if not bool(existing.get("ok",false)): return false
+	var staged:=path+".tmp-"+str(OS.get_process_id())+"-"+str(Time.get_ticks_usec())
+	var file:=FileAccess.open(staged,FileAccess.WRITE)
+	if file==null: return false
+	file.store_string(JSON.stringify(data))
+	file.flush()
+	var ok:=file.get_error()==OK
+	file.close()
+	if not ok or read_valid(staged,biomes).is_empty(): return false
+	var final_path:=ProjectSettings.globalize_path(path)
+	var backup:=ProjectSettings.globalize_path(path+".bak")
+	if FileAccess.file_exists(path):
+		if not read_valid(path,biomes).is_empty():
+			if FileAccess.file_exists(path+".bak") and DirAccess.remove_absolute(backup)!=OK: return false
+			if DirAccess.rename_absolute(final_path,backup)!=OK: return false
+		else:
+			# Preserve the damaged primary for future recovery; never overwrite a valid backup.
+			var corrupt:=final_path+".corrupt-"+str(Time.get_unix_time_from_system()).replace(".","-")+"-"+str(Time.get_ticks_usec())
+			if DirAccess.rename_absolute(final_path,corrupt)!=OK: return false
+	if DirAccess.rename_absolute(ProjectSettings.globalize_path(staged),final_path)!=OK:
+		if not FileAccess.file_exists(path) and FileAccess.file_exists(path+".bak"):
+			DirAccess.copy_absolute(backup,final_path)
+		return false
+	# The new primary is complete and validated, so abandoned staging files can be removed.
+	for candidate in staged_paths(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(candidate))
+	return true
+
