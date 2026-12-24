@@ -503,7 +503,7 @@ func _run() -> void:
 		printerr("VOXEL FAIL: circular inventory grid, sapling mesh, item dropping and expiry")
 		quit(1)
 		return
-	var drag_position:=Vector2((bar.size.x-468.0)/2.0+39.0+78.0*5.0,72.0)
+	var drag_position:=Vector2((bar.size.x-468.0)/2.0+39.0+78.0*5.0,96.0)
 	game.set("inventory_open",true)
 	if not game.call("_hotbar_accept_drop",drag_position,{"inventory_item":9}):
 		printerr("VOXEL FAIL: hotbar drag target")
@@ -718,6 +718,126 @@ func _run() -> void:
 		quit(1)
 		return
 	print("WATER SOURCE OK: 1x3, 2x2 and repeat collection")
+	game.set("plank_count",20)
+	game.set("stone_count",20)
+	game.set("stick_count",20)
+	game.call("build_craft_grid",true)
+	cells=game.get("craft_cells")
+	cells[0]=10
+	cells[1]=10
+	cells[2]=10
+	cells[4]=11
+	cells[7]=11
+	if game.call("craft_grid_result")!=Vector2i(17,1):
+		printerr("VOXEL FAIL: wooden pick recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if int(game.call("stock",17))!=1 or int(game.get("plank_count"))!=17 or int(game.get("stick_count"))!=18:
+		printerr("VOXEL FAIL: pick ingredients")
+		quit(1)
+		return
+	cells[0]=3
+	cells[1]=3
+	cells[3]=3
+	cells[4]=11
+	cells[7]=11
+	if game.call("craft_grid_result")!=Vector2i(20,1):
+		printerr("VOXEL FAIL: stone axe recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	cells[1]=3
+	cells[4]=11
+	cells[7]=11
+	if game.call("craft_grid_result")!=Vector2i(22,1):
+		printerr("VOXEL FAIL: stone shovel recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	cells[1]=3
+	cells[4]=3
+	cells[7]=11
+	if game.call("craft_grid_result")!=Vector2i(23,1):
+		printerr("VOXEL FAIL: stone sword recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if float(game.call("mining_seconds",3,17))>=float(game.call("mining_seconds",3,1)) or float(game.call("mining_seconds",5,20))>=float(game.call("mining_seconds",5,1)) or float(game.call("mining_seconds",2,22))>=float(game.call("mining_seconds",2,1)):
+		printerr("VOXEL FAIL: proper tools speed mining")
+		quit(1)
+		return
+	if int(game.call("tool_remaining",17))!=30 or int(game.call("tool_remaining",23))!=90:
+		printerr("VOXEL FAIL: tool durability")
+		quit(1)
+		return
+	game.call("wear_tool",17)
+	if int(game.call("tool_remaining",17))!=29:
+		printerr("VOXEL FAIL: tool wear")
+		quit(1)
+		return
+	var tool_mesh: ArrayMesh=game.get("dropped_tool_meshes")[17]
+	if tool_mesh.get_surface_count()!=1:
+		printerr("VOXEL FAIL: pick model")
+		quit(1)
+		return
+	print("TOOLS OK: workbench recipes, speed, wear, models")
+	game.set("plank_count",20)
+	game.set("stick_count",20)
+	game.call("build_craft_grid",true)
+	cells=game.get("craft_cells")
+	for i in [0,1,3,4,6,7]: cells[i]=10
+	if game.call("craft_grid_result")!=Vector2i(24,1):
+		printerr("VOXEL FAIL: wooden door recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	var door_cell:=Vector3i(72,20,72)
+	edits[door_cell+Vector3i.DOWN]=3
+	if not game.call("place_block",door_cell,24) or int(game.call("block_at",door_cell+Vector3i.UP))!=33 or not game.call("toggle_structure",door_cell) or int(game.call("block_at",door_cell+Vector3i.UP))!=34 or not game.call("toggle_structure",door_cell+Vector3i.UP) or int(game.call("dig_block",door_cell+Vector3i.UP))!=24 or int(game.call("block_at",door_cell))!=0:
+		printerr("VOXEL FAIL: place, toggle and recover two-cell door")
+		quit(1)
+		return
+	for i in [0,2,3,4,5,6,8]: cells[i]=11
+	if game.call("craft_grid_result")!=Vector2i(29,3):
+		printerr("VOXEL FAIL: ladder recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if int(game.call("stock",29))!=3:
+		printerr("VOXEL FAIL: ladder stock")
+		quit(1)
+		return
+	print("STRUCTURES OK: door toggles and recovers, ladder recipe")
+	var storage_cell:=Vector3i(74,20,72)
+	game.call("change_stock",30,1)
+	if not game.call("place_block",storage_cell,30):
+		printerr("VOXEL FAIL: place chest")
+		quit(1)
+		return
+	game.set("stone_count",10)
+	if int(game.call("chest_transfer",storage_cell,3,true,7))!=7 or int(game.get("stone_count"))!=3 or int(game.call("dig_block",storage_cell))!=0 or int(game.call("chest_transfer",storage_cell,3,false,7))!=7 or int(game.get("stone_count"))!=10:
+		printerr("VOXEL FAIL: chest stores and retrieves without destruction")
+		quit(1)
+		return
+	if int(game.call("chest_transfer",storage_cell,17,true,1))!=1 or int(game.call("stock",17))!=0 or int(game.call("chest_transfer",storage_cell,17,false,1))!=1 or int(game.call("tool_remaining",17))!=29:
+		printerr("VOXEL FAIL: chest preserves tool durability")
+		quit(1)
+		return
+	var furnace_cell:=Vector3i(76,20,72)
+	game.call("change_stock",31,1)
+	game.set("wood_count",2)
+	game.set("plank_count",2)
+	if not game.call("place_block",furnace_cell,31) or not game.call("furnace_start",furnace_cell,5,10) or game.call("furnace_take",furnace_cell) or int(game.call("dig_block",furnace_cell))!=0:
+		printerr("VOXEL FAIL: furnace start, no early collection")
+		quit(1)
+		return
+	game.call("advance_furnaces",5.0)
+	if not game.call("furnace_take",furnace_cell) or int(game.call("stock",36))!=1 or int(game.get("wood_count"))!=1 or int(game.get("plank_count"))!=1:
+		printerr("VOXEL FAIL: furnace consumes input and fuel, yields charcoal")
+		quit(1)
+		return
+	print("FURNACE CHEST OK: storage, durability and timed charcoal production")
 	var indexed_flood_cells: Dictionary=game.get("flooded")
 	var indexed_cells: Dictionary=game.get("flooded_by_sector")
 	var indexed_count: int=0
@@ -740,5 +860,154 @@ func _run() -> void:
 		printerr("VOXEL FAIL: empty and full bucket models")
 		quit(1)
 		return
+	game.call("reset_survival")
+	game.set("health",100)
+	game.call("advance_survival",6.0,true,false,false)
+	if absf(float(game.get("oxygen"))-60.0)>.01:
+		printerr("VOXEL FAIL: oxygen drains under water")
+		quit(1)
+		return
+	game.set("oxygen",0.0)
+	game.call("advance_survival",1.0,true,false,false)
+	if int(game.get("health"))!=90:
+		printerr("VOXEL FAIL: drowning damage")
+		quit(1)
+		return
+	game.call("advance_survival",4.0,false,true,true)
+	if float(game.get("oxygen"))!=100.0 or float(game.get("hunger"))>=98.0:
+		printerr("VOXEL FAIL: breathing recovery and hunger drain")
+		quit(1)
+		return
+	game.set("health",100)
+	game.set("hunger",50.0)
+	game.set("apple_count",1)
+	if not game.call("eat_apple") or float(game.get("hunger"))!=75.0 or int(game.get("apple_count"))!=0:
+		printerr("VOXEL FAIL: eat when full health but hungry")
+		quit(1)
+		return
+	game.set("hunger",0.0)
+	game.call("advance_survival",5.0,false,false,false)
+	if int(game.get("health"))!=95:
+		printerr("VOXEL FAIL: starvation damage")
+		quit(1)
+		return
+	game.call("apply_damage",100,"Teste")
+	if float(game.get("oxygen"))!=100.0 or float(game.get("hunger"))!=100.0:
+		printerr("VOXEL FAIL: survival reset after death")
+		quit(1)
+		return
+	print("SURVIVAL OK: oxygen, drowning, hunger, food and respawn")
+	var cave_cells:=0
+	var coal_cell:=Vector3i.ZERO
+	var iron_cell:=Vector3i.ZERO
+	for x in range(64,100):
+		for z in range(64,100):
+			for y in range(-11,-2):
+				var cell_test:=Vector3i(x,y,z)
+				var kind_test: int=game.call("solid_at",cell_test)
+				if kind_test==0 and y<=-7: cave_cells+=1
+				if kind_test==40: coal_cell=cell_test
+				if kind_test==41: iron_cell=cell_test
+	if cave_cells<30 or coal_cell==Vector3i.ZERO or iron_cell==Vector3i.ZERO or game.call("solid_at",Vector3i(64,-12,64))!=4:
+		printerr("VOXEL FAIL: deep cavern and mineral generation")
+		quit(1)
+		return
+	var coal_before: int=game.call("stock",40)
+	var iron_before: int=game.call("stock",41)
+	if game.call("dig_block",coal_cell)!=40 or game.call("dig_block",iron_cell)!=41 or game.call("stock",40)!=coal_before+1 or game.call("stock",41)!=iron_before+1:
+		printerr("VOXEL FAIL: harvest mines")
+		quit(1)
+		return
+	if not game.call("assign_slot",1,40) or not game.call("place_block",Vector3i(91,20,91),40) or game.call("block_at",Vector3i(91,20,91))!=40 or game.call("stock",40)!=coal_before:
+		printerr("VOXEL FAIL: ore hotbar and replacement")
+		quit(1)
+		return
+	print("CAVERN OK: remote chambers, mineable coal and iron, bedrock preserved")
+	var crop_cell:=Vector3i(2,20,2)
+	edits[crop_cell+Vector3i.DOWN]=2
+	game.set("seed_count",1)
+	game.set("carrot_count",0)
+	if not game.call("plant_seed",crop_cell) or int(game.get("seed_count"))!=0 or game.call("plant_seed",crop_cell):
+		printerr("VOXEL FAIL: plant seed consumes inventory")
+		quit(1)
+		return
+	game.call("advance_crops",41.0)
+	if float(game.get("crop_growth").get(crop_cell,0.0))<40.0 or not game.call("harvest_crop",crop_cell) or int(game.get("seed_count"))!=2 or int(game.get("carrot_count"))!=1:
+		printerr("VOXEL FAIL: crop growth/harvest")
+		quit(1)
+		return
+	game.set("hunger",60.0)
+	game.set("health",88)
+	if not game.call("eat_carrot") or int(game.get("carrot_count"))!=0 or float(game.get("hunger"))!=80.0 or int(game.get("health"))!=100:
+		printerr("VOXEL FAIL: carrot nutrition")
+		quit(1)
+		return
+	print("CROP OK: seed planting, growth, harvest, nutrition")
+	var fall_owner:=Vector2i(8,6)
+	var tree_fall: Dictionary=game.get("tree_records")[fall_owner]
+	var fall_cells: Array=tree_fall["trunks"]
+	var fall_base: Vector3i=fall_cells[0]
+	var fall_drop_before: int=game.get("next_apple_id")
+	if game.call("player_dig_block",fall_base)!=5 or game.call("tree_has_live_trunk",fall_owner):
+		printerr("VOXEL FAIL: player bottom cut fells tree")
+		quit(1)
+		return
+	if game.get("falling_trees").size()!=1 or int(game.get("next_apple_id"))<=fall_drop_before:
+		printerr("VOXEL FAIL: falling tree mesh and wood drops")
+		quit(1)
+		return
+	game.call("advance_falling_trees",1.0)
+	if not game.get("falling_trees").is_empty():
+		printerr("VOXEL FAIL: falling tree cleanup")
+		quit(1)
+		return
+	print("TREE FALL OK: natural base cut, visual fall, timber loot and cleanup")
+	game.set("coal_ore_count",1)
+	game.set("iron_ore_count",1)
+	game.set("iron_ingot_count",0)
+	if not game.call("furnace_start",furnace_cell,41,40) or int(game.call("stock",40))!=0 or int(game.call("stock",41))!=0 or game.call("furnace_take",furnace_cell):
+		printerr("VOXEL FAIL: coal fuel and iron ore smelting")
+		quit(1)
+		return
+	game.call("advance_furnaces",5.0)
+	if not game.call("furnace_take",furnace_cell) or int(game.call("stock",43))!=1 or not game.call("assign_slot",1,43):
+		printerr("VOXEL FAIL: iron ingot collection and inventory")
+		quit(1)
+		return
+	print("IRON OK: coal fuel, ore smelting, ingot inventory")
+	var manager: Node3D=game.get("mob_manager")
+	if not is_instance_valid(manager):
+		printerr("VOXEL FAIL: creature manager")
+		quit(1)
+		return
+	for id: int in manager.get("creatures").keys(): manager.call("remove_creature",id)
+	var rabbit: CharacterBody3D=manager.call("create_creature","rabbit",Vector3(17.5,20.0,17.5))
+	var wolf: CharacterBody3D=manager.call("create_creature","wolf",Vector3(33.5,20.0,17.5))
+	if rabbit==null or wolf==null or not String(manager.call("target_name",rabbit)).begins_with("Coelho 30") or not String(manager.call("target_name",wolf)).begins_with("Lobo 70") or not manager.call("occupies",Vector3i(17,20,17)):
+		printerr("VOXEL FAIL: passive/hostile model population")
+		quit(1)
+		return
+	game.set("stone_count",1)
+	if game.call("place_block",Vector3i(17,20,17),3) or manager.call("create_creature","wolf",Vector3(18.5,20.0,18.5))!=null:
+		printerr("VOXEL FAIL: creature placement protection and sector cap")
+		quit(1)
+		return
+	manager.call("create_creature","rabbit",Vector3(49.5,20.0,17.5))
+	manager.call("create_creature","rabbit",Vector3(65.5,20.0,17.5))
+	if manager.get("creatures").size()!=4 or manager.call("create_creature","wolf",Vector3(81.5,20.0,17.5))!=null:
+		printerr("VOXEL FAIL: regional creature cap")
+		quit(1)
+		return
+	if not manager.call("hurt_creature",rabbit,30) or manager.get("creatures").size()!=3 or manager.get("respawn_at").is_empty():
+		printerr("VOXEL FAIL: creature defeat and cooldown")
+		quit(1)
+		return
+	game.call("animate_goblin",.2,true)
+	if absf(float(game.get("goblin_idle_phase")))<.01 or absf(game.get("goblin_head").scale.x-.88)>.001:
+		printerr("VOXEL FAIL: refined goblin pose")
+		quit(1)
+		return
+	print("CREATURES OK: passive rabbit, hostile wolf, local population limits, hit feedback, goblin pose")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
+
