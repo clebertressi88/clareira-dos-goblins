@@ -6,8 +6,9 @@ const MAX_EDITS := 20000
 const MAX_CROPS := 256
 const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
-const BLOCKS := [1,2,3,5,6,10,15,26,32]
-const ITEMS := [1,2,3,5,6,10,11,15,26,32,44,45]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,32,33,34]
+const ORIENTED := [24,25,27,28,33,34]
+const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,32,44,45]
 const DEFAULT_SLOTS := [1,2,3,5,6,10]
 
 static func token() -> String:
@@ -87,7 +88,23 @@ static func valid_world(data: Variant) -> bool:
 		if int(row[3])!=0 and int(row[3]) not in BLOCKS: return false
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
-		seen[p]=true
+		seen[p]=int(row[3])
+	var orientation_rows: Variant=data.get("orientations",[])
+	if not orientation_rows is Array or orientation_rows.size()>edits.size(): return false
+	var turns: Dictionary={}
+	for row in orientation_rows:
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,3): return false
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if turns.has(cell) or int(seen.get(cell,0)) not in ORIENTED: return false
+		turns[cell]=int(row[3])
+	for cell: Vector3i in seen:
+		var kind:=int(seen[cell])
+		if kind not in ORIENTED: continue
+		if not turns.has(cell): return false
+		if kind in [24,25,33,34]:
+			var other:=cell+Vector3i.UP if kind in [24,25] else cell+Vector3i.DOWN
+			var other_kind:=kind+9 if kind in [24,25] else kind-9
+			if int(seen.get(other,0))!=other_kind or not turns.has(other) or turns[cell]!=turns[other]: return false
 	seen.clear()
 	for row in crops:
 		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
