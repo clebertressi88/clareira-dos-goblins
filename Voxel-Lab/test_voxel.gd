@@ -172,7 +172,7 @@ func _run() -> void:
 		return
 	var tex: ImageTexture = game.call("make_texture")
 	var img := tex.get_image()
-	if img.get_width()!=224 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+	if img.get_width()!=256 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
@@ -512,5 +512,22 @@ func _run() -> void:
 		quit(1)
 		return
 	print("DROP OK: same-block stack and total pickup")
+	game.set("wood_count",1)
+	game.set("plank_count",0)
+	game.set("stick_count",0)
+	if not game.call("craft_recipe",10) or int(game.get("wood_count"))!=0 or int(game.get("plank_count"))!=4:
+		printerr("VOXEL FAIL: craft planks")
+		quit(1)
+		return
+	if not game.call("craft_recipe",11) or int(game.get("plank_count"))!=2 or int(game.get("stick_count"))!=4 or game.call("craft_recipe",10):
+		printerr("VOXEL FAIL: craft sticks / no free items")
+		quit(1)
+		return
+	var plank_cell:=Vector3i(24,20,20)
+	if not game.call("place_block",plank_cell,10) or game.call("block_at",plank_cell)!=10 or game.call("dig_block",plank_cell)!=10 or int(game.get("plank_count"))!=2:
+		printerr("VOXEL FAIL: wooden plank building")
+		quit(1)
+		return
+	print("CRAFT OK: planks, sticks and plank construction")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
