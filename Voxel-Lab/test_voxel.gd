@@ -17,7 +17,26 @@ func _run() -> void:
 		printerr("VOXEL FAIL: goblin walk animation")
 		quit(1)
 		return
-	print("GOBLIN OK: imported mesh and articulated movement")
+	var colored_meshes:=0
+	for child in goblin.find_children("*","MeshInstance3D",true,false):
+		var mesh_node:=child as MeshInstance3D
+		var palette:=mesh_node.material_override as StandardMaterial3D
+		if palette==null or not palette.vertex_color_use_as_albedo:
+			printerr("VOXEL FAIL: goblin material colors")
+			quit(1)
+			return
+		var mesh_arrays:=mesh_node.mesh.surface_get_arrays(0)
+		var colors: PackedColorArray=mesh_arrays[Mesh.ARRAY_COLOR]
+		if colors.is_empty() or colors[0].is_equal_approx(Color.WHITE):
+			printerr("VOXEL FAIL: goblin vertex colors lost")
+			quit(1)
+			return
+		colored_meshes+=1
+	if colored_meshes!=10:
+		printerr("VOXEL FAIL: goblin mesh grouping")
+		quit(1)
+		return
+	print("GOBLIN OK: imported mesh, vertex colors and articulated movement")
 	var chunks: Dictionary = game.get("chunks")
 	if chunks.size()!=49:
 		printerr("VOXEL FAIL: chunk count")
