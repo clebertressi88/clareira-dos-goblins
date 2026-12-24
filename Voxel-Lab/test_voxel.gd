@@ -528,6 +528,11 @@ func _run() -> void:
 		printerr("VOXEL FAIL: wooden plank building")
 		quit(1)
 		return
-	print("CRAFT OK: planks, sticks and plank construction")
+	game.set("selected",2)
+	if not game.call("select_block_kind",10) or game.call("selected_material")!=10 or int(game.get("plank_count"))!=2 or game.call("select_block_kind",4):
+		printerr("VOXEL FAIL: pick aimed block and no creative items")
+		quit(1)
+		return
+	print("CRAFT OK: planks, sticks and plank construction; pick block")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
