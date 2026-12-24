@@ -56,6 +56,19 @@ func check(good: bool,reason: String) -> bool:
 	return false
 
 func run() -> void:
+	var smooth:=LAN.new()
+	root.add_child(smooth)
+	smooth._update_avatar(99,Vector3.ZERO,3.10,2,"Teste")
+	var avatar: StaticBody3D=smooth.avatars[99]
+	smooth._update_avatar(99,Vector3(1,0,0),-3.10,2,"Teste")
+	if not check(avatar.global_position.is_equal_approx(Vector3.ZERO),"avatar does not snap between nearby poses"): return
+	smooth._advance_avatars(.05)
+	if not check(avatar.global_position.is_equal_approx(Vector3(.5,0,0)) and absf(absf(avatar.rotation.y)-PI)<.06,"50 ms interpolation and shortest yaw path"): return
+	smooth._advance_avatars(.05)
+	if not check(avatar.global_position.is_equal_approx(Vector3(1,0,0)),"avatar reaches target"): return
+	smooth._update_avatar(99,Vector3(20,0,0),0.0,2,"Teste")
+	if not check(avatar.global_position.is_equal_approx(Vector3(20,0,0)),"large teleport snaps instead of crossing terrain"): return
+	smooth.queue_free()
 	var test_prefix:="user://lan_ci_"+STORE.token()
 	var host_save:=test_prefix+"_host.json"
 	var guest_save:=test_prefix+"_guest.json"

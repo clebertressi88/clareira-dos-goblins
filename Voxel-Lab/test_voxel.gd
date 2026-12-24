@@ -19,11 +19,30 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.73" or game.get_window().title!="Reino Goblin 0.1.73" or menu_title.text!="Reino Goblin 0.1.73" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.73") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.74" or game.get_window().title!="Reino Goblin 0.1.74" or menu_title.text!="Reino Goblin 0.1.74" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.74") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
 	print("BRAND OK: Reino Goblin; legacy user directory preserved")
+	for modal: String in ["set_inventory","set_command","set_menu"]:
+		game.mining_kind=game.STONE
+		game.mining_elapsed=.25
+		game.call(modal,true)
+		if game.mining_kind!=game.AIR or game.mining_elapsed!=0.0:
+			printerr("INPUT FAIL: stale mining survived "+modal)
+			quit(1)
+			return
+		game.call(modal,false)
+	game.mining_kind=game.STONE
+	game.mining_elapsed=.25
+	game._notification(NOTIFICATION_APPLICATION_FOCUS_OUT)
+	if game.mining_kind!=game.AIR or game.mining_elapsed!=0.0:
+		printerr("INPUT FAIL: mining survived focus loss")
+		quit(1)
+		return
+	Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
+	print("INPUT OK: cancel mining on inventory, command, pause and focus loss")
+
 	var fence_test:=Vector3i(40,20,40)
 	game.changes[fence_test]=game.WOOD_FENCE
 	var st_fence:=SurfaceTool.new()

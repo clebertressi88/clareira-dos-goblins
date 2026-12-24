@@ -6,6 +6,9 @@ var discovery: Node
 const PORT := 24863
 const PROTOCOL := 10
 const MAX_PLAYERS := 8
+# Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
+const AVATAR_SMOOTH_SECONDS := .10
+const AVATAR_SNAP_DISTANCE := 3.0
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
 const ORIENTED := STORE.ORIENTED
@@ -401,6 +404,7 @@ func _process(dt: float) -> void:
 		connect_timer+=dt
 		if connect_timer>20.0 and status.begins_with("LAN: conectando"): status="LAN: tempo de conexão esgotado. Use /lan sair e confira a rede."
 	if not ready_for_play: return
+	_advance_avatars(dt)
 	if hosting:
 		furnace_tick+=dt
 		if furnace_tick>=.25:
@@ -505,10 +509,27 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) 
 		avatar.add_child(tag)
 		add_child(avatar)
 		avatars[id]=avatar
+		avatar.global_position=pos
+		avatar.rotation.y=yaw
 	else:
 		avatar=avatars[id]
-	avatar.global_position=pos
-	avatar.rotation.y=yaw
+		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
+			avatar.global_position=pos
+			avatar.rotation.y=yaw
+	avatar.set_meta("pose_start",avatar.global_position)
+	avatar.set_meta("pose_yaw_start",avatar.rotation.y)
+	avatar.set_meta("pose_target",pos)
+	avatar.set_meta("pose_yaw_target",yaw)
+	avatar.set_meta("pose_elapsed",0.0)
+
+func _advance_avatars(dt: float) -> void:
+	for avatar: StaticBody3D in avatars.values():
+		if not is_instance_valid(avatar) or not avatar.has_meta("pose_target"): continue
+		var elapsed:=minf(AVATAR_SMOOTH_SECONDS,float(avatar.get_meta("pose_elapsed"))+maxf(dt,0.0))
+		var weight:=elapsed/AVATAR_SMOOTH_SECONDS
+		avatar.global_position=Vector3(avatar.get_meta("pose_start")).lerp(Vector3(avatar.get_meta("pose_target")),weight)
+		avatar.rotation.y=lerp_angle(float(avatar.get_meta("pose_yaw_start")),float(avatar.get_meta("pose_yaw_target")),weight)
+		avatar.set_meta("pose_elapsed",elapsed)
 
 
 func _within_reach(id: int,cell: Vector3i) -> bool:
