@@ -638,5 +638,11 @@ func _run() -> void:
 		quit(1)
 		return
 	print("WATER SOURCE OK: 1x3, 2x2 and repeat collection")
+	var empty_mesh: ArrayMesh=game.get("dropped_bucket_mesh")
+	var full_mesh: ArrayMesh=game.get("dropped_full_bucket_mesh")
+	if empty_mesh.get_surface_count()!=1 or full_mesh.get_surface_count()!=1 or full_mesh.surface_get_array_len(0)<=empty_mesh.surface_get_array_len(0):
+		printerr("VOXEL FAIL: empty and full bucket models")
+		quit(1)
+		return
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
