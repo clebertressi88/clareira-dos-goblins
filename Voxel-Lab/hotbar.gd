@@ -9,8 +9,8 @@ var atlas: Texture2D
 var inventory_icon := false
 var inventory_id := 0
 var inventory_amount := 0
-const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água"]
-const TILES := [0,0,1,2,3,5,6,0,0,0,7,0,0,0]
+const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete"]
+const TILES := [0,0,1,2,3,5,6,0,0,0,7,0,0,0,0]
 
 func set_atlas(tex: Texture2D) -> void:
 	atlas=tex
@@ -130,5 +130,15 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-18,-11),p+Vector2(18,-11),p+Vector2(12,-4),p+Vector2(-12,-4)]),Color("#5c4229") if item==12 else Color("#48a7d7"))
 		for x in [-8,0,8]: draw_line(p+Vector2(x,-2),p+Vector2(x*.7,16),Color("#72512f"),1.5,true)
 		draw_line(p+Vector2(-15,10),p+Vector2(15,10),Color("#d0b18b"),2,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+	elif item==14 and amount>0:
+		var p:=center+Vector2(0,-2)
+		draw_line(p+Vector2(-16,17),p+Vector2(12,-15),Color("#634127"),8,true)
+		draw_line(p+Vector2(-12,12),p+Vector2(12,-15),Color("#ac7b46"),5,true)
+		draw_circle(p+Vector2(12,-15),10,Color("#805531"))
+		draw_circle(p+Vector2(10,-17),7,Color("#b1844f"))
+		draw_line(p+Vector2(-17,17),p+Vector2(-9,8),Color("#563a27"),4,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
