@@ -20,6 +20,8 @@ const BEDROCK := 4
 const WOOD := 5
 const LEAVES := 6
 const WATER := 7
+const ITEM_APPLE := 8
+const ITEM_SAPLING := 9
 const POND := Vector2i(-10,-7)
 const FACE_DATA := [
 	[Vector3i(0,0,1),Vector3.RIGHT,Vector3.UP],
@@ -78,6 +80,19 @@ var grass_count := 0
 var wood_count := 0
 var leaf_count := 0
 var apple_count := 0
+var sapling_count := 0
+var slot_items: Array[int]=[GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE]
+var inventory_open := false
+var inventory_panel: PanelContainer
+var inventory_items: VBoxContainer
+var inventory_slot: OptionButton
+var planted_origins: Dictionary = {}
+var plantings: Dictionary = {}
+var sapling_nodes: Dictionary = {}
+var sprout_mesh := SphereMesh.new()
+var sprout_material := StandardMaterial3D.new()
+var drop_kinds: Dictionary = {}
+var last_place_tick := -1
 var apple_drops: Dictionary = {}
 var apple_nodes: Dictionary = {}
 var next_apple_id := 1
@@ -117,19 +132,22 @@ func height_at(x: int,z: int) -> int:
 	height_cache[p]=result
 	return result
 
-func add_tree(pos: Vector2i) -> void:
-	if tree_records.has(pos) or suppressed_trees.has(pos): return
-	var base := height_at(pos.x,pos.y)+1
-	for p: Vector3i in changes:
-		if int(changes[p])>AIR and absi(p.x-pos.x)<=3 and absi(p.z-pos.y)<=3 and p.y>=base-1 and p.y<=base+8:
-			suppressed_trees[pos]=true
-			return
+func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false) -> void:
+	var planted := planted_base!=-999
+	if tree_records.has(pos) or (not planted and (suppressed_trees.has(pos) or planted_origins.has(pos))): return
+	var base := planted_base if planted else height_at(pos.x,pos.y)+1
+	if not planted:
+		for p: Vector3i in changes:
+			if int(changes[p])>AIR and absi(p.x-pos.x)<=3 and absi(p.z-pos.y)<=3 and p.y>=base-1 and p.y<=base+8:
+				suppressed_trees[pos]=true
+				return
 	var tall := 3+absi(hash(pos))%3
 	var trunks: Array[Vector3i] = []
 	var leaves: Array[Vector3i] = []
 	for y in range(base,base+tall):
 		var p := Vector3i(pos.x,y,pos.y)
 		feature_blocks[p]=WOOD
+		if clear_old_air and int(changes.get(p,-1))==AIR: changes.erase(p)
 		trunks.append(p)
 	for dy in range(-1,2):
 		for dz in range(-2,3):
@@ -138,8 +156,9 @@ func add_tree(pos: Vector2i) -> void:
 				if edge>3: continue
 				var p := Vector3i(pos.x+dx,base+tall-1+dy,pos.y+dz)
 				if edge==3 and absi(hash(p))%5==0: continue
-				if not feature_blocks.has(p) and p.y>height_at(p.x,p.z):
+				if (not feature_blocks.has(p) or (planted and solid_at(p)==AIR)) and (planted or p.y>height_at(p.x,p.z)):
 					feature_blocks[p]=LEAVES
+					if clear_old_air and int(changes.get(p,-1))==AIR: changes.erase(p)
 					leaves.append(p)
 	tree_records[pos]={"trunks":trunks,"leaves":leaves}
 	queue_tree_decay(pos)
@@ -147,12 +166,14 @@ func add_tree(pos: Vector2i) -> void:
 func make_trees() -> void:
 	for pos: Vector2i in [Vector2i(-6,5),Vector2i(8,6),Vector2i(16,0),Vector2i(-20,8),Vector2i(8,-15),Vector2i(-17,-14),Vector2i(18,15),Vector2i(-21,21)]:
 		add_tree(pos)
+	for pos: Vector2i in planted_origins: add_tree(pos,int(planted_origins[pos]))
 
 func ensure_dynamic_tree(key: Vector2i) -> void:
 	if key.x>=-2 and key.x<2 and key.y>=-2 and key.y<2: return
 	if dynamic_trees.has(key): return
 	var h := absi(hash(key))
 	var pos := Vector2i(key.x*SIZE+4+h%8,key.y*SIZE+4+floori(float(h)/8.0)%8)
+	if planted_origins.has(pos): return
 	dynamic_trees[key]=pos
 	add_tree(pos)
 
@@ -168,9 +189,14 @@ func queue_tree_decay(pos: Vector2i) -> void:
 
 func maybe_drop_apple(p: Vector3i) -> void:
 	if absi(hash(p))%9==0: drop_apple(p)
+	if absi(hash(p+Vector3i(17,11,-5)))%8==0: drop_item(p,ITEM_SAPLING)
 
 func drop_apple(p: Vector3i) -> void:
+	drop_item(p,ITEM_APPLE)
+
+func drop_item(p: Vector3i,kind: int) -> void:
 	apple_drops[next_apple_id]=Vector3(p)+Vector3(.5,.65,.5)
+	drop_kinds[next_apple_id]=kind
 	next_apple_id+=1
 
 func apple_rest_y(pos: Vector3) -> float:
@@ -191,23 +217,94 @@ func update_apples(dt: float) -> void:
 		pos.y=move_toward(pos.y,apple_rest_y(pos),dt*4.5)
 		apple_drops[id]=pos
 		if player.position.distance_to(pos)<1.35 or (player.position+Vector3(0,.8,0)).distance_to(pos)<1.2:
-			apple_count+=1
+			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
+			if kind==ITEM_SAPLING: sapling_count+=1
+			else: apple_count+=1
+			drop_kinds.erase(id)
 			apple_drops.erase(id)
 			if apple_nodes.has(id):
 				apple_nodes[id].queue_free()
 				apple_nodes.erase(id)
-			hit_text="Coletou maçã!"
+			hit_text="Coletou muda!" if kind==ITEM_SAPLING else "Coletou maçã!"
 			continue
 		var node: MeshInstance3D
 		if apple_nodes.has(id): node=apple_nodes[id]
 		else:
 			node=MeshInstance3D.new()
-			node.mesh=apple_mesh
-			node.material_override=apple_material
+			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
+			node.mesh=sprout_mesh if kind==ITEM_SAPLING else apple_mesh
+			node.material_override=sprout_material if kind==ITEM_SAPLING else apple_material
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
 			apple_nodes[id]=node
 		node.position=pos
+
+func tree_space_clear(p: Vector3i) -> bool:
+	if p.y>=MAX_Y-6 or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]: return false
+	for y in range(p.y,p.y+7):
+		for dx in range(-2,3):
+			for dz in range(-2,3):
+				if block_at(Vector3i(p.x+dx,y,p.z+dz))!=AIR: return false
+	return true
+
+func plant_sapling(p: Vector3i) -> bool:
+	if sapling_count<=0 or plantings.has(p) or not tree_space_clear(p):
+		hit_text="A muda precisa de terra/grama e espaço livre."
+		return false
+	var pos:=Vector2i(p.x,p.z)
+	if planted_origins.has(pos) or tree_records.has(pos):
+		var record: Dictionary=tree_records.get(pos,{})
+		for trunk: Vector3i in record.get("trunks",[]):
+			if solid_at(trunk)==WOOD: return false
+		for leaf: Vector3i in record.get("leaves",[]):
+			if solid_at(leaf)==LEAVES: return false
+	plantings[p]=25.0
+	sapling_count-=1
+	hit_text="Muda plantada!"
+	return true
+
+func advance_plantings(dt: float) -> void:
+	for p: Vector3i in plantings.keys():
+		if not chunks.has(sector_at(p)):
+			if sapling_nodes.has(p):
+				sapling_nodes[p].queue_free()
+				sapling_nodes.erase(p)
+			continue
+		if solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT] or block_at(p)!=AIR:
+			plantings.erase(p)
+			drop_item(p,ITEM_SAPLING)
+			if sapling_nodes.has(p):
+				sapling_nodes[p].queue_free()
+				sapling_nodes.erase(p)
+			continue
+		if not sapling_nodes.has(p):
+			var node:=MeshInstance3D.new()
+			node.mesh=sprout_mesh
+			node.material_override=sprout_material
+			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(node)
+			node.position=Vector3(p)+Vector3(.5,.22,.5)
+			sapling_nodes[p]=node
+		plantings[p]=maxf(0,float(plantings[p])-dt)
+		if float(plantings[p])>0.0 or not tree_space_clear(p): continue
+		var pos:=Vector2i(p.x,p.z)
+		if tree_records.has(pos):
+			var old: Dictionary=tree_records[pos]
+			for old_p: Vector3i in old["trunks"]: feature_blocks.erase(old_p)
+			for old_p: Vector3i in old["leaves"]: feature_blocks.erase(old_p)
+			tree_records.erase(pos)
+		planted_origins[pos]=p.y
+		add_tree(pos,p.y,true)
+		var dirty: Dictionary={}
+		var grown: Dictionary=tree_records[pos]
+		for b: Vector3i in grown["trunks"]: dirty[sector_at(b)]=true
+		for b: Vector3i in grown["leaves"]: dirty[sector_at(b)]=true
+		for key: Vector2i in dirty:
+			if chunks.has(key): build_sector(key)
+		plantings.erase(p)
+		sapling_nodes[p].queue_free()
+		sapling_nodes.erase(p)
+		hit_text="Uma árvore cresceu!"
 
 func eat_apple() -> bool:
 	if apple_count<=0:
@@ -235,7 +332,7 @@ func advance_decay(dt: float) -> void:
 		rebuild_around(p)
 
 func selected_material() -> int:
-	return [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,AIR][selected]
+	return slot_items[selected-1]
 
 func in_water(pos: Vector3) -> bool:
 	var p := Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
@@ -638,6 +735,8 @@ func stock(kind: int) -> int:
 		STONE: return stone_count
 		WOOD: return wood_count
 		LEAVES: return leaf_count
+		ITEM_APPLE: return apple_count
+		ITEM_SAPLING: return sapling_count
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
@@ -800,7 +899,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.24"
+	title.text="Clareira Voxel 0.1.25"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -831,6 +930,66 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_child(quit_button)
 	pause_panel.hide()
 	make_command_panel(root)
+	make_inventory(root)
+
+func item_name(kind: int) -> String:
+	return ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda"][kind]
+
+func make_inventory(root: Control) -> void:
+	inventory_panel=PanelContainer.new()
+	root.add_child(inventory_panel)
+	inventory_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	inventory_panel.offset_left=-210
+	inventory_panel.offset_right=210
+	inventory_panel.offset_top=-190
+	inventory_panel.offset_bottom=190
+	var box:=VBoxContainer.new()
+	inventory_panel.add_child(box)
+	var title:=Label.new()
+	title.text="Inventário · clique para colocar na hotbar"
+	box.add_child(title)
+	inventory_slot=OptionButton.new()
+	for i in range(1,7): inventory_slot.add_item("Espaço %d" % i,i)
+	box.add_child(inventory_slot)
+	inventory_items=VBoxContainer.new()
+	box.add_child(inventory_items)
+	var close:=Button.new()
+	close.text="Voltar (E)"
+	close.pressed.connect(func(): set_inventory(false))
+	box.add_child(close)
+	inventory_panel.hide()
+
+func refresh_inventory() -> void:
+	for child in inventory_items.get_children():
+		inventory_items.remove_child(child)
+		child.queue_free()
+	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING]:
+		if stock(item)<=0: continue
+		var button:=Button.new()
+		button.text="%s × %d" % [item_name(item),stock(item)]
+		button.pressed.connect(_assign_inventory_item.bind(item))
+		inventory_items.add_child(button)
+
+func _assign_inventory_item(item: int) -> void:
+	assign_slot(inventory_slot.get_selected_id(),item)
+	refresh_inventory()
+
+func assign_slot(slot: int,item: int) -> bool:
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING] or stock(item)<=0: return false
+	var index:=slot_items.find(item)
+	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
+	slot_items[slot-1]=item
+	selected=slot
+	hud_update()
+	return true
+
+func set_inventory(open: bool) -> void:
+	inventory_open=open
+	inventory_panel.visible=open
+	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+	if open:
+		inventory_slot.select(selected-1)
+		refresh_inventory()
 
 func make_command_panel(root: Control) -> void:
 	command_panel=PanelContainer.new()
@@ -901,6 +1060,10 @@ func submit_command(raw: String) -> void:
 		command_hint.text=error
 
 func _input(event: InputEvent) -> void:
+	if inventory_open and event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE,KEY_E]:
+		set_inventory(false)
+		get_viewport().set_input_as_handled()
+		return
 	if command_open and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		set_command(false)
 		get_viewport().set_input_as_handled()
@@ -935,10 +1098,14 @@ func save_lab() -> bool:
 	var fruits: Array=[]
 	for id: int in apple_drops:
 		var pos: Vector3=apple_drops[id]
-		fruits.append([id,pos.x,pos.y,pos.z])
+		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE)])
+	var plants:Array=[]
+	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
+	var planted:Array=[]
+	for pos: Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
 	var file := FileAccess.open(SAVE_PATH,FileAccess.WRITE)
 	if file==null: return false
-	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count],"health":health,"apples":fruits}))
+	file.store_string(JSON.stringify({"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count],"health":health,"apples":fruits,"slots":slot_items,"plantings":plants,"planted":planted}))
 	file.flush()
 	return file.get_error()==OK
 
@@ -969,14 +1136,31 @@ func load_lab() -> void:
 			wood_count=maxi(0,int(counts[3]))
 			leaf_count=maxi(0,int(counts[4]))
 		if counts.size()>=6: apple_count=maxi(0,int(counts[5]))
+		if counts.size()>=7: sapling_count=maxi(0,int(counts[6]))
+	var saved_slots: Variant=data.get("slots",[])
+	if saved_slots is Array and saved_slots.size()==6:
+		for i in range(6):
+			var kind:=int(saved_slots[i])
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING]: slot_items[i]=kind
+	var plants: Variant=data.get("plantings",[])
+	if plants is Array:
+		for row in plants:
+			if row is Array and row.size()==4:
+				plantings[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=maxf(0,float(row[3]))
+	var planted: Variant=data.get("planted",[])
+	if planted is Array:
+		for row in planted:
+			if row is Array and row.size()==3:
+				planted_origins[Vector2i(int(row[0]),int(row[2]))]=int(row[1])
 	var fruits: Variant=data.get("apples",[])
 	if fruits is Array:
 		for row in fruits:
-			if row is Array and row.size()==4:
+			if row is Array and row.size()>=4:
 				var id:=int(row[0])
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
+					drop_kinds[id]=ITEM_SAPLING if row.size()>=5 and int(row[4])==ITEM_SAPLING else ITEM_APPLE
 					next_apple_id=maxi(next_apple_id,id+1)
 
 func _notification(what: int) -> void:
@@ -984,7 +1168,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.24"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.25"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -995,6 +1179,11 @@ func _ready() -> void:
 	apple_mesh.rings=5
 	apple_material.albedo_color=Color("#c7362b")
 	apple_material.roughness=.7
+	sprout_mesh.radius=.12
+	sprout_mesh.height=.43
+	sprout_mesh.radial_segments=7
+	sprout_mesh.rings=3
+	sprout_material.albedo_color=Color("#75ab48")
 	make_trees()
 	recompute_water({},true)
 	for p: Vector3i in changes.keys(): grass_after_edit(p)
@@ -1133,7 +1322,7 @@ func swim_vertical_target(rising: bool,fast_dive: bool) -> float:
 	return -4.0 if fast_dive else -2.0
 
 func _physics_process(dt: float) -> void:
-	if not is_instance_valid(player) or menu_open or command_open:
+	if not is_instance_valid(player) or menu_open or command_open or inventory_open:
 		return
 	var move := Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): move.z-=1.0
@@ -1211,6 +1400,7 @@ func _physics_process(dt: float) -> void:
 	advance_grass(dt)
 	advance_water(dt)
 	update_apples(dt)
+	advance_plantings(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
 		ensure_near(player.position)
@@ -1236,7 +1426,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_menu(not menu_open)
 		get_viewport().set_input_as_handled()
 		return
-	if menu_open or command_open:
+	if menu_open or command_open or inventory_open:
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_E:
+		set_inventory(true)
+		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_T:
 		set_command(true)
@@ -1268,7 +1462,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 			return
-		if event.button_index==MOUSE_BUTTON_RIGHT and selected==6:
+		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_APPLE:
 			eat_apple()
 			return
 		var from := camera.global_position
@@ -1280,7 +1474,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			var point: Vector3 = hit.position+hit.normal*(.015 if placing else -.015)
 			var p := Vector3i(floori(point.x),floori(point.y),floori(point.z))
 			if placing:
-				hit_text="Bloco colocado!" if place_block(p,selected_material()) else "Sem material ou espaço para colocar"
+				var tick:=Engine.get_physics_frames()
+				if tick==last_place_tick: return
+				var kind:=selected_material()
+				if kind==ITEM_SAPLING:
+					if plant_sapling(p): last_place_tick=tick
+				else:
+					if place_block(p,kind):
+						last_place_tick=tick
+						hit_text="Bloco colocado!"
+					else: hit_text="Sem material ou espaço para colocar"
 				return
 			var result := dig_block(p)
 			hit_text="Coletou "+["","grama","terra","pedra","","madeira","folhas"][result] if result!=AIR else "Não escavável"
@@ -1292,7 +1495,9 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.24\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.25\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
-		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count]))
+		var slot_counts:=PackedInt32Array()
+		for item: int in slot_items: slot_counts.append(stock(item))
+		hotbar.call("refresh",selected,slot_counts,PackedInt32Array(slot_items))
