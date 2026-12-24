@@ -149,6 +149,20 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(2,11),p+Vector2(11,2),Color(.92,1,1,.65),2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Vidro",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item in [48,49] and amount>0:
+		var p:=center+Vector2(0,-4)
+		var wood:=Color("#c4a271")
+		var side:=Color("#977442")
+		if item==48:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-20,-5),p+Vector2(0,-15),p+Vector2(20,-5),p+Vector2(0,5)]),wood)
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-20,-5),p+Vector2(0,5),p+Vector2(0,16),p+Vector2(-20,6)]),side)
+			draw_colored_polygon(PackedVector2Array([p+Vector2(0,5),p+Vector2(20,-5),p+Vector2(20,6),p+Vector2(0,16)]),wood.darkened(.1))
+		else:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,15),p+Vector2(1,-20),p+Vector2(21,-8),p+Vector2(-1,24)]),wood)
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,15),p+Vector2(-1,24),p+Vector2(-1,27),p+Vector2(-21,18)]),side)
+			draw_line(p+Vector2(-11,0),p+Vector2(9,10),side,2,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Meia laje" if item==48 else "Telhado",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==8 and amount>0:
 		var p:=center+Vector2(0,1)
 		draw_circle(p+Vector2(2,3),17,Color("#592220"))
