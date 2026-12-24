@@ -145,6 +145,32 @@ func _run() -> void:
 			printerr("VOXEL FAIL: flow range")
 			quit(1)
 			return
+	var outlet:=opening+Vector3i.RIGHT
+	if game.call("block_at",outlet) not in [0,7]: game.call("dig_block",outlet)
+	for step in range(100):
+		game.call("advance_water",.2)
+		if game.call("block_at",outlet)==7: break
+	if game.call("block_at",outlet)!=7:
+		printerr("VOXEL FAIL: outlet did not fill")
+		quit(1)
+		return
+	var old_height:=float(game.call("surface_height",outlet))
+	if not game.call("place_block",opening,3) or game.call("block_at",outlet)!=7:
+		printerr("VOXEL FAIL: water disappeared instantly when blocked")
+		quit(1)
+		return
+	game.call("advance_water",.2)
+	if game.call("block_at",outlet)!=7 or float(game.call("surface_height",outlet))>=old_height:
+		printerr("VOXEL FAIL: water does not lower")
+		quit(1)
+		return
+	for step in range(100):
+		game.call("advance_water",.2)
+		if game.call("block_at",outlet)==0: break
+	if game.call("block_at",outlet)!=0:
+		printerr("VOXEL FAIL: water did not drain")
+		quit(1)
+		return
 	var construction := Vector2i(12,12)
 	var cb:=int(game.call("height_at",12,12))+1
 	edits[Vector3i(12,cb,12)]=3
@@ -153,5 +179,5 @@ func _run() -> void:
 		printerr("VOXEL FAIL: protect player construction")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, construction protected")
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected")
 	quit(0)
