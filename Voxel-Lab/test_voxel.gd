@@ -6,6 +6,24 @@ func _run() -> void:
 	var game := scene.instantiate()
 	root.add_child(game)
 	await physics_frame
+	var legacy_subdir := "Godot/app_userdata/Clareira - Laboratorio Voxel"
+	if OS.has_feature("linux") or OS.has_feature("bsd"):
+		legacy_subdir = "godot/app_userdata/Clareira - Laboratorio Voxel"
+	var base_dir := OS.get_data_dir()
+	if OS.has_feature("windows") and not OS.get_environment("APPDATA").is_empty():
+		base_dir = OS.get_environment("APPDATA")
+	var expected_user_dir := base_dir.path_join(legacy_subdir).replace("\\","/").simplify_path()
+	var actual_user_dir := OS.get_user_data_dir().replace("\\","/").simplify_path()
+	if OS.has_feature("windows"):
+		expected_user_dir = expected_user_dir.to_lower()
+		actual_user_dir = actual_user_dir.to_lower()
+	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
+	var brand_hud: Label = game.get("hud")
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.66" or game.get_window().title!="Reino Goblin 0.1.66" or menu_title.text!="Reino Goblin 0.1.66" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.66") or actual_user_dir!=expected_user_dir:
+		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
+		quit(1)
+		return
+	print("BRAND OK: Reino Goblin; legacy user directory preserved")
 	var goblin: CharacterBody3D=game.get("goblin")
 	var limbs: Array=game.get("goblin_arms")
 	if not is_instance_valid(goblin) or not is_instance_valid(game.get("goblin_head")) or limbs.size()!=2 or not is_instance_valid(limbs[0]) or not is_instance_valid(limbs[1]):
