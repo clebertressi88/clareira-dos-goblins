@@ -1601,7 +1601,7 @@ func setup_goblin() -> void:
 		goblin_knees.append(model.find_child("Joelho_"+suffix,true,false) as Node3D)
 	if is_instance_valid(goblin_elbows[1]):
 		var club:=MeshInstance3D.new()
-		club.name="Porrete"
+		club.name="Porrete" # Model visual attached to the right forearm.
 		var wood_mesh:=CylinderMesh.new()
 		wood_mesh.top_radius=.078
 		wood_mesh.bottom_radius=.034
