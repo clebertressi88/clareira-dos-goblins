@@ -32,6 +32,15 @@ const WORKBENCH := 15
 const ITEM_WOOD_SWORD := 16
 const ITEM_SEED := 44
 const ITEM_CARROT := 45
+const ITEM_WHEAT_SEED := 58
+const ITEM_WHEAT := 59
+const ITEM_POTATO_SEED := 60
+const ITEM_POTATO := 61
+const ITEM_BREAD := 62
+const CROP_SEEDS := [ITEM_SEED,ITEM_WHEAT_SEED,ITEM_POTATO_SEED]
+const NEW_FARM_ITEMS := [ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD]
+const CROP_FOOD := {ITEM_SEED:ITEM_CARROT,ITEM_WHEAT_SEED:ITEM_WHEAT,ITEM_POTATO_SEED:ITEM_POTATO}
+const EDIBLE_CROPS := [ITEM_CARROT,ITEM_POTATO,ITEM_BREAD]
 const SAND := 46
 const GLASS := 47
 const WOOD_SLAB := 48
@@ -46,7 +55,11 @@ var editing_sign:=Vector3i(0,-999,0)
 var glass_material:=StandardMaterial3D.new()
 var seed_count := 0
 var carrot_count := 0
+var farm_stock: Dictionary={}
 var crop_growth: Dictionary={}
+var crop_kinds: Dictionary={}
+var crop_variant_meshes: Dictionary={}
+var farm_drop_meshes: Dictionary={}
 var crop_nodes: Dictionary={}
 var crop_tick := 0.0
 var crop_mesh: ArrayMesh
@@ -241,6 +254,11 @@ var inventory_open := false
 var inventory_panel: PanelContainer
 var inventory_items: GridContainer
 var inventory_slot: OptionButton
+var inventory_search: LineEdit
+var inventory_count_label: Label
+var recipe_picker: OptionButton
+var recipe_feedback: Label
+var recipe_patterns: Array=[]
 var planted_origins: Dictionary = {}
 var plantings: Dictionary = {}
 var sapling_nodes: Dictionary = {}
@@ -605,6 +623,7 @@ func change_stock(kind: int,delta: int) -> void:
 		ITEM_WATER_BUCKET: water_bucket_count+=delta
 		ITEM_SEED: seed_count+=delta
 		ITEM_CARROT: carrot_count+=delta
+		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: farm_stock[kind]=maxi(0,int(farm_stock.get(kind,0))+delta)
 		COAL_ORE: coal_ore_count+=delta
 		IRON_ORE: iron_ore_count+=delta
 		ITEM_IRON_INGOT: iron_ingot_count+=delta
@@ -792,6 +811,23 @@ func make_small_drop(kind: int) -> ArrayMesh:
 	elif kind==ITEM_SEED:
 		for pos: Vector3 in [Vector3(-.08,0,0),Vector3(.075,-.008,.035),Vector3(.015,.01,-.075)]:
 			drop_lathe(st,pos,PackedVector2Array([Vector2(.025,-.026),Vector2(.055,-.009),Vector2(.057,.015),Vector2(.025,.035)]),PackedColorArray([Color("#9d8550"),Color("#dabb79"),Color("#bd9f60")]),7,.68,.05)
+	elif kind==ITEM_WHEAT:
+		for x: float in [-.07,0.0,.07]:
+			tool_box(st,Vector3(x,-.07,0),Vector3(.018,.31,.018),Color("#b6a35e"))
+			for i in range(3): tool_box(st,Vector3(x,.08+i*.055,0),Vector3(.045,.050,.038),Color("#edcb70"))
+	elif kind==ITEM_WHEAT_SEED:
+		for pos: Vector3 in [Vector3(-.08,0,0),Vector3(.07,.006,.035),Vector3(.015,.01,-.075)]:
+			drop_lathe(st,pos,PackedVector2Array([Vector2(.02,-.035),Vector2(.045,-.01),Vector2(.04,.024),Vector2(.015,.035)]),PackedColorArray([Color("#768449"),Color("#a5b85a"),Color("#d5e7a1")]),7,.51,.04)
+	elif kind in [ITEM_POTATO_SEED,ITEM_POTATO]:
+		var radius:=.095 if kind==ITEM_POTATO_SEED else .159
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(radius*.5,-radius*.6),Vector2(radius,-radius*.32),Vector2(radius*.98,radius*.27),Vector2(radius*.55,radius*.60)]),PackedColorArray([Color("#8e6137"),Color("#bc8c50"),Color("#d6a96d")]),9,.79,.1)
+		for pos: Vector3 in [Vector3(.035,radius*.49,.02),Vector3(-.05,radius*.47,-.025)]:
+			tool_box(st,pos,Vector3(.021,.014,.020),Color("#81542c"))
+		if kind==ITEM_POTATO_SEED:
+			tool_box(st,Vector3(.018,radius*.77,0),Vector3(.022,.085,.022),Color("#88cb7b"))
+	elif kind==ITEM_BREAD:
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.13,-.08),Vector2(.18,-.055),Vector2(.177,.034),Vector2(.115,.10)]),PackedColorArray([Color("#855329"),Color("#bd7f3e"),Color("#e3ab61")]),10,1.48,.04)
+		for x: float in [-.09,0,.09]: tool_box(st,Vector3(x,.086,0),Vector3(.015,.018,.115),Color("#efd0a0"))
 	elif kind==ITEM_CHARCOAL:
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.065,-.10),Vector2(.14,-.055),Vector2(.158,.035),Vector2(.08,.105)]),PackedColorArray([Color("#2b2826"),Color("#3e3935"),Color("#655b52")]),7,.87,.16)
 	elif kind==ITEM_IRON_INGOT:
@@ -929,6 +965,7 @@ func prepare_dropped_blocks() -> void:
 	iron_ingot_material.roughness=.46
 	seed_drop_mesh=make_small_drop(ITEM_SEED)
 	carrot_drop_mesh=make_small_drop(ITEM_CARROT)
+	for kind: int in NEW_FARM_ITEMS: farm_drop_meshes[kind]=make_small_drop(kind)
 	charcoal_mesh=make_small_drop(ITEM_CHARCOAL)
 	apple_mesh=make_small_drop(ITEM_APPLE)
 	torch_drop_mesh=make_small_drop(TORCH)
@@ -1082,6 +1119,10 @@ func update_apples(dt: float) -> void:
 				node.mesh=carrot_drop_mesh
 				node.material_override=carrot_drop_material
 				node.rotation.z=PI/2.0
+			elif kind in NEW_FARM_ITEMS:
+				node.mesh=farm_drop_meshes[kind]
+				node.material_override=seed_drop_material
+				if kind==ITEM_WHEAT: node.rotation.z=PI/2.0
 			elif kind==ITEM_SAPLING:
 				node.mesh=sprout_mesh
 				node.material_override=sprout_material
@@ -1245,15 +1286,37 @@ func make_crop_mesh() -> ArrayMesh:
 		sprout_triangle(st,-a,b+Vector3.UP*.20,a,Color("#5e913f"))
 	return st.commit()
 
-func plant_seed(p: Vector3i) -> bool:
-	if seed_count<=0 or crop_growth.has(p) or plantings.has(p) or crop_growth.size()>=256 or p.y>=MAX_Y or p.y<=MIN_Y or absi(p.x)>=MAX_X or absi(p.z)>=MAX_Z:
+func make_variant_crop_mesh(seed: int) -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	if seed==ITEM_WHEAT_SEED:
+		for x: float in [-.16,0.0,.16]:
+			tool_box(st,Vector3(x,.25,0),Vector3(.025,.50,.025),Color("#91a64c"))
+			for i in range(3):
+				tool_box(st,Vector3(x,.43+i*.07,0),Vector3(.065,.073,.045),Color("#e8c45d"))
+			for sign_value in [-1.0,1.0]:
+				sprout_triangle(st,Vector3(x,.23,0),Vector3(x+sign_value*.12,.36,.08),Vector3(x+.018,.26,0),Color("#b9b75c"))
+	else:
+		for axis: Vector3 in [Vector3.RIGHT,Vector3.LEFT,Vector3.BACK,Vector3.FORWARD]:
+			var base:=Vector3.UP*.04
+			var mid:=axis*.17+Vector3.UP*.18
+			var side:=axis.cross(Vector3.UP)*.10
+			var end:=axis*.33+Vector3.UP*.23
+			sprout_triangle(st,base,mid+side,end,Color("#50863c"))
+			sprout_triangle(st,base,end,mid-side,Color("#8fc761"))
+			tool_box(st,mid+Vector3.UP*.06,Vector3(.05,.035,.05),Color("#bd9acb"))
+	return st.commit()
+
+func plant_seed(p: Vector3i,kind: int=ITEM_SEED) -> bool:
+	if kind not in CROP_SEEDS or stock(kind)<=0 or crop_growth.has(p) or plantings.has(p) or crop_growth.size()>=256 or p.y>=MAX_Y or p.y<=MIN_Y or absi(p.x)>=MAX_X or absi(p.z)>=MAX_Z:
 		return false
 	if block_at(p)!=AIR or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]:
 		hit_text="Semente precisa de terra/grama livre."
 		return false
 	crop_growth[p]=0.0
-	seed_count-=1
-	hit_text="Semente de cenoura plantada!"
+	crop_kinds[p]=kind
+	change_stock(kind,-1)
+	hit_text=item_name(CROP_FOOD[kind])+" plantado(a)!"
 	return true
 
 func remove_crop_node(p: Vector3i) -> void:
@@ -1264,11 +1327,14 @@ func remove_crop_node(p: Vector3i) -> void:
 func harvest_crop(p: Vector3i) -> bool:
 	if not crop_growth.has(p): return false
 	var ripe:=float(crop_growth[p])>=40.0
+	var seed:=int(crop_kinds.get(p,ITEM_SEED))
+	var food:=int(CROP_FOOD[seed])
 	crop_growth.erase(p)
+	crop_kinds.erase(p)
 	remove_crop_node(p)
-	seed_count+=2 if ripe else 1
-	if ripe: carrot_count+=1
-	hit_text="Colheu cenoura e sementes!" if ripe else "Recolheu semente."
+	change_stock(seed,2 if ripe else 1)
+	if ripe: change_stock(food,1)
+	hit_text=("Colheu "+item_name(food).to_lower()+" e sementes!") if ripe else "Recolheu semente."
 	hud_update()
 	return true
 
@@ -1290,13 +1356,15 @@ func advance_crops(dt: float) -> void:
 			remove_crop_node(p)
 			continue
 		if block_at(p)!=AIR or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]:
+			var seed:=int(crop_kinds.get(p,ITEM_SEED))
 			crop_growth.erase(p)
+			crop_kinds.erase(p)
 			remove_crop_node(p)
-			drop_item(p,ITEM_SEED)
+			drop_item(p,seed)
 			continue
 		if not crop_nodes.has(p):
 			var node:=MeshInstance3D.new()
-			node.mesh=crop_mesh
+			node.mesh=crop_variant_meshes.get(int(crop_kinds.get(p,ITEM_SEED)),crop_mesh)
 			node.material_override=crop_material
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
@@ -1307,9 +1375,9 @@ func advance_crops(dt: float) -> void:
 			selection.set_meta("crop_cell",p)
 			var hitbox:=CollisionShape3D.new()
 			var shape:=BoxShape3D.new()
-			shape.size=Vector3(.56,.38,.56)
+			shape.size=Vector3(.56,.68 if int(crop_kinds.get(p,ITEM_SEED))==ITEM_WHEAT_SEED else .38,.56)
 			hitbox.shape=shape
-			hitbox.position.y=.18
+			hitbox.position.y=shape.size.y*.5
 			selection.add_child(hitbox)
 			node.add_child(selection)
 			crop_nodes[p]=node
@@ -1318,12 +1386,17 @@ func advance_crops(dt: float) -> void:
 		crop_nodes[p].scale=Vector3.ONE*growth
 
 func eat_carrot() -> bool:
-	if carrot_count<=0 or (health>=100 and hunger>=99.9): return false
-	carrot_count-=1
-	hunger=minf(100.0,hunger+20.0)
-	health=mini(100,health+12)
+	return eat_crop_food(ITEM_CARROT)
+
+func eat_crop_food(kind: int) -> bool:
+	if kind not in EDIBLE_CROPS or stock(kind)<=0 or (health>=100 and hunger>=99.9): return false
+	change_stock(kind,-1)
+	var nutrition:=30.0 if kind==ITEM_BREAD else (16.0 if kind==ITEM_POTATO else 20.0)
+	var healing:=18 if kind==ITEM_BREAD else (8 if kind==ITEM_POTATO else 12)
+	hunger=minf(100.0,hunger+nutrition)
+	health=mini(100,health+healing)
 	update_health()
-	hit_text="Comeu uma cenoura."
+	hit_text="Comeu "+item_name(kind).to_lower()+"."
 	return true
 
 func eat_apple() -> bool:
@@ -2286,7 +2359,10 @@ func dig_block(p: Vector3i) -> int:
 		return AIR
 	if kind in STRUCTURE_BLOCKS: return dig_structure(p,kind)
 	var natural_leaf:=kind==LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES
-	if kind==GRASS and not changes.has(p) and absi(hash(p+Vector3i(67,0,-43)))%5==0: seed_count+=1
+	if kind==GRASS and not changes.has(p):
+		if absi(hash(p+Vector3i(67,0,-43)))%5==0: seed_count+=1
+		if absi(hash(p+Vector3i(89,3,19)))%7==0: change_stock(ITEM_WHEAT_SEED,1)
+		if absi(hash(p+Vector3i(-57,7,41)))%9==0: change_stock(ITEM_POTATO_SEED,1)
 	changes[p]=AIR
 	if natural_leaf: maybe_drop_apple(p)
 	grass_after_edit(p)
@@ -2324,6 +2400,7 @@ func stock(kind: int) -> int:
 		ITEM_WOOD_SWORD: return sword_durability.size()
 		ITEM_SEED: return seed_count
 		ITEM_CARROT: return carrot_count
+		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: return int(farm_stock.get(kind,0))
 		COAL_ORE: return coal_ore_count
 		IRON_ORE: return iron_ore_count
 		ITEM_IRON_INGOT: return iron_ingot_count
@@ -2698,7 +2775,8 @@ func update_target() -> void:
 			target_text="Goblin %d/100" % goblin_health
 			return
 		if hit.collider.has_meta("crop_cell"):
-			target_text="Cenoura %d%%" % mini(100,roundi(float(crop_growth.get(hit.collider.get_meta("crop_cell"),0.0))*2.5))
+			var crop_cell: Vector3i=hit.collider.get_meta("crop_cell")
+			target_text="%s %d%%" % [item_name(int(CROP_FOOD.get(crop_kinds.get(crop_cell,ITEM_SEED),ITEM_CARROT))),mini(100,roundi(float(crop_growth.get(crop_cell,0.0))*2.5))]
 			return
 		if hit.collider.has_meta("sapling_cell"):
 			target_text="Muda plantada"
@@ -2823,7 +2901,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.74"
+	title.text="Reino Goblin 0.1.75"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -3032,15 +3110,20 @@ func item_name(kind: int) -> String:
 	if kind==WOOD_SLAB: return "Laje de madeira"
 	if kind==WOOD_ROOF: return "Telhado inclinado"
 	if kind==WOOD_SIGN: return "Placa de madeira"
-	if kind==ITEM_SEED: return "Semente"
+	if kind==ITEM_SEED: return "Semente de cenoura"
 	if kind==ITEM_CARROT: return "Cenoura"
+	if kind==ITEM_WHEAT_SEED: return "Semente de trigo"
+	if kind==ITEM_WHEAT: return "Trigo"
+	if kind==ITEM_POTATO_SEED: return "Batata-semente"
+	if kind==ITEM_POTATO: return "Batata"
+	if kind==ITEM_BREAD: return "Pão"
 	if kind==COAL_ORE: return "Minério de carvão"
 	if kind==IRON_ORE: return "Minério de ferro"
 	if kind==ITEM_IRON_INGOT: return "Lingote de ferro"
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD]
 
 func durable_item(kind: int) -> bool:
 	return kind==ITEM_CLUB or kind==ITEM_WOOD_SWORD or kind in NEW_TOOLS
@@ -3375,8 +3458,23 @@ func make_inventory(root: Control) -> void:
 	inventory_slot=OptionButton.new()
 	for i in range(1,7): inventory_slot.add_item("Espaço %d" % i,i)
 	left.add_child(inventory_slot)
+	var search_row:=HBoxContainer.new()
+	left.add_child(search_row)
+	inventory_search=LineEdit.new()
+	inventory_search.placeholder_text="Buscar item por nome"
+	inventory_search.clear_button_enabled=true
+	inventory_search.max_length=48
+	inventory_search.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	inventory_search.text_changed.connect(_inventory_search_changed)
+	inventory_search.text_submitted.connect(func(_text: String): inventory_search.release_focus())
+	search_row.add_child(inventory_search)
+	inventory_count_label=Label.new()
+	inventory_count_label.custom_minimum_size.x=78
+	inventory_count_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	inventory_count_label.add_theme_font_size_override("font_size",14)
+	search_row.add_child(inventory_count_label)
 	var scroll:=ScrollContainer.new()
-	scroll.custom_minimum_size=Vector2(390,252)
+	scroll.custom_minimum_size=Vector2(390,216)
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	left.add_child(scroll)
 	inventory_items=GridContainer.new()
@@ -3390,6 +3488,12 @@ func make_inventory(root: Control) -> void:
 	layout.add_child(right)
 	craft_heading=Label.new()
 	right.add_child(craft_heading)
+	recipe_picker=OptionButton.new()
+	recipe_picker.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	recipe_picker.fit_to_longest_item=false
+	recipe_picker.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+	recipe_picker.item_selected.connect(_pick_recipe)
+	right.add_child(recipe_picker)
 	var crafting:=HBoxContainer.new()
 	crafting.alignment=BoxContainer.ALIGNMENT_CENTER
 	crafting.add_theme_constant_override("separation",3)
@@ -3415,9 +3519,16 @@ func make_inventory(root: Control) -> void:
 	craft_result_icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	craft_result_icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	craft_result_icon.call("set_atlas",material.albedo_texture)
+	recipe_feedback=Label.new()
+	recipe_feedback.custom_minimum_size=Vector2(286,38)
+	recipe_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	recipe_feedback.add_theme_font_size_override("font_size",14)
+	right.add_child(recipe_feedback)
 	var hint:=Label.new()
-	hint.text="Arraste os itens para os círculos.\nClique no resultado para fabricar.\nClique num círculo ocupado para limpar."
-	hint.add_theme_font_size_override("font_size",14)
+	hint.text="Arraste ou escolha uma receita rápida.\nClique no resultado para fabricar; círculos limpam ingredientes."
+	hint.custom_minimum_size.x=286
+	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	hint.add_theme_font_size_override("font_size",13)
 	right.add_child(hint)
 	var gear_title:=Label.new()
 	gear_title.text="Armadura · clique para equipar ou retirar (solo)"
@@ -3463,12 +3574,13 @@ func build_craft_grid(bench: bool) -> void:
 		icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
 		icon.call("set_atlas",material.albedo_texture)
 		craft_icons.append(icon)
+	refresh_recipe_picker()
 	refresh_craft_grid()
 
 func _craft_accept(_pos: Vector2,data: Variant,slot: int) -> bool:
 	if not inventory_open or not data is Dictionary or not data.has("inventory_item") or slot<0 or slot>=craft_cells.size(): return false
 	var kind:=int(data["inventory_item"])
-	if kind not in [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT]: return false
+	if kind not in [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT]: return false
 	var used:=0
 	for i in range(craft_cells.size()):
 		if i!=slot and craft_cells[i]==kind: used+=1
@@ -3525,6 +3637,9 @@ func craft_grid_result() -> Vector2i:
 	var columns:=3 if craft_at_bench else 2
 	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
 	if filled==1 and int(counts.get(STONE,0))==1: return Vector2i(SAND,2)
+	if craft_at_bench and filled==3 and int(counts.get(ITEM_WHEAT,0))==3:
+		for row in range(3):
+			if craft_cells.slice(row*3,row*3+3)==[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT]: return Vector2i(ITEM_BREAD,1)
 	if filled==2 and int(counts.get(PLANKS,0))==2:
 		for index in range(craft_cells.size()-columns):
 			if craft_cells[index]==PLANKS and craft_cells[index+columns]==PLANKS: return Vector2i(ITEM_STICK,4)
@@ -3591,6 +3706,103 @@ func craft_grid_result() -> Vector2i:
 	if filled==3 and int(counts.get(PLANKS,0))==3: return Vector2i(ITEM_BUCKET,1)
 	return Vector2i.ZERO
 
+# This is a UI cookbook, not a second crafting engine. The existing
+# craft_grid_result / LAN authoritative preview validate every suggestion.
+func quick_recipe_catalog(bench: bool) -> Array:
+	if not bench:
+		var basic: Array=[
+			[PLANKS,[WOOD,0,0,0]],
+			[ITEM_STICK,[PLANKS,0,PLANKS,0]],
+			[WORKBENCH,[PLANKS,PLANKS,PLANKS,PLANKS]],
+			[SAND,[STONE,0,0,0]],
+			[TORCH,[PLANKS,0,ITEM_STICK,0]]
+		]
+		basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
+		return basic
+	var options: Array=[
+		[PLANKS,[WOOD,0,0,0,0,0,0,0,0]],
+		[ITEM_STICK,[PLANKS,0,0,PLANKS,0,0,0,0,0]],
+		[WORKBENCH,[PLANKS,PLANKS,0,PLANKS,PLANKS,0,0,0,0]],
+		[SAND,[STONE,0,0,0,0,0,0,0,0]],
+		[TORCH,[PLANKS,0,0,ITEM_STICK,0,0,0,0,0]],
+		[TORCH,[ITEM_CHARCOAL,0,0,ITEM_STICK,0,0,0,0,0]],
+		[TORCH,[COAL_ORE,0,0,ITEM_STICK,0,0,0,0,0]],
+		[DOOR,[PLANKS,PLANKS,0,PLANKS,PLANKS,0,PLANKS,PLANKS,0]],
+		[WOOD_FENCE,[PLANKS,ITEM_STICK,PLANKS,PLANKS,ITEM_STICK,PLANKS,0,0,0]],
+		[WOOD_GATE,[ITEM_STICK,PLANKS,ITEM_STICK,ITEM_STICK,PLANKS,ITEM_STICK,0,0,0]],
+		[CHEST,[PLANKS,PLANKS,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS,PLANKS]],
+		[FURNACE,[STONE,STONE,STONE,STONE,0,STONE,STONE,STONE,STONE]],
+		[WOOD_SLAB,[PLANKS,PLANKS,PLANKS,0,0,0,0,0,0]],
+		[WOOD_ROOF,[PLANKS,0,0,0,PLANKS,0,0,0,PLANKS]],
+		[WOOD_SIGN,[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]],
+		[ITEM_BREAD,[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,0,0,0,0,0,0]]
+	]
+	options.append_array([
+		[ITEM_BUCKET,[PLANKS,0,PLANKS,0,PLANKS,0,0,0,0]],
+		[BED,[LEAVES,LEAVES,LEAVES,PLANKS,PLANKS,PLANKS,0,0,0]],
+		[WOOD_LADDER,[ITEM_STICK,0,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,0,ITEM_STICK]],
+		[WOOD_STAIRS,[PLANKS,0,0,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS]]
+	])
+	for material_kind: int in [PLANKS,STONE]:
+		var stone:=material_kind==STONE
+		options.append_array([
+			[ITEM_STONE_PICK if stone else ITEM_WOOD_PICK,[material_kind,material_kind,material_kind,0,ITEM_STICK,0,0,ITEM_STICK,0]],
+			[ITEM_STONE_AXE if stone else ITEM_WOOD_AXE,[material_kind,material_kind,0,material_kind,ITEM_STICK,0,0,ITEM_STICK,0]],
+			[ITEM_STONE_SHOVEL if stone else ITEM_WOOD_SHOVEL,[0,material_kind,0,0,ITEM_STICK,0,0,ITEM_STICK,0]],
+			[ITEM_STONE_SWORD if stone else ITEM_WOOD_SWORD,[0,material_kind,0,0,material_kind,0,0,ITEM_STICK,0]]
+		])
+	for kind: int in GEAR_ITEMS+[ITEM_ARROW]:
+		options.append([kind,gear_pattern(kind)])
+	return options
+
+func recipe_ingredients(pattern: Array) -> Dictionary:
+	var needs: Dictionary={}
+	for kind: int in pattern:
+		if kind!=0: needs[kind]=int(needs.get(kind,0))+1
+	return needs
+
+func refresh_recipe_picker() -> void:
+	if not is_instance_valid(recipe_picker): return
+	recipe_picker.clear()
+	recipe_patterns.clear()
+	recipe_picker.add_item("Receitas rápidas…")
+	for entry: Array in quick_recipe_catalog(craft_at_bench):
+		var kind: int=entry[0]
+		var pattern: Array=entry[1]
+		if lan_mode and LAN_SESSION.craft_preview(pattern).x!=kind: continue
+		recipe_patterns.append(entry)
+		var terms:=PackedStringArray()
+		var needs:=recipe_ingredients(pattern)
+		for ingredient: int in needs.keys():
+			terms.append("%d %s" % [int(needs[ingredient]),item_name(ingredient)])
+		var description: String=", ".join(terms)
+		recipe_picker.add_item(item_name(kind)+" · "+description)
+		recipe_picker.set_item_tooltip(recipe_picker.item_count-1,description)
+	recipe_picker.select(0)
+
+func _pick_recipe(index: int) -> void:
+	if index<=0 or index>recipe_patterns.size(): return
+	var entry: Array=recipe_patterns[index-1]
+	recipe_picker.select(0)
+	if not inventory_open or entry[1].size()!=craft_cells.size(): return
+	if lan_mode and (not is_instance_valid(lan) or bool(lan.get("craft_pending"))): return
+	var missing:=PackedStringArray()
+	var needs:=recipe_ingredients(entry[1])
+	for kind: int in needs.keys():
+		var count:=int(needs[kind])-stock(kind)
+		if count>0: missing.append("%d %s" % [count,item_name(kind)])
+	if not missing.is_empty():
+		recipe_feedback.text="Faltam: "+", ".join(missing)
+		return
+	var old:=craft_cells.duplicate()
+	for i in range(craft_cells.size()): craft_cells[i]=int(entry[1][i])
+	if craft_grid_result().x!=int(entry[0]):
+		craft_cells.assign(old)
+		refresh_craft_grid()
+		recipe_feedback.text="Receita indisponível neste modo."
+		return
+	refresh_craft_grid()
+
 func refresh_craft_grid() -> void:
 	for i in range(craft_icons.size()):
 		craft_icons[i].call("set_inventory_icon",craft_cells[i],1 if craft_cells[i]>0 else 0)
@@ -3598,6 +3810,7 @@ func refresh_craft_grid() -> void:
 	craft_result_icon.call("set_inventory_icon",result.x,result.y)
 	craft_result_button.disabled=result.x==0
 	craft_result_button.tooltip_text=item_name(result.x)+" × "+str(result.y) if result.x!=0 else "Nenhuma receita"
+	if is_instance_valid(recipe_feedback): recipe_feedback.text="Resultado: %s × %d" % [item_name(result.x),result.y] if result.x!=0 else "Escolha os ingredientes ou uma receita rápida."
 
 func take_craft_result() -> void:
 	var result:=craft_grid_result()
@@ -3610,13 +3823,31 @@ func take_craft_result() -> void:
 		craft_cells.fill(0)
 		refresh_inventory()
 
+# Accent-insensitive lookup, useful for typing "pa", "tabuas" and "carvao".
+func inventory_search_key(value: String) -> String:
+	var key:=value.strip_edges().to_lower()
+	for pair: Array in [["á","a"],["à","a"],["â","a"],["ã","a"],["é","e"],["ê","e"],["í","i"],["ó","o"],["ô","o"],["õ","o"],["ú","u"],["ü","u"],["ç","c"]]:
+		key=key.replace(pair[0],pair[1])
+	return key
+
+func _inventory_search_changed(_query: String) -> void:
+	refresh_inventory()
+
 func refresh_inventory() -> void:
 	for child in inventory_items.get_children():
 		inventory_items.remove_child(child)
 		child.queue_free()
-	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
+	var key:=inventory_search_key(inventory_search.text) if is_instance_valid(inventory_search) else ""
+	var found:=0
+	var total:=0
+	for item: int in inventory_kinds():
 		if stock(item)<=0: continue
+		total+=1
+		if not key.is_empty() and not inventory_search_key(item_name(item)).contains(key): continue
 		add_inventory_circle(item,stock(item))
+		found+=1
+	if is_instance_valid(inventory_count_label):
+		inventory_count_label.text="%d de %d" % [found,total]
 	while inventory_items.get_child_count()<12:
 		add_inventory_circle(0,0)
 	refresh_craft_grid()
@@ -3624,7 +3855,11 @@ func refresh_inventory() -> void:
 
 func craft_recipe(item: int) -> bool:
 	var amount:=4
-	if item==SAND and stone_count>=1:
+	if item==ITEM_BREAD and craft_at_bench and stock(ITEM_WHEAT)>=3:
+		change_stock(ITEM_WHEAT,-3)
+		change_stock(ITEM_BREAD,1)
+		amount=1
+	elif item==SAND and stone_count>=1:
 		stone_count-=1
 		change_stock(SAND,2)
 		amount=2
@@ -3735,6 +3970,7 @@ func add_inventory_circle(item: int, amount: int) -> void:
 
 func _inventory_drag(_at: Vector2,item: int,source: Control) -> Variant:
 	if stock(item)<=0: return null
+	if is_instance_valid(inventory_search): inventory_search.release_focus()
 	var preview: Control=HOTBAR.new()
 	preview.size=Vector2(76,76)
 	preview.call("set_atlas",material.albedo_texture)
@@ -3762,11 +3998,12 @@ func _hotbar_receive_drop(pos: Vector2,data: Variant) -> void:
 		refresh_inventory()
 
 func _assign_inventory_item(item: int) -> void:
+	if is_instance_valid(inventory_search): inventory_search.release_focus()
 	assign_slot(inventory_slot.get_selected_id(),item)
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -3783,10 +4020,12 @@ func set_inventory(open: bool,bench: bool=false) -> void:
 	hotbar.mouse_filter=Control.MOUSE_FILTER_STOP if open else Control.MOUSE_FILTER_IGNORE
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	if open:
+		inventory_search.text=""
 		build_craft_grid(bench)
 		inventory_slot.select(selected-1)
 		refresh_inventory()
 	else:
+		inventory_search.release_focus()
 		craft_cells.fill(0)
 
 func make_command_panel(root: Control) -> void:
@@ -4002,6 +4241,8 @@ func submit_command(raw: String) -> void:
 
 func _input(event: InputEvent) -> void:
 	if inventory_open and event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE,KEY_E]:
+		# Let the search field receive the letter e; Escape still closes inventory.
+		if event.keycode==KEY_E and is_instance_valid(inventory_search) and inventory_search.has_focus(): return
 		set_inventory(false)
 		get_viewport().set_input_as_handled()
 		return
@@ -4115,16 +4356,16 @@ func lan_craft_result(ok: bool,kind: int,amount: int) -> void:
 func lan_set_health(hp: int) -> void:
 	health=clampi(hp,1,100)
 	update_health()
-	hit_text="LAN: cenoura recuperou vida."
+	hit_text="LAN: alimento recuperou vida."
 
 func lan_render_crops() -> void:
 	for p: Vector3i in crop_nodes.keys():
-		if not crop_growth.has(p) or not chunks.has(sector_at(p)): remove_crop_node(p)
+		if not crop_growth.has(p) or not chunks.has(sector_at(p)) or crop_nodes[p].mesh!=crop_variant_meshes.get(int(crop_kinds.get(p,ITEM_SEED)),crop_mesh): remove_crop_node(p)
 	for p: Vector3i in crop_growth:
 		if not chunks.has(sector_at(p)): continue
 		if not crop_nodes.has(p):
 			var node:=MeshInstance3D.new()
-			node.mesh=crop_mesh
+			node.mesh=crop_variant_meshes.get(int(crop_kinds.get(p,ITEM_SEED)),crop_mesh)
 			node.material_override=crop_material
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
@@ -4135,9 +4376,9 @@ func lan_render_crops() -> void:
 			selection.set_meta("crop_cell",p)
 			var hitbox:=CollisionShape3D.new()
 			var shape:=BoxShape3D.new()
-			shape.size=Vector3(.56,.38,.56)
+			shape.size=Vector3(.56,.68 if int(crop_kinds.get(p,ITEM_SEED))==ITEM_WHEAT_SEED else .38,.56)
 			hitbox.shape=shape
-			hitbox.position.y=.18
+			hitbox.position.y=shape.size.y*.5
 			selection.add_child(hitbox)
 			node.add_child(selection)
 			crop_nodes[p]=node
@@ -4209,10 +4450,10 @@ func save_lab() -> bool:
 	for p: Vector3i in structure_orientation:
 		orientations.append([p.x,p.y,p.z,structure_orientation[p]])
 	var crops: Array=[]
-	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p]])
+	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p],int(crop_kinds.get(p,ITEM_SEED))])
 	var signs:Array=[]
 	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
-	var payload: Dictionary={"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var payload: Dictionary={"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
@@ -4334,10 +4575,16 @@ func load_lab(force_headless: bool=false) -> void:
 	health=clampi(int(data.get("health",100)),1,100)
 	seed_count=maxi(0,int(data.get("seed_count",0)))
 	carrot_count=maxi(0,int(data.get("carrot_count",0)))
+	var saved_farm: Variant=data.get("farm_stock",{})
+	if saved_farm is Dictionary:
+		for kind: int in NEW_FARM_ITEMS: farm_stock[kind]=maxi(0,int(saved_farm.get(str(kind),saved_farm.get(kind,0))))
 	for row in data.get("crops",[]):
-		if row is Array and row.size()==4 and crop_growth.size()<256:
+		if row is Array and row.size() in [4,5] and crop_growth.size()<256:
 			var crop_cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-			if absi(crop_cell.x)<MAX_X and absi(crop_cell.z)<MAX_Z and crop_cell.y>MIN_Y and crop_cell.y<MAX_Y: crop_growth[crop_cell]=clampf(float(row[3]),0.0,40.0)
+			var seed:=int(row[4]) if row.size()==5 else ITEM_SEED
+			if seed in CROP_SEEDS and absi(crop_cell.x)<MAX_X and absi(crop_cell.z)<MAX_Z and crop_cell.y>MIN_Y and crop_cell.y<MAX_Y:
+				crop_growth[crop_cell]=clampf(float(row[3]),0.0,40.0)
+				crop_kinds[crop_cell]=seed
 	coal_ore_count=maxi(0,int(data.get("coal_ore_count",0)))
 	iron_ore_count=maxi(0,int(data.get("iron_ore_count",0)))
 	iron_ingot_count=maxi(0,int(data.get("iron_ingot_count",0)))
@@ -4365,7 +4612,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]: slot_items[i]=kind
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -4384,7 +4631,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -4407,7 +4654,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.74"
+	get_window().title = "Reino Goblin 0.1.75"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -4421,6 +4668,8 @@ func _ready() -> void:
 	apple_material.roughness=.70
 	sprout_mesh=make_sprout_mesh()
 	crop_mesh=make_crop_mesh()
+	crop_variant_meshes[ITEM_SEED]=crop_mesh
+	for seed: int in [ITEM_WHEAT_SEED,ITEM_POTATO_SEED]: crop_variant_meshes[seed]=make_variant_crop_mesh(seed)
 	crop_material.vertex_color_use_as_albedo=true
 	crop_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 	crop_material.cull_mode=BaseMaterial3D.CULL_DISABLED
@@ -5536,8 +5785,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if lan_mode:
 			if not is_instance_valid(lan): return
 			if event.button_index==MOUSE_BUTTON_RIGHT and try_open_bench(): return
-			if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_CARROT:
-				lan.call("request_eat")
+			if event.button_index==MOUSE_BUTTON_RIGHT and selected_material() in EDIBLE_CROPS:
+				lan.call("request_eat",selected_material())
 				return
 			var start:=camera.global_position
 			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,7 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
@@ -5572,7 +5821,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				hit_text="Esvazie o baú antes de quebrar."
 				hud_update()
 				return
-			if placing_lan and selected_material()==ITEM_SEED: lan.call("request_crop",true,cell_lan)
+			if placing_lan and selected_material() in CROP_SEEDS: lan.call("request_crop",true,cell_lan,selected_material())
 			else: lan.call("request_block",placing_lan,cell_lan,selected_material())
 			return
 		var gear_selected:=selected_material()
@@ -5594,8 +5843,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if pour_water_in_view():
 				last_place_tick=tick
 				return
-		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_CARROT:
-			eat_carrot()
+		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material() in EDIBLE_CROPS:
+			eat_crop_food(selected_material())
 			return
 		if event.button_index==MOUSE_BUTTON_RIGHT and selected_material()==ITEM_APPLE:
 			eat_apple()
@@ -5628,8 +5877,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				var kind:=selected_material()
 				if kind==ITEM_WATER_BUCKET:
 					if place_water(p): last_place_tick=tick
-				elif kind==ITEM_SEED:
-					if plant_seed(p): last_place_tick=tick
+				elif kind in CROP_SEEDS:
+					if plant_seed(p,kind): last_place_tick=tick
 				elif kind==ITEM_SAPLING:
 					if plant_sapling(p): last_place_tick=tick
 				else:
@@ -5647,7 +5896,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.74 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.75 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.74" or game.get_window().title!="Reino Goblin 0.1.74" or menu_title.text!="Reino Goblin 0.1.74" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.74") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.75" or game.get_window().title!="Reino Goblin 0.1.75" or menu_title.text!="Reino Goblin 0.1.75" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.75") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1145,6 +1145,78 @@ func _run() -> void:
 		quit(1)
 		return
 	print("CROP OK: seed planting, growth, harvest, nutrition")
+	game.get("farm_stock").clear()
+	var wheat_cell:=crop_cell+Vector3i.LEFT
+	var potato_cell:=crop_cell+Vector3i.RIGHT
+	edits[wheat_cell+Vector3i.DOWN]=2
+	edits[potato_cell+Vector3i.DOWN]=2
+	game.call("change_stock",58,1)
+	game.call("change_stock",60,1)
+	if not game.call("plant_seed",wheat_cell,58) or not game.call("plant_seed",potato_cell,60) or game.call("plant_seed",wheat_cell,58):
+		printerr("VOXEL FAIL: new crop seed planting")
+		quit(1)
+		return
+	var watering_cell:=wheat_cell+Vector3i(0,-1,-2)
+	game.get("flooded")[watering_cell]=true
+	game.call("advance_crops",20.0)
+	if float(game.get("crop_growth").get(wheat_cell,0.0))!=40.0 or float(game.get("crop_growth").get(potato_cell,0.0))!=20.0:
+		printerr("VOXEL FAIL: crop hydration distance and speed")
+		quit(1)
+		return
+	game.get("flooded").erase(watering_cell)
+	if game.get("crop_nodes")[wheat_cell].mesh==game.get("crop_nodes")[potato_cell].mesh:
+		printerr("VOXEL FAIL: crop species share generic mesh")
+		quit(1)
+		return
+	if not game.call("harvest_crop",wheat_cell) or int(game.call("stock",58))!=2 or int(game.call("stock",59))!=1 or not game.call("harvest_crop",potato_cell) or int(game.call("stock",60))!=1 or int(game.call("stock",61))!=0:
+		printerr("VOXEL FAIL: correct crop species/immature yields")
+		quit(1)
+		return
+	if not game.call("plant_seed",potato_cell,60):
+		printerr("VOXEL FAIL: potato replant")
+		quit(1)
+		return
+	game.call("advance_crops",40.0)
+	if not game.call("harvest_crop",potato_cell) or int(game.call("stock",60))!=2 or int(game.call("stock",61))!=1:
+		printerr("VOXEL FAIL: mature potato harvest")
+		quit(1)
+		return
+	game.call("change_stock",59,2)
+	game.call("set_inventory",true,true)
+	for i in range(3): game.call("_craft_drop",Vector2.ZERO,{"inventory_item":59},i)
+	if game.call("craft_grid_result")!=Vector2i(62,1):
+		printerr("VOXEL FAIL: bread crafting")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	game.call("set_inventory",false)
+	game.set("hunger",40.0)
+	game.set("health",60)
+	if not game.call("eat_crop_food",61) or not game.call("eat_crop_food",62) or float(game.get("hunger"))!=86.0 or int(game.get("health"))!=86:
+		printerr("VOXEL FAIL: potato and bread nutrition")
+		quit(1)
+		return
+	for seed: int in [58,60]:
+		var candidate:=Vector3i(-99999,-11,-99999)
+		var offset:=Vector3i(89,3,19) if seed==58 else Vector3i(-57,7,41)
+		var modulus:=7 if seed==58 else 9
+		for x in range(64,85):
+			for z in range(64,85):
+				var p:=Vector3i(x,int(game.call("height_at",x,z)),z)
+				if int(game.call("block_at",p))==1 and not edits.has(p) and absi(hash(p+offset))%modulus==0:
+					candidate=p
+					break
+			if candidate.x!=-99999: break
+		var before_seed:=int(game.call("stock",seed))
+		if candidate.x==-99999 or int(game.call("dig_block",candidate))!=1 or int(game.call("stock",seed))!=before_seed+1:
+			printerr("VOXEL FAIL: natural grass seed source ",seed)
+			quit(1)
+			return
+		if not game.call("place_block",candidate,1) or int(game.call("dig_block",candidate))!=1 or int(game.call("stock",seed))!=before_seed+1:
+			printerr("VOXEL FAIL: seed duplication from repeatedly placed grass ",seed)
+			quit(1)
+			return
+	print("CROP VARIETIES OK: wheat, potato, irrigation, species, bread recipe, nutrition")
 	var fall_owner:=Vector2i(8,6)
 	var tree_fall: Dictionary=game.get("tree_records")[fall_owner]
 	var fall_cells: Array=tree_fall["trunks"]
@@ -1404,7 +1476,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=48:
+	if visual_kinds.size()!=53:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1468,7 +1540,7 @@ func _run() -> void:
 		quit(1)
 		return
 	for id: int in visual_ids.values(): game.call("remove_drop",id)
-	print("ITEM VISUAL OK: 48 actual dropped meshes, ground alignment, distinct ore atlas and full door")
+	print("ITEM VISUAL OK: 53 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 

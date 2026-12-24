@@ -62,6 +62,16 @@ func _run() -> void:
 	if not game.call("plant_seed",crop):
 		fail("crop planting")
 		return
+	var wheat_cell:=crop+Vector3i.RIGHT
+	var potato_cell:=crop+Vector3i.LEFT
+	edits[wheat_cell+Vector3i.DOWN]=2
+	edits[potato_cell+Vector3i.DOWN]=2
+	game.call("change_stock",58,2)
+	game.call("change_stock",60,2)
+	game.call("change_stock",62,1)
+	if not game.call("plant_seed",wheat_cell,58) or not game.call("plant_seed",potato_cell,60):
+		fail("new crop save setup")
+		return
 	game.call("advance_crops",7.0)
 	var growth: float=game.get("crop_growth")[crop]
 	game.call("grant_tool",18,17)
@@ -129,9 +139,15 @@ func _run() -> void:
 	if absf(float(game.get("crop_growth").get(crop,0.0))-growth)>.01:
 		fail("crop growth reload")
 		return
+	if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60 or int(game.call("stock",58))!=1 or int(game.call("stock",60))!=1 or int(game.call("stock",62))!=1 or absf(float(game.get("crop_growth").get(wheat_cell,0.0))-growth)>.01:
+		fail("new crop species, growth and stock reload")
+		return
 	game.call("advance_crops",41.0)
 	if not game.call("harvest_crop",crop) or int(game.get("carrot_count"))!=1 or int(game.get("seed_count"))!=3:
 		fail("crop harvest after reload")
+		return
+	if not game.call("harvest_crop",wheat_cell) or not game.call("harvest_crop",potato_cell) or int(game.call("stock",59))!=1 or int(game.call("stock",61))!=1:
+		fail("new crops mature after reload")
 		return
 	if int(game.get("drop_club_durability").get(dropped_id,0))!=17 or absf(float(game.get("drop_pickup_delay").get(dropped_id,0.0))-2.0)>.01:
 		fail("drop delay and durability")

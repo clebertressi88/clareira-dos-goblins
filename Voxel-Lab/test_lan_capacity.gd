@@ -9,6 +9,7 @@ class FakeWorld:
 	var chunks: Dictionary={}
 	var inventory: Dictionary={}
 	var crop_growth: Dictionary={}
+	var crop_kinds: Dictionary={}
 	var torch_cells: Dictionary={}
 	var hit_text: String=""
 	var health:=100

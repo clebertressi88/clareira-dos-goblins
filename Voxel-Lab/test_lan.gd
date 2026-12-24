@@ -10,6 +10,7 @@ class FakeWorld:
 	var chunks: Dictionary={}
 	var inventory: Dictionary={}
 	var crop_growth: Dictionary={}
+	var crop_kinds: Dictionary={}
 	var hit_text: String=""
 	var health:=100
 	var day_clock:=0.0
@@ -145,6 +146,37 @@ func run() -> void:
 	client_lan.request_crop(false,crop)
 	await create_timer(.25).timeout
 	if not check(not host.crop_growth.has(crop) and not client.crop_growth.has(crop) and int(client.inventory.get(44,0))==2 and int(client.inventory.get(45,0))==1,"shared harvest and stock"): return
+	var farmer_id: int=client_lan.multiplayer.get_unique_id()
+	# Fixture grants initial seeds on the authority, never via client messages.
+	if not check(host_lan._stock_add(farmer_id,58,2) and host_lan._stock_add(farmer_id,60,2),"crop seed fixture"): return
+	host_lan._send_stock(farmer_id)
+	await create_timer(.25).timeout
+	var wheat:=Vector3i(3,0,1)
+	var potatoes:=Vector3i(3,0,0)
+	client_lan.request_crop(true,wheat,58)
+	await create_timer(.25).timeout
+	client_lan.request_crop(true,potatoes,60)
+	await create_timer(.25).timeout
+	if not check(host.crop_kinds.get(wheat)==58 and client.crop_kinds.get(wheat)==58 and host.crop_kinds.get(potatoes)==60 and client.crop_kinds.get(potatoes)==60,"two crop species authoritative replication"): return
+	host_lan._advance_crops(40.0)
+	await create_timer(.25).timeout
+	# Send spoofed species in harvest request; authority must ignore it.
+	client_lan.request_crop(false,wheat,60)
+	await create_timer(.25).timeout
+	client_lan.request_crop(false,potatoes,58)
+	await create_timer(.25).timeout
+	if not check(int(client.inventory.get(58,0))==3 and int(client.inventory.get(59,0))==1 and int(client.inventory.get(60,0))==3 and int(client.inventory.get(61,0))==1,"new crop yields, no species spoof"): return
+	if not check(host_lan._stock_add(farmer_id,59,2),"wheat fixture"): return
+	host_lan._send_stock(farmer_id)
+	await create_timer(.25).timeout
+	client_lan.request_craft([59,59,59,0,0,0,0,0,0])
+	await create_timer(.25).timeout
+	if not check(client.craft_ok and int(client.inventory.get(62,0))==1 and int(client.inventory.get(59,0))==0,"server bread recipe"): return
+	client_lan.request_crop(true,wheat,58)
+	await create_timer(.25).timeout
+	client_lan.request_crop(true,potatoes,60)
+	await create_timer(.25).timeout
+	if not check(host.crop_kinds.get(wheat)==58 and host.crop_kinds.get(potatoes)==60,"persisted crops setup"): return
 	client_lan.request_attack(1)
 	await create_timer(.25).timeout
 	if not check(host.health==100,"PvP off by default"): return
@@ -172,6 +204,12 @@ func run() -> void:
 	var guest_id: String=device.get("data",{}).get("id","")
 	var guest: Dictionary=persisted.get("data",{}).get("profiles",{}).get(guest_id,{})
 	if not check(STORE.valid_profile(guest) and guest["selected"]==4 and STORE.inventory_from_rows(guest["inventory"]).get(15)==1 and guest["pose"][0]==2.5,"persisted guest identity, pose, selection and inventory"): return
+	var persisted_rows:Array=persisted.get("data",{}).get("crops",[])
+	var persisted_kinds:Array=[]
+	for row in persisted_rows:
+		if row.size()==5: persisted_kinds.append(int(row[4]))
+	if not check(58 in persisted_kinds and 60 in persisted_kinds and STORE.inventory_from_rows(guest["inventory"]).get(62)==1 and STORE.inventory_from_rows(guest["inventory"]).get(61)==1,"new crop kinds and food save"): return
+	print("LAN CULTIVATION VARIETIES OK: wheat/potato replication and persisted kinds, bread recipe and stock")
 	if not check(FileAccess.file_exists(host_save+".bak"),"host backup exists"): return
 	var corrupt:=FileAccess.open(host_save,FileAccess.WRITE)
 	corrupt.store_string("deliberate test corruption")

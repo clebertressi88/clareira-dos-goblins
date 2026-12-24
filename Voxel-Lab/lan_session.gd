@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 10
+const PROTOCOL := 11
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -110,7 +110,10 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				_furnace_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),float(row[3]),int(row[4]))
 			for row in data.get("signs",[]):
 				_sign_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),str(row[3]))
-			for row in data["crops"]: game.crop_growth[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
+			for row in data["crops"]:
+				var crop_cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+				game.crop_growth[crop_cell]=float(row[3])
+				game.crop_kinds[crop_cell]=int(row[4]) if row.size()==5 else 44
 			game.day_clock=float(data["day_clock"])
 			_rebuild_snapshot()
 		else:
@@ -192,7 +195,7 @@ func save_now() -> bool:
 	var edits: Array=[]
 	for cell: Vector3i in game.changes: edits.append([cell.x,cell.y,cell.z,int(game.changes[cell])])
 	var crops: Array=[]
-	for cell: Vector3i in game.crop_growth: crops.append([cell.x,cell.y,cell.z,float(game.crop_growth[cell])])
+	for cell: Vector3i in game.crop_growth: crops.append([cell.x,cell.y,cell.z,float(game.crop_growth[cell]),int(game.crop_kinds.get(cell,44))])
 	var turns: Array=[]
 	for cell: Vector3i in orientations: turns.append([cell.x,cell.y,cell.z,int(orientations[cell])])
 	var chests: Array=[]
@@ -323,7 +326,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 			batch=[]
 	if not batch.is_empty(): _snapshot.rpc_id(id,batch)
 	var crops: Array=[]
-	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell])])
+	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell]),int(game.crop_kinds.get(cell,44))])
 	_snapshot_crops.rpc_id(id,crops)
 	for cell: Vector3i in shared_chests: _chest_sync.rpc_id(id,cell,STORE.inventory_rows(shared_chests[cell]))
 	for cell: Vector3i in shared_furnaces:
@@ -376,9 +379,11 @@ func _snapshot(batch: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_crops(rows: Array) -> void:
 	game.crop_growth.clear()
+	game.crop_kinds.clear()
 	for row in rows:
-		if row is Array and row.size()==2 and row[0] is Vector3i:
+		if row is Array and row.size()==3 and row[0] is Vector3i and int(row[2]) in STORE.CROP_SEEDS:
 			game.crop_growth[row[0]]=clampf(float(row[1]),0.0,40.0)
+			game.crop_kinds[row[0]]=int(row[2])
 
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
@@ -586,6 +591,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	if placing and kind in ORIENTED: return
 	if not placing and old==30 and shared_chests.has(cell): return
 	if not placing and old==31 and shared_furnaces.has(cell): return
+	var natural_grass: bool=old==1 and not game.changes.has(cell)
 	var next:=0
 	var stock_kind:=old
 	var delta:=1
@@ -605,11 +611,14 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	if not placing:
 		var extra:=false
 		if old==1 and absi(hash(cell))%5==0: extra=_stock_add(id,44,1)
+		if natural_grass:
+			if absi(hash(cell+Vector3i(89,3,19)))%7==0: extra=_stock_add(id,58,1) or extra
+			if absi(hash(cell+Vector3i(-57,7,41)))%9==0: extra=_stock_add(id,60,1) or extra
 		var above:=cell+Vector3i.UP
 		if game.crop_growth.has(above):
-			game.crop_growth.erase(above)
-			_send_crop(above,-1.0)
-			extra=_stock_add(id,44,1) or extra
+			var seed:=int(game.crop_kinds.get(above,44))
+			_send_crop(above,-1.0,seed)
+			extra=_stock_add(id,seed,1) or extra
 		if extra: _send_stock(id)
 
 func _set_turn(cell: Vector3i,turn: int) -> void:
@@ -847,7 +856,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,57): return Vector2i.ZERO
+		if not STORE.whole(kind,0,62): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -879,6 +888,9 @@ static func craft_preview(cells: Array) -> Vector2i:
 			if cells.slice(off,off+6)==[11,10,11,11,10,11]: return Vector2i(27,1)
 	if n==9 and filled==8 and planks==8 and cells[4]==0: return Vector2i(30,1)
 	if n==9 and filled==8 and stones==8 and cells[4]==0: return Vector2i(31,1)
+	if n==9 and filled==3 and cells.count(59)==3:
+		for row in range(3):
+			if cells.slice(row*3,row*3+3)==[59,59,59]: return Vector2i(62,1)
 	if n==9 and filled==3 and planks==3:
 		for row in range(3):
 			if cells.slice(row*3,row*3+3)==[10,10,10]: return Vector2i(48,6)
@@ -924,42 +936,47 @@ func _craft_response(ok: bool,kind: int,amount: int,rows: Array) -> void:
 	game.lan_apply_inventory(rows)
 	game.lan_craft_result(ok,kind,amount)
 
-func request_crop(planting: bool,cell: Vector3i) -> void:
+func request_crop(planting: bool,cell: Vector3i,seed: int=44) -> void:
 	if not ready_for_play: return
-	if hosting: _apply_crop(1,planting,cell)
-	else: _crop_request.rpc_id(1,planting,cell)
+	if hosting: _apply_crop(1,planting,cell,seed)
+	else: _crop_request.rpc_id(1,planting,cell,seed)
 
 @rpc("any_peer","call_remote","reliable")
-func _crop_request(planting: bool,cell: Vector3i) -> void:
-	if multiplayer.is_server(): _apply_crop(multiplayer.get_remote_sender_id(),planting,cell)
+func _crop_request(planting: bool,cell: Vector3i,seed: int) -> void:
+	if multiplayer.is_server(): _apply_crop(multiplayer.get_remote_sender_id(),planting,cell,seed)
 
-func _apply_crop(id: int,planting: bool,cell: Vector3i) -> void:
+func _apply_crop(id: int,planting: bool,cell: Vector3i,seed: int=44) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id): return
 	if planting:
 		if game.crop_growth.size()>=STORE.MAX_CROPS or game.crop_growth.has(cell) or game.block_at(cell)!=0 or game.solid_at(cell+Vector3i.DOWN) not in [1,2]: return
-		if not _stock_add(id,44,-1): return
-		game.crop_growth[cell]=0.0
-		_send_crop(cell,0.0)
+		if seed not in STORE.CROP_SEEDS or not _stock_add(id,seed,-1): return
+		_send_crop(cell,0.0,seed)
 	else:
 		if not game.crop_growth.has(cell): return
 		var ripe:=float(game.crop_growth[cell])>=40.0
+		seed=int(game.crop_kinds.get(cell,44))
+		var food:=int(STORE.CROP_FOOD[seed])
 		var inventory: Dictionary=inventories[id]
-		if int(inventory.get(44,0))+(2 if ripe else 1)>STORE.MAX_STOCK or (ripe and int(inventory.get(45,0))>=STORE.MAX_STOCK): return
-		_stock_add(id,44,2 if ripe else 1)
-		if ripe: _stock_add(id,45,1)
-		game.crop_growth.erase(cell)
-		_send_crop(cell,-1.0)
+		if int(inventory.get(seed,0))+(2 if ripe else 1)>STORE.MAX_STOCK or (ripe and int(inventory.get(food,0))>=STORE.MAX_STOCK): return
+		_stock_add(id,seed,2 if ripe else 1)
+		if ripe: _stock_add(id,food,1)
+		_send_crop(cell,-1.0,seed)
 	_send_stock(id)
 
-func _send_crop(cell: Vector3i,growth: float) -> void:
-	_crop_update(cell,growth)
+func _send_crop(cell: Vector3i,growth: float,seed: int=44) -> void:
+	_crop_update(cell,growth,seed)
 	for peer: int in participants:
-		if peer!=1: _crop_update.rpc_id(peer,cell,growth)
+		if peer!=1: _crop_update.rpc_id(peer,cell,growth,seed)
 
 @rpc("authority","call_remote","reliable")
-func _crop_update(cell: Vector3i,growth: float) -> void:
-	if growth<0.0: game.crop_growth.erase(cell)
-	else: game.crop_growth[cell]=clampf(growth,0.0,40.0)
+func _crop_update(cell: Vector3i,growth: float,seed: int) -> void:
+	if seed not in STORE.CROP_SEEDS: return
+	if growth<0.0:
+		game.crop_growth.erase(cell)
+		game.crop_kinds.erase(cell)
+	else:
+		game.crop_growth[cell]=clampf(growth,0.0,40.0)
+		game.crop_kinds[cell]=seed
 	game.lan_render_crops()
 
 func _advance_crops(dt: float) -> void:
@@ -969,7 +986,7 @@ func _advance_crops(dt: float) -> void:
 		if before>=40.0: continue
 		var growth:=minf(40.0,before+dt*(2.0 if game.crop_water_near(cell) else 1.0))
 		game.crop_growth[cell]=growth
-		rows.append([cell,growth])
+		rows.append([cell,growth,int(game.crop_kinds.get(cell,44))])
 	if rows.is_empty(): return
 	game.lan_render_crops()
 	for peer: int in participants:
@@ -978,25 +995,27 @@ func _advance_crops(dt: float) -> void:
 @rpc("authority","call_remote","reliable")
 func _crop_batch(rows: Array) -> void:
 	for row in rows:
-		if row is Array and row.size()==2 and row[0] is Vector3i: game.crop_growth[row[0]]=clampf(float(row[1]),0.0,40.0)
+		if row is Array and row.size()==3 and row[0] is Vector3i and int(row[2]) in STORE.CROP_SEEDS:
+			game.crop_growth[row[0]]=clampf(float(row[1]),0.0,40.0)
+			game.crop_kinds[row[0]]=int(row[2])
 	game.lan_render_crops()
 
-func request_eat() -> void:
+func request_eat(kind: int=45) -> void:
 	if not ready_for_play: return
-	if hosting: _apply_eat(1)
-	else: _eat_request.rpc_id(1)
+	if hosting: _apply_eat(1,kind)
+	else: _eat_request.rpc_id(1,kind)
 
 @rpc("any_peer","call_remote","reliable")
-func _eat_request() -> void:
-	if multiplayer.is_server(): _apply_eat(multiplayer.get_remote_sender_id())
+func _eat_request(kind: int) -> void:
+	if multiplayer.is_server(): _apply_eat(multiplayer.get_remote_sender_id(),kind)
 
-func _apply_eat(id: int) -> void:
-	if not participants.has(id) or not _rate_limit(id): return
+func _apply_eat(id: int,kind: int=45) -> void:
+	if kind not in [45,61,62] or not participants.has(id) or not _rate_limit(id): return
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(record["health"])
 	if id==1: hp=int(game.health)
-	if hp>=100 or not _stock_add(id,45,-1): return
-	hp=mini(100,hp+20)
+	if hp>=100 or not _stock_add(id,kind,-1): return
+	hp=mini(100,hp+(30 if kind==62 else (12 if kind==61 else 20)))
 	record["health"]=hp
 	_send_stock(id)
 	if id==1: _health_update(hp)

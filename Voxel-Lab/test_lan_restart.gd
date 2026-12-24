@@ -46,6 +46,8 @@ func run() -> void:
 	var furnace_cell:=Vector3i(-1,int(game.call("height_at",-1,-1))+1,-1)
 	var chest_cell:=Vector3i(-2,int(game.call("height_at",-2,0))+1,0)
 	var door_cell:=Vector3i(2,int(game.call("height_at",2,0))+1,0)
+	var wheat_cell:=Vector3i(-2,int(game.call("height_at",-2,2))+1,2)
+	var potato_cell:=Vector3i(1,int(game.call("height_at",1,2))+1,2)
 	var guest_pose:=Vector3(3.5,float(game.call("height_at",3,3))+1.05,3.5)
 	for i in range(200):
 		await create_timer(.1).timeout
@@ -151,6 +153,17 @@ func run() -> void:
 			if game.get("sign_texts").get(sign_cell)!="Base do Davi":
 				fail("actual sign editor")
 				return
+			await create_timer(.2).timeout
+			if not bool(lan.call("_stock_add",1,58,1)) or not bool(lan.call("_stock_add",1,60,1)) or not bool(lan.call("_stock_add",1,62,1)):
+				fail("new crop fixture stock")
+				return
+			lan.call("_send_stock",1)
+			lan.call("request_crop",true,wheat_cell,58)
+			await create_timer(.2).timeout
+			lan.call("request_crop",true,potato_cell,60)
+			if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60:
+				fail("two crops in actual host")
+				return
 			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
@@ -218,6 +231,12 @@ func run() -> void:
 			return
 		if game.call("block_at",sign_cell)!=57 or game.get("sign_texts").get(sign_cell)!="Base do Davi":
 			fail("sign lost on actual restart")
+			return
+		if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60:
+			fail("new crop species lost on actual restart")
+			return
+		if host and int(game.call("stock",62))!=1:
+			fail("new food stock lost on restart")
 			return
 		if int(game.call("stock",1))<1:
 			fail("own inventory lost after restart")

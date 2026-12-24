@@ -8,7 +8,9 @@ const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
 const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47,48,49,57]
 const ORIENTED := [24,25,27,28,33,34,49,57]
-const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57]
+const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62]
+const CROP_SEEDS := [44,58,60]
+const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
 const SIGN_LIMIT := 40
 const MAX_FURNACES := 512
@@ -79,12 +81,12 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,1,57) or int(slot) not in ITEMS: return false
+		if not whole(slot,1,62) or int(slot) not in ITEMS: return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,57) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,62) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	return true
@@ -131,7 +133,7 @@ static func valid_world(data: Variant) -> bool:
 		if not row[3] is Array or row[3].is_empty() or row[3].size()>CHEST_TYPES: return false
 		var kinds: Dictionary={}
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,57) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,62) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 	var furnace_rows: Variant=data.get("furnaces",[])
@@ -152,7 +154,8 @@ static func valid_world(data: Variant) -> bool:
 		sign_seen[cell]=true
 	seen.clear()
 	for row in crops:
-		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
+		if not row is Array or row.size() not in [4,5] or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
+		if row.size()==5 and (not whole(row[4],1,62) or int(row[4]) not in CROP_SEEDS): return false
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
 		seen[p]=true

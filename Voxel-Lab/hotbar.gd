@@ -121,7 +121,33 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_line(p+Vector2(10,-12),p+Vector2(4,-24),Color("#9bc96b"),4,true)
 			draw_line(p+Vector2(-4,1),p+Vector2(2,5),Color("#b9672b"),2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		if show_name: draw_string(font,center+Vector2(-38,54),"Semente" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Sem. cenoura" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item in [58,59,60,61,62] and amount>0:
+		var p:=center+Vector2(0,-3)
+		var label: String=""
+		if item==58:
+			for off: Vector2 in [Vector2(-10,-3),Vector2(4,7),Vector2(10,-10)]:
+				draw_colored_polygon(PackedVector2Array([p+off+Vector2(-6,3),p+off+Vector2(-1,-8),p+off+Vector2(5,-2),p+off+Vector2(0,7)]),Color("#c9d88e"))
+			label="Sem. trigo"
+		elif item==59:
+			for x: float in [-10,0,10]:
+				draw_line(p+Vector2(x,18),p+Vector2(x,-17),Color("#a49657"),3,true)
+				for y: float in [-14,-8,-2]: draw_circle(p+Vector2(x,y),4.5,Color("#ecd16d"))
+			label="Trigo"
+		elif item in [60,61]:
+			var r:=12.0 if item==60 else 17.0
+			draw_circle(p,r,Color("#be9256"))
+			draw_circle(p+Vector2(-5,6),2.0,Color("#805a35"))
+			draw_circle(p+Vector2(5,-5),2.0,Color("#805a35"))
+			if item==60:
+				draw_line(p+Vector2(0,-8),p+Vector2(5,-20),Color("#90c56c"),4,true)
+			label="Sem. batata" if item==60 else "Batata"
+		else:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,10),p+Vector2(-20,-5),p+Vector2(-10,-14),p+Vector2(10,-14),p+Vector2(20,-5),p+Vector2(21,10)]),Color("#d9a563"))
+			for x: float in [-10,0,10]: draw_line(p+Vector2(x,-9),p+Vector2(x-4,0),Color("#80542e"),3,true)
+			label="Pão"
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),label,HORIZONTAL_ALIGNMENT_CENTER,76,12,Color.WHITE)
 	elif item==43 and amount>0:
 		var p:=center+Vector2(0,-3)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,6),p+Vector2(-10,-14),p+Vector2(15,-14),p+Vector2(22,6)]),Color("#c5cfd5"))

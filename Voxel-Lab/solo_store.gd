@@ -26,17 +26,21 @@ static func valid_data(data: Variant,biomes: bool) -> bool:
 		if not row is Array or row.size()!=4 or not valid_xyz(row) or not whole(row[3],0,255): return false
 	for key in ["apples","slots","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn","signs"]:
 		if data.has(key) and not data[key] is Array: return false
-	for key in ["tool_durability","structure_counts","worn_armor"]:
+	for key in ["tool_durability","structure_counts","worn_armor","farm_stock"]:
 		if data.has(key) and not data[key] is Dictionary: return false
 	for key in ["health","hunger","oxygen","day_clock","seed_count","carrot_count","coal_ore_count","iron_ore_count","iron_ingot_count","charcoal_count","arrow_count","mission_index","selected","drown_timer","starving_timer"]:
 		if data.has(key) and not numeric(data[key]): return false
 	for key in ["plantings","planted","structure_orientation","crops","chest_contents","furnace_states"]:
 		for row in data.get(key,[]):
 			var expected:=3 if key=="planted" else 4
-			if not row is Array or row.size()!=expected or not valid_xyz(row): return false
+			if not row is Array or (row.size()!=expected and not (key=="crops" and row.size()==5)) or not valid_xyz(row): return false
+			if key=="crops" and row.size()==5 and (not whole(row[4],1,62) or int(row[4]) not in [44,58,60]): return false
 			if key=="chest_contents" and not row[3] is Dictionary: return false
 			if key=="furnace_states" and not row[3] is Dictionary: return false
 			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
+	if data.get("crops",[]).size()>256: return false
+	for key in data.get("farm_stock",{}):
+		if str(key) not in ["58","59","60","61","62"] or not whole(data["farm_stock"][key],0,2147483647): return false
 	var signs:Variant=data.get("signs",[])
 	if not signs is Array or signs.size()>512: return false
 	for row in signs:
