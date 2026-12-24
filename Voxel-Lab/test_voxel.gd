@@ -41,11 +41,26 @@ func _run() -> void:
 		printerr("VOXEL FAIL: goblin damage")
 		quit(1)
 		return
-	if not game.call("damage_goblin",80) or int(game.get("goblin_health"))!=0 or goblin.visible:
+	if not game.call("damage_goblin",80) or int(game.get("goblin_health"))!=0 or not goblin.visible or goblin.collision_layer!=0:
 		printerr("VOXEL FAIL: goblin defeat")
 		quit(1)
 		return
+	game.call("advance_goblin",.8)
+	var fallen: Node3D=game.get("goblin_model")
+	if absf(fallen.rotation.x)<1.4 or not goblin.visible:
+		printerr("VOXEL FAIL: goblin death animation")
+		quit(1)
+		return
+	game.call("advance_goblin",3.0)
+	if goblin.visible:
+		printerr("VOXEL FAIL: goblin corpse disappears")
+		quit(1)
+		return
 	game.call("goblin_reset")
+	if absf(fallen.rotation.x)>.001:
+		printerr("VOXEL FAIL: goblin reset pose")
+		quit(1)
+		return
 	game.set("health",100)
 	game.call("goblin_attack_player")
 	if int(game.get("health"))!=90 or float(game.get("player_knockback_timer"))<=0.0:
