@@ -299,6 +299,25 @@ func run() -> void:
 	await create_timer(.4).timeout
 	var ingots:=int(guests[1].game.inventory.get(43,0))+int(guests[2].game.inventory.get(43,0))
 	if not check(ingots==1 and not host_lan.shared_furnaces.has(furnace),"concurrent collection conserves one ingot"): return
+	# Glass progression: crushed stone to sand, a real shared furnace and placed transparent block.
+	if not check(host_lan._stock_add(zico_id,3,1) and host_lan._stock_add(zico_id,10,1),"glass fixture"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.15).timeout
+	first.request_craft([3,0,0,0])
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(46)==2,"stone to sand recipe"): return
+	first.request_furnace(furnace,true,46,10)
+	await create_timer(.25).timeout
+	if not check(host_lan.shared_furnaces[furnace]["output"]==47 and first.game.inventory.get(46)==1,"sand smelting consumes one"): return
+	await create_timer(5.3).timeout
+	first.request_furnace(furnace,false)
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(47)==1,"glass collected exactly once"): return
+	var glass:=Vector3i(4,0,3)
+	first.request_block(true,glass,47)
+	await create_timer(.25).timeout
+	for guest in guests:
+		if not check(guest.game.changes.get(glass)==47,"glass placement synchronized"): return
 	if not check(host_lan._stock_add(zico_id,5,1) and host_lan._stock_add(zico_id,10,1),"charcoal fixture"): return
 	host_lan._send_stock(zico_id)
 	await create_timer(.15).timeout
@@ -334,6 +353,7 @@ func run() -> void:
 	if not check(restored.game.changes.get(door)==24 and restored.game.changes.get(top)==33 and restored.game.changes.get(gate)==28 and restored.orientations.get(top)==host_lan.orientations.get(top),"reconnect receives both structures and orientation"): return
 	if not check(restored.shared_chests[chest][5]==6,"reconnecting client receives shared chest"): return
 	if not check(restored.shared_furnaces[furnace]["output"]==36,"reconnecting client receives active/ready furnace"): return
+	if not check(restored.game.changes.get(glass)==47,"glass persists to rejoining player"): return
 	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
 	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
 	for guest in guests:
@@ -353,6 +373,7 @@ func run() -> void:
 	var bad_furnace:Dictionary=data.duplicate(true)
 	bad_furnace["furnaces"][0][3]=6.0
 	if not check(not STORE.valid_world(bad_furnace),"save rejects invalid furnace timer"): return
+	print("LAN GLASS OK: sand crafting, shared furnace, glass stock, placement and reconnect")
 	print("LAN FURNACE ORE OK: ore, recipes, fuel, timer, busy protection, one ingot, reconnect and save validation")
 	print("LAN CHEST OK: recipe, shared storage, stack bound, protection, race conserved, reconnect and validation")
 	print("LAN DOOR GATE OK: recipes, paired edits, opening, occupancy, no duplicate, persistent orientations")
