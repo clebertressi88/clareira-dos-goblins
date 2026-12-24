@@ -2330,6 +2330,10 @@ func toggle_structure(p: Vector3i) -> bool:
 		return true
 	return false
 
+func lan_set_structure_orientation(cell: Vector3i,turn: int) -> void:
+	if turn<0: structure_orientation.erase(cell)
+	else: structure_orientation[cell]=clampi(turn,0,3)
+
 func lan_update_torch_cell(cell: Vector3i,kind: int) -> void:
 	if kind==TORCH:
 		torch_cells[cell]=true
@@ -2601,7 +2605,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.67"
+	title.text="Reino Goblin 0.1.68"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -4140,7 +4144,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.67"
+	get_window().title = "Reino Goblin 0.1.68"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -5269,6 +5273,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.button_index==MOUSE_BUTTON_LEFT and hit_lan.collider.has_meta("crop_cell"):
 				lan.call("request_crop",false,hit_lan.collider.get_meta("crop_cell"))
 				return
+			if event.button_index==MOUSE_BUTTON_RIGHT and not Input.is_physical_key_pressed(KEY_SHIFT):
+				var inside:Vector3=hit_lan.position-hit_lan.normal*.015
+				var target_cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
+				if block_at(target_cell) in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN]:
+					lan.call("request_toggle",target_cell)
+					return
 			var placing_lan: bool=event.button_index==MOUSE_BUTTON_RIGHT
 			var point_lan: Vector3=hit_lan.position+hit_lan.normal*(.015 if placing_lan else -.015)
 			var cell_lan:=Vector3i(floori(point_lan.x),floori(point_lan.y),floori(point_lan.z))
@@ -5347,7 +5357,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.67 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.68 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
