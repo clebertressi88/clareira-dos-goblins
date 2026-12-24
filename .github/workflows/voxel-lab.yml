@@ -107,6 +107,9 @@ jobs:
           $exe = Join-Path $dist 'Clareira-Voxel-Lab.exe'
           $null = Run-Godot "--headless --path Voxel-Lab --export-release `"Windows Desktop`" `"$exe`""
           if (-not (Test-Path $exe)) { throw 'EXE ausente.' }
+          $env:GITHUB_SHA | Set-Content -LiteralPath (Join-Path $dist 'versao-github.txt') -Encoding ascii
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Clareira-Voxel-Lab.exe" | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
           Compress-Archive -Path (Join-Path $dist '*') -DestinationPath 'Clareira-Voxel-Lab-Windows.zip' -Force
       - name: Publicar somente prototipo
         env:
@@ -120,7 +123,7 @@ jobs:
           }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.1' --notes "Protótipo independente do commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.2' --notes "Protótipo independente commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
