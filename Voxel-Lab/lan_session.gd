@@ -4,10 +4,12 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 4
+const PROTOCOL := 5
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
+const ORIENTED := STORE.ORIENTED
+var orientations: Dictionary={}
 const ITEMS := STORE.ITEMS
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
 const MAX_EDITS := STORE.MAX_EDITS
@@ -93,6 +95,8 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				game.ensure_dynamic_tree(game.sector_at(cell))
 				game.changes[cell]=int(row[3])
 				if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[3]))
+			for row in data.get("orientations",[]):
+				_set_turn(Vector3i(int(row[0]),int(row[1]),int(row[2])),int(row[3]))
 			for row in data["crops"]: game.crop_growth[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
 			game.day_clock=float(data["day_clock"])
 			_rebuild_snapshot()
@@ -176,8 +180,10 @@ func save_now() -> bool:
 	for cell: Vector3i in game.changes: edits.append([cell.x,cell.y,cell.z,int(game.changes[cell])])
 	var crops: Array=[]
 	for cell: Vector3i in game.crop_growth: crops.append([cell.x,cell.y,cell.z,float(game.crop_growth[cell])])
+	var turns: Array=[]
+	for cell: Vector3i in orientations: turns.append([cell.x,cell.y,cell.z,int(orientations[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns}
 	if not STORE.write_atomic(world_path,data):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -290,7 +296,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	last_hits.erase(id)
 	var batch: Array=[]
 	for cell: Vector3i in game.changes:
-		batch.append([cell,int(game.changes[cell])])
+		batch.append([cell,int(game.changes[cell]),int(orientations.get(cell,-1))])
 		if batch.size()>=256:
 			_snapshot.rpc_id(id,batch)
 			batch=[]
@@ -334,10 +340,11 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot(batch: Array) -> void:
 	for row in batch:
-		if row is Array and row.size()==2 and row[0] is Vector3i:
+		if row is Array and row.size()==3 and row[0] is Vector3i:
 			var cell: Vector3i=row[0]
 			game.ensure_dynamic_tree(game.sector_at(cell))
 			game.changes[cell]=int(row[1])
+			if int(row[1]) in ORIENTED: _set_turn(cell,int(row[2]))
 			if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[1]))
 
 @rpc("authority","call_remote","reliable")
@@ -525,6 +532,10 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old: int=game.block_at(cell)
+	if (placing and kind in [24,27]) or (not placing and old in ORIENTED):
+		_apply_structure_request(id,placing,cell,kind,old)
+		return
+	if placing and kind in ORIENTED: return
 	var next:=0
 	var stock_kind:=old
 	var delta:=1
@@ -550,6 +561,101 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 			_send_crop(above,-1.0)
 			extra=_stock_add(id,44,1) or extra
 		if extra: _send_stock(id)
+
+func _set_turn(cell: Vector3i,turn: int) -> void:
+	if turn<0: orientations.erase(cell)
+	else: orientations[cell]=clampi(turn,0,3)
+	if game.has_method("lan_set_structure_orientation"): game.lan_set_structure_orientation(cell,turn)
+
+func _occupied(cell: Vector3i) -> bool:
+	var bounds:=AABB(Vector3(cell),Vector3.ONE)
+	for peer_pos: Vector3 in positions.values():
+		if bounds.intersects(AABB(peer_pos+Vector3(-.29,.02,-.29),Vector3(.58,1.61,.58))): return true
+	return false
+
+func _room_for_edits(cells: Array) -> bool:
+	var additional:=0
+	for cell: Vector3i in cells:
+		if not STORE.valid_cell(cell.x,cell.y,cell.z): return false
+		if not game.changes.has(cell): additional+=1
+	return game.changes.size()+additional<=MAX_EDITS
+
+func _turn_for(id: int) -> int:
+	var facing:=Vector3.FORWARD.rotated(Vector3.UP,float(rotations.get(id,0.0)))
+	return posmod(roundi(atan2(facing.x,facing.z)/(PI*.5)),4)
+
+func _door_base(cell: Vector3i,kind: int) -> Vector3i:
+	return cell-Vector3i.UP if kind in [33,34] else cell
+
+func _valid_door(base: Vector3i) -> bool:
+	var kind:int=game.block_at(base)
+	return kind in [24,25] and game.block_at(base+Vector3i.UP)==kind+9 and orientations.has(base) and orientations.has(base+Vector3i.UP) and orientations[base]==orientations[base+Vector3i.UP]
+
+func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old: int) -> void:
+	if placing:
+		if old!=0 or game.crop_growth.has(cell) or _occupied(cell): return
+		var turn:=_turn_for(id)
+		var rows:Array=[[cell,kind,turn]]
+		if kind==24:
+			var top:=cell+Vector3i.UP
+			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]: return
+			rows.append([top,33,turn])
+		elif not _room_for_edits([cell]): return
+		if not _stock_add(id,kind,-1): return
+		_commit_structure_rows(rows,id,kind,-1)
+	else:
+		var base:=_door_base(cell,old)
+		var rows:Array=[[base,0,-1]]
+		var item:=27
+		if old in [24,25,33,34]:
+			if not _valid_door(base): return
+			rows.append([base+Vector3i.UP,0,-1])
+			item=24
+		if not _stock_add(id,item,1): return
+		_commit_structure_rows(rows,id,item,1)
+
+func request_toggle(cell: Vector3i) -> void:
+	if not ready_for_play: return
+	if hosting: _apply_toggle(1,cell)
+	else: _toggle_request.rpc_id(1,cell)
+
+@rpc("any_peer","call_remote","reliable")
+func _toggle_request(cell: Vector3i) -> void:
+	if multiplayer.is_server(): _apply_toggle(multiplayer.get_remote_sender_id(),cell)
+
+func _apply_toggle(id: int,cell: Vector3i) -> void:
+	if not _within_reach(id,cell) or not _rate_limit(id): return
+	var old:int=game.block_at(cell)
+	if old not in ORIENTED: return
+	var base:=_door_base(cell,old)
+	if not orientations.has(base): return
+	var turn:=int(orientations[base])
+	var rows:Array=[]
+	if old in [24,25,33,34]:
+		if not _valid_door(base): return
+		var closing:bool=game.block_at(base)==25
+		if closing and (_occupied(base) or _occupied(base+Vector3i.UP)): return
+		var next:=24 if closing else 25
+		rows=[[base,next,turn],[base+Vector3i.UP,next+9,turn]]
+	else:
+		if old==28 and _occupied(base): return
+		rows=[[base,27 if old==28 else 28,turn]]
+	_commit_structure_rows(rows,id,0,0)
+
+func _commit_structure_rows(rows: Array,id: int,kind: int,delta: int) -> void:
+	_structure_sync(rows)
+	for peer: int in participants:
+		if peer!=1: _structure_sync.rpc_id(peer,rows)
+	if delta!=0: _send_stock(id)
+
+@rpc("authority","call_remote","reliable")
+func _structure_sync(rows: Array) -> void:
+	for row in rows:
+		var cell:Vector3i=row[0]
+		game.changes[cell]=int(row[1])
+		_set_turn(cell,int(row[2]))
+	for row in rows: game.rebuild_around(row[0])
+	game.hud_update()
 
 @rpc("authority","call_remote","reliable")
 func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
@@ -594,6 +700,13 @@ static func craft_preview(cells: Array) -> Vector2i:
 		for row in range(2):
 			var off:=row*3
 			if cells.slice(off,off+6)==[10,11,10,10,11,10]: return Vector2i(26,3)
+	if n==9 and filled==6 and planks==6:
+		for col in range(2):
+			if cells[col]==10 and cells[col+1]==10 and cells[col+3]==10 and cells[col+4]==10 and cells[col+6]==10 and cells[col+7]==10: return Vector2i(24,1)
+	if n==9 and filled==6 and planks==2 and sticks==4:
+		for row in range(2):
+			var off:=row*3
+			if cells.slice(off,off+6)==[11,10,11,11,10,11]: return Vector2i(27,1)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
