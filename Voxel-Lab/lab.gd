@@ -49,6 +49,7 @@ var bucket_count := 0
 var water_bucket_count := 0
 var craft_bucket_button: Button
 var custom_water_sources: Dictionary={}
+var renewable_water_sources: Dictionary={}
 var removed_water_sources: Dictionary={}
 var custom_water_columns: Dictionary={}
 var dropped_bucket_mesh:=CylinderMesh.new()
@@ -697,7 +698,7 @@ func collect_water(p: Vector3i) -> bool:
 		custom_water_sources.erase(p)
 	elif is_natural_water_source(p):
 		removed_water_sources[p]=true
-	else:
+	elif not renewable_water_sources.has(p):
 		hit_text="Mire numa fonte de água, não na corrente."
 		return false
 	bucket_count-=1
@@ -720,7 +721,7 @@ func place_water(p: Vector3i) -> bool:
 	if water_bucket_count<=0 or solid_at(p)!=AIR or p.y<=MIN_Y or p.y>MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z:
 		return false
 	# Pouring into a source already full is valid; it consumes the carried water.
-	if custom_water_sources.has(p) or is_natural_water_source(p):
+	if custom_water_sources.has(p) or is_natural_water_source(p) or renewable_water_sources.has(p):
 		empty_water_bucket()
 		return true
 	if custom_water_sources.size()>=32:
@@ -756,7 +757,7 @@ func pick_water_in_view() -> bool:
 		var pos:=origin+direction*(float(i)*.05)
 		var p:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 		if solid_at(p)!=AIR: break
-		if block_at(p)==WATER and (custom_water_sources.has(p) or is_natural_water_source(p)):
+		if block_at(p)==WATER and (custom_water_sources.has(p) or is_natural_water_source(p) or renewable_water_sources.has(p)):
 			return collect_water(p)
 	hit_text="Mire numa fonte de água próxima."
 	return false
@@ -780,6 +781,25 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 			next_water[p]=true
 			levels[p]=0
 			queue.append(p)
+	# Generate only from two original sources at the same height, never from flowing water.
+	renewable_water_sources.clear()
+	var primary:=next_water.duplicate()
+	var candidates: Dictionary={}
+	var horizontal: Array[Vector3i]=[Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]
+	for source: Vector3i in primary:
+		for direction in horizontal:
+			var q:=source+direction
+			if not primary.has(q) and solid_at(q)==AIR and solid_at(q+Vector3i.DOWN)!=AIR and water_region(q):
+				candidates[q]=true
+	for q: Vector3i in candidates:
+		var adjacent:=0
+		for direction in horizontal:
+			if primary.has(q+direction): adjacent+=1
+		if adjacent>=2:
+			renewable_water_sources[q]=true
+			next_water[q]=true
+			levels[q]=0
+			queue.append(q)
 	var i := 0
 	while i<queue.size():
 		var p: Vector3i=queue[i]
@@ -1344,7 +1364,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.53"
+	title.text="Clareira Voxel 0.1.54"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1945,7 +1965,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.53"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.54"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2791,7 +2811,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.53 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.54 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % sword_durability[0]
