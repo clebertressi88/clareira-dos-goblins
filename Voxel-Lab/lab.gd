@@ -36,6 +36,8 @@ var changes: Dictionary = {}
 var chunks: Dictionary = {}
 var feature_blocks: Dictionary = {}
 var tree_records: Dictionary = {}
+var leaf_tree_owner: Dictionary = {}
+var trunk_tree_owner: Dictionary = {}
 var suppressed_trees: Dictionary = {}
 var dynamic_trees: Dictionary = {}
 var decay_queue: Array[Vector3i] = []
@@ -184,6 +186,8 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false) ->
 	for y in range(base,base+tall):
 		var p := Vector3i(pos.x,y,pos.y)
 		feature_blocks[p]=WOOD
+		trunk_tree_owner[p]=pos
+		leaf_tree_owner.erase(p)
 		if clear_old_air and int(changes.get(p,-1))==AIR: changes.erase(p)
 		trunks.append(p)
 	for dy in range(-1,2):
@@ -195,6 +199,8 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false) ->
 				if edge==3 and absi(hash(p))%5==0: continue
 				if (not feature_blocks.has(p) or (planted and solid_at(p)==AIR)) and (planted or p.y>height_at(p.x,p.z)):
 					feature_blocks[p]=LEAVES
+					leaf_tree_owner[p]=pos
+					trunk_tree_owner.erase(p)
 					if clear_old_air and int(changes.get(p,-1))==AIR: changes.erase(p)
 					leaves.append(p)
 	tree_records[pos]={"trunks":trunks,"leaves":leaves}
@@ -214,13 +220,30 @@ func ensure_dynamic_tree(key: Vector2i) -> void:
 	dynamic_trees[key]=pos
 	add_tree(pos)
 
-func queue_tree_decay(pos: Vector2i) -> void:
-	if not tree_records.has(pos): return
+func tree_has_live_trunk(pos: Vector2i) -> bool:
+	if not tree_records.has(pos): return false
 	var record: Dictionary=tree_records[pos]
 	for p: Vector3i in record["trunks"]:
-		if block_at(p)==WOOD: return
+		if trunk_tree_owner.get(p)==pos and block_at(p)==WOOD: return true
+	return false
+
+func remove_tree_record(pos: Vector2i) -> void:
+	var record: Dictionary=tree_records.get(pos,{})
+	for p: Vector3i in record.get("trunks",[]):
+		if trunk_tree_owner.get(p)==pos:
+			trunk_tree_owner.erase(p)
+			feature_blocks.erase(p)
+	for p: Vector3i in record.get("leaves",[]):
+		if leaf_tree_owner.get(p)==pos:
+			leaf_tree_owner.erase(p)
+			feature_blocks.erase(p)
+	tree_records.erase(pos)
+
+func queue_tree_decay(pos: Vector2i) -> void:
+	if not tree_records.has(pos) or tree_has_live_trunk(pos): return
+	var record: Dictionary=tree_records[pos]
 	for p: Vector3i in record["leaves"]:
-		if not changes.has(p) and not decay_marked.has(p):
+		if leaf_tree_owner.get(p)==pos and not changes.has(p) and not decay_marked.has(p):
 			decay_marked[p]=true
 			decay_queue.append(p)
 
@@ -442,10 +465,7 @@ func advance_plantings(dt: float) -> void:
 		if float(plantings[p])>0.0 or not tree_space_clear(p): continue
 		var pos:=Vector2i(p.x,p.z)
 		if tree_records.has(pos):
-			var old: Dictionary=tree_records[pos]
-			for old_p: Vector3i in old["trunks"]: feature_blocks.erase(old_p)
-			for old_p: Vector3i in old["leaves"]: feature_blocks.erase(old_p)
-			tree_records.erase(pos)
+			remove_tree_record(pos)
 		planted_origins[pos]=p.y
 		add_tree(pos,p.y,true)
 		var dirty: Dictionary={}
@@ -479,6 +499,9 @@ func advance_decay(dt: float) -> void:
 	decay_timer=0
 	var p: Vector3i=decay_queue.pop_front()
 	decay_marked.erase(p)
+	if not leaf_tree_owner.has(p): return
+	var owner: Vector2i=leaf_tree_owner[p]
+	if tree_has_live_trunk(owner): return
 	if not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES:
 		changes[p]=AIR
 		maybe_drop_apple(p)
@@ -753,10 +776,7 @@ func unload_sector(key: Vector2i) -> void:
 		water_meshes.erase(key)
 	if dynamic_trees.has(key):
 		var pos: Vector2i=dynamic_trees[key]
-		var record: Dictionary=tree_records.get(pos,{})
-		for p: Vector3i in record.get("trunks",[]): feature_blocks.erase(p)
-		for p: Vector3i in record.get("leaves",[]): feature_blocks.erase(p)
-		tree_records.erase(pos)
+		if not planted_origins.has(pos): remove_tree_record(pos)
 		dynamic_trees.erase(key)
 
 func refresh_stream(center: Vector2i) -> void:
@@ -877,7 +897,7 @@ func dig_block(p: Vector3i) -> int:
 		GRASS: grass_count+=1
 		WOOD:
 			wood_count+=1
-			for pos: Vector2i in tree_records.keys(): queue_tree_decay(pos)
+			if trunk_tree_owner.has(p): queue_tree_decay(trunk_tree_owner[p])
 		LEAVES: leaf_count+=1
 	return kind
 
@@ -1064,7 +1084,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.42"
+	title.text="Clareira Voxel 0.1.43"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1451,7 +1471,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.42"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.43"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1890,7 +1910,7 @@ func advance_goblin(dt: float) -> void:
 		return
 	if advance_goblin_swim(dt): return
 	var distance:=goblin.position.distance_to(player.position)
-	goblin_chasing=distance<10.0
+	goblin_chasing=distance<20.0
 	if goblin_chasing and goblin_clear_attack():
 		var facing:=player.position-goblin.position
 		goblin.rotation.y=lerp_angle(goblin.rotation.y,atan2(facing.x,facing.z),minf(1.,dt*12.))
@@ -2152,7 +2172,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.42 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.43 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
