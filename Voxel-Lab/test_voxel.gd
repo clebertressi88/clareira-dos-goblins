@@ -326,6 +326,16 @@ func _run() -> void:
 		printerr("VOXEL FAIL: plant sapling")
 		quit(1)
 		return
+	game.call("advance_plantings",.01)
+	var planted_visual: Node3D=game.get("sapling_nodes")[sprout_cell]
+	if planted_visual.get_child_count()!=1 or not game.call("break_sapling",sprout_cell) or int(game.get("sapling_count"))!=1 or game.call("block_at",sprout_cell+Vector3i.DOWN)!=2:
+		printerr("VOXEL FAIL: sapling selection and break without soil damage")
+		quit(1)
+		return
+	if not game.call("plant_sapling",sprout_cell):
+		printerr("VOXEL FAIL: replant recovered sapling")
+		quit(1)
+		return
 	game.call("advance_plantings",26.0)
 	if game.call("block_at",sprout_cell)!=5 or not game.get("planted_origins").has(Vector2i(12,12)):
 		printerr("VOXEL FAIL: grow planted tree")
