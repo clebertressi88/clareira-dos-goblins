@@ -212,6 +212,15 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
+	elif item==37 and amount>0:
+		var p:=center+Vector2(0,-3)
+		draw_rect(Rect2(p+Vector2(-21,3),Vector2(42,9)),Color("#9b693f"))
+		draw_rect(Rect2(p+Vector2(-19,-10),Vector2(38,15)),Color("#b84953"))
+		draw_rect(Rect2(p+Vector2(8,-10),Vector2(11,12)),Color("#efdfcb"))
+		draw_rect(Rect2(p+Vector2(-19,11),Vector2(5,7)),Color("#69492b"))
+		draw_rect(Rect2(p+Vector2(14,11),Vector2(5,7)),Color("#69492b"))
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Cama",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==36 and amount>0:
 		var p:=center+Vector2(0,-1)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,8),p+Vector2(-14,-14),p+Vector2(3,-21),p+Vector2(19,-9),p+Vector2(16,15),p+Vector2(-5,20)]),Color("#393633"))
@@ -248,6 +257,37 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 				draw_colored_polygon(PackedVector2Array([p+Vector2(-21,18),p+Vector2(21,18),p+Vector2(21,-20),p+Vector2(1,-20),p+Vector2(1,-1),p+Vector2(-21,-1)]),wood)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+
+	elif item>=50 and item<=56 and amount>0:
+		var p:=center+Vector2(0,-1)
+		var steel:=Color("#a9b7bf")
+		var edge:=Color("#586c77")
+		var timber:=Color("#ab824e")
+		match item:
+			50:
+				draw_rect(Rect2(p+Vector2(-19,-20),Vector2(38,20)),steel)
+				for side: float in [-1.0,1.0]: draw_rect(Rect2(p+Vector2(13*side-5,-4),Vector2(10,14)),edge)
+				draw_rect(Rect2(p+Vector2(-13,-8),Vector2(26,6)),edge)
+			51:
+				draw_colored_polygon(PackedVector2Array([p+Vector2(-24,-20),p+Vector2(-10,-23),p+Vector2(0,-15),p+Vector2(10,-23),p+Vector2(24,-20),p+Vector2(16,-3),p+Vector2(12,19),p+Vector2(-12,19),p+Vector2(-16,-3)]),steel)
+				draw_line(p+Vector2(-12,10),p+Vector2(12,10),edge,3)
+			52,53:
+				for side: float in [-1.0,1.0]:
+					draw_rect(Rect2(p+Vector2(side*10-7,-17 if item==52 else -6),Vector2(14,35 if item==52 else 24)),steel)
+					if item==53: draw_rect(Rect2(p+Vector2(side*10-8,12),Vector2(16,8)),edge)
+				if item==52: draw_rect(Rect2(p+Vector2(-17,-20),Vector2(34,8)),edge)
+			54:
+				draw_colored_polygon(PackedVector2Array([p+Vector2(-20,-22),p+Vector2(20,-22),p+Vector2(17,6),p+Vector2(0,22),p+Vector2(-17,6)]),edge)
+				draw_colored_polygon(PackedVector2Array([p+Vector2(-15,-17),p+Vector2(15,-17),p+Vector2(12,4),p+Vector2(0,15),p+Vector2(-12,4)]),timber)
+				draw_circle(p,6,steel)
+			55:
+				draw_polyline(PackedVector2Array([p+Vector2(-12,-22),p+Vector2(8,-14),p+Vector2(18,0),p+Vector2(8,14),p+Vector2(-12,22)]),timber,6,true)
+				draw_line(p+Vector2(-12,-22),p+Vector2(-12,22),Color("#d6cbac"),2)
+			56:
+				draw_line(p+Vector2(-15,18),p+Vector2(15,-18),timber,4,true)
+				draw_colored_polygon(PackedVector2Array([p+Vector2(8,-17),p+Vector2(20,-24),p+Vector2(16,-12)]),steel)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),["Capacete","Peitoral","Calças","Botas","Escudo","Arco","Flechas"][item-50],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item in [16,23] and amount>0:
 		var p:=center+Vector2(0,-1)
