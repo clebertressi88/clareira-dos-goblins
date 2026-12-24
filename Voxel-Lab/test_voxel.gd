@@ -62,6 +62,20 @@ func _run() -> void:
 		return
 	game.set("stone_count",0)
 	print("GOBLIN OK: imported mesh, colors, movement, combat and occupied block protection")
+	if not is_equal_approx(float(game.call("daylight_factor",0.0)),1.0) or float(game.call("daylight_factor",1300.0))>.1 or not is_equal_approx(float(game.call("daylight_factor",1600.0)),1.0):
+		printerr("VOXEL FAIL: day night durations")
+		quit(1)
+		return
+	game.set("day_clock",1300.0)
+	game.call("apply_daylight")
+	var day_env: Environment=game.get("day_environment")
+	if day_env.ambient_light_energy>.3 or not String(game.call("day_label")).begins_with("Noite"):
+		printerr("VOXEL FAIL: nighttime lighting")
+		quit(1)
+		return
+	game.set("day_clock",0.0)
+	game.call("apply_daylight")
+	print("DAY CYCLE OK: 1200s day and 400s night")
 	var chunks: Dictionary = game.get("chunks")
 	if chunks.size()!=49:
 		printerr("VOXEL FAIL: chunk count")
