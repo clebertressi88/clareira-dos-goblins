@@ -52,7 +52,8 @@ var custom_water_sources: Dictionary={}
 var renewable_water_sources: Dictionary={}
 var removed_water_sources: Dictionary={}
 var custom_water_columns: Dictionary={}
-var dropped_bucket_mesh:=CylinderMesh.new()
+var dropped_bucket_mesh: ArrayMesh
+var dropped_full_bucket_mesh: ArrayMesh
 var empty_bucket_mat:=StandardMaterial3D.new()
 var full_bucket_mat:=StandardMaterial3D.new()
 var plank_count := 0
@@ -380,16 +381,66 @@ func drop_selected() -> bool:
 	hud_update()
 	return true
 
+func bucket_ring(angle: float,radius: float,y: float) -> Vector3:
+	return Vector3(cos(angle)*radius,y,sin(angle)*radius)
+
+func bucket_quad(st: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,d: Vector3,color: Color) -> void:
+	sprout_triangle(st,a,b,c,color)
+	sprout_triangle(st,a,c,d,color)
+
+func make_bucket_mesh(full: bool) -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(12):
+		var a:=float(i)*TAU/12.0
+		var b:=float(i+1)*TAU/12.0
+		var wood:=Color("#bd9161").darkened(float(i%3)*.055)
+		var bottom_a:=bucket_ring(a,.115,-.13)
+		var bottom_b:=bucket_ring(b,.115,-.13)
+		var top_a:=bucket_ring(a,.165,.125)
+		var top_b:=bucket_ring(b,.165,.125)
+		bucket_quad(st,bottom_a,bottom_b,top_b,top_a,wood)
+		# Two slim bindings and a thick upper rim.
+		for ring in [-.085,.065]:
+			var y:=float(ring)
+			var radius:=lerpf(.115,.165,(y+.13)/.255)+.004
+			bucket_quad(st,bucket_ring(a,radius,y),bucket_ring(b,radius,y),bucket_ring(b,radius+.004,y+.018),bucket_ring(a,radius+.004,y+.018),Color("#594536"))
+		var inner_a:=bucket_ring(a,.143,.125)
+		var inner_b:=bucket_ring(b,.143,.125)
+		bucket_quad(st,top_a,top_b,inner_b,inner_a,Color("#775737"))
+		var inside_a:=bucket_ring(a,.096,-.104)
+		var inside_b:=bucket_ring(b,.096,-.104)
+		bucket_quad(st,inner_a,inner_b,inside_b,inside_a,Color("#745436"))
+		sprout_triangle(st,Vector3(0,-.104,0),inside_b,inside_a,Color("#8d6845"))
+		sprout_triangle(st,Vector3(0,-.13,0),bottom_a,bottom_b,Color("#765236"))
+		if full:
+			sprout_triangle(st,Vector3(0,.102,0),bucket_ring(a,.138,.102),bucket_ring(b,.138,.102),Color("#4ba8d3").lightened(float(i%2)*.08))
+	# Rounded metal handle, single grouped mesh.
+	for i in range(12):
+		var a:=float(i)*PI/12.0
+		var b:=float(i+1)*PI/12.0
+		var pa:=Vector3(cos(a)*.17,.105+sin(a)*.17,0)
+		var pb:=Vector3(cos(b)*.17,.105+sin(b)*.17,0)
+		var na:=Vector3(cos(a),sin(a),0)*.011
+		var nb:=Vector3(cos(b),sin(b),0)*.011
+		var z:=Vector3(0,0,.01)
+		bucket_quad(st,pa-na-z,pb-nb-z,pb+nb-z,pa+na-z,Color("#6b7273"))
+		bucket_quad(st,pa-na+z,pa+na+z,pb+nb+z,pb-nb+z,Color("#a6a7a0"))
+		bucket_quad(st,pa+na-z,pb+nb-z,pb+nb+z,pa+na+z,Color("#858784"))
+		bucket_quad(st,pa-na-z,pa-na+z,pb-nb+z,pb-nb-z,Color("#565e60"))
+	st.generate_normals()
+	return st.commit()
+
 func prepare_dropped_blocks() -> void:
 	dropped_block_mesh.size=Vector3(.32,.32,.32)
 	dropped_stick_mesh.size=Vector3(.075,.39,.075)
 	dropped_stick_material.albedo_color=Color("#9a6f43")
-	dropped_bucket_mesh.top_radius=.17
-	dropped_bucket_mesh.bottom_radius=.12
-	dropped_bucket_mesh.height=.25
-	dropped_bucket_mesh.radial_segments=10
-	empty_bucket_mat.albedo_color=Color("#ab8253")
-	full_bucket_mat.albedo_color=Color("#3e92bd")
+	dropped_bucket_mesh=make_bucket_mesh(false)
+	dropped_full_bucket_mesh=make_bucket_mesh(true)
+	for mat in [empty_bucket_mat,full_bucket_mat]:
+		mat.vertex_color_use_as_albedo=true
+		mat.cull_mode=BaseMaterial3D.CULL_DISABLED
+		mat.roughness=.85
 	dropped_club_mesh.top_radius=.095
 	dropped_club_mesh.bottom_radius=.035
 	dropped_club_mesh.height=.54
@@ -520,7 +571,7 @@ func update_apples(dt: float) -> void:
 				node.material_override=dropped_club_material
 				node.rotation.z=PI/2.0
 			elif kind in [ITEM_BUCKET,ITEM_WATER_BUCKET]:
-				node.mesh=dropped_bucket_mesh
+				node.mesh=dropped_full_bucket_mesh if kind==ITEM_WATER_BUCKET else dropped_bucket_mesh
 				node.material_override=full_bucket_mat if kind==ITEM_WATER_BUCKET else empty_bucket_mat
 			else:
 				node.mesh=dropped_block_mesh
@@ -1364,7 +1415,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.54"
+	title.text="Clareira Voxel 0.1.55"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1965,7 +2016,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.54"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.55"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2811,7 +2862,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.54 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.55 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % sword_durability[0]
