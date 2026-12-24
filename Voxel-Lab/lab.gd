@@ -38,6 +38,7 @@ var mesh_ms := 0.0
 var hit_text := ""
 var hud_timer := 0.0
 var selected := GRASS
+var target_text := "—"
 var hotbar: Control
 const HOTBAR = preload("res://hotbar.gd")
 var pause_panel: PanelContainer
@@ -118,8 +119,8 @@ func build_sector(key: Vector2i) -> void:
 					st.set_normal(normal)
 					for index in [0,2,1,0,3,2]:
 						var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
-						var tex_u := (float(texture_kind-1)*16.0+0.5+uv[index].x*15.0)/80.0
-						var tex_v := (0.5+uv[index].y*15.0)/16.0
+						var tex_u := (float(texture_kind-1)*32.0+0.5+uv[index].x*31.0)/160.0
+						var tex_v := (0.5+uv[index].y*31.0)/32.0
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
 					faces+=1
@@ -177,22 +178,58 @@ func place_block(p: Vector3i, kind: int) -> bool:
 	return true
 
 func make_texture() -> ImageTexture:
-	var img := Image.create(80,16,false,Image.FORMAT_RGB8)
-	for k in range(5):
-		for y in range(16):
-			for x in range(16):
-				var tex_kind: int = k+1
-				if k==4:
-					# Same dirt pixels on the side, with a distinct thin grassy cap.
-					tex_kind=GRASS if y<(3 if x%3==0 else 2) else DIRT
-				var seed_index := tex_kind-1
-				var v := 0.78+float(absi(hash(Vector3i(x,y,seed_index)))%23)*.01
-				if tex_kind==GRASS and (x+y*3)%7==0: v*=.8
-				if tex_kind==DIRT and (x*3+y)%11==0: v*=.74
-				if tex_kind==STONE and (x+2*y)%9==0: v*=.81
-				var base: Color = COLORS[tex_kind]
-				img.set_pixel(k*16+x,y,base*Color(v,v,v,1.0))
-	return ImageTexture.create_from_image(img)
+	var atlas := Image.create(160,32,false,Image.FORMAT_RGB8)
+	var tiles: Array[Image] = []
+	for k in range(4):
+		var tile := Image.create(32,32,false,Image.FORMAT_RGB8)
+		for y in range(32):
+			for x in range(32):
+				var v := 0.82+float(absi(hash(Vector3i(x,y,k)))%19)*.01
+				var base: Color = COLORS[k+1]
+				if k==0: base=Color("#93b96c")
+				elif k==1: base=Color("#876048")
+				tile.set_pixel(x,y,base*Color(v,v,v,1))
+		if k==0:
+			# Clearly shaped blades, rather than just a different hue.
+			for gy in range(4):
+				for gx in range(4):
+					var x := gx*8+3+absi(hash(Vector2i(gx,gy)))%2
+					var y := gy*8+5
+					var blade := Color("#344c29")
+					for d in range(4): tile.set_pixel(x,y-d,blade)
+					tile.set_pixel(x-1,y-2,blade)
+					tile.set_pixel(x-2,y-3,blade)
+					tile.set_pixel(x+1,y-1,blade)
+					tile.set_pixel(x+2,y-2,blade)
+					tile.set_pixel(x+1,y-3,Color("#d1de9a"))
+		elif k==1:
+			# Broad, rounded little soil grains. No upright grass shapes.
+			for gy in range(4):
+				for gx in range(4):
+					var x := gx*8+2+absi(hash(Vector2i(gx,gy)))%3
+					var y := gy*8+3
+					for dx in range(-2,3):
+						for dy in range(-1,2):
+							if absi(dx)+absi(dy)<=2:
+								tile.set_pixel(x+dx,y+dy,Color("#5a412f") if dy>0 else Color("#b38b70"))
+		tiles.append(tile)
+		atlas.blit_rect(tile,Rect2i(0,0,32,32),Vector2i(k*32,0))
+	# Sides: identical soil grains, capped by a narrow grassy edge.
+	atlas.blit_rect(tiles[1],Rect2i(0,0,32,32),Vector2i(128,0))
+	for x in range(32):
+		for y in range(5+(x%3)):
+			atlas.set_pixel(128+x,y,tiles[0].get_pixel(x,y))
+	return ImageTexture.create_from_image(atlas)
+
+func update_target() -> void:
+	var origin := camera.global_position
+	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	target_text="—"
+	if not hit.is_empty():
+		var point: Vector3=hit.position-hit.normal*.015
+		var kind := block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z)))
+		target_text=["—","Grama","Terra","Pedra","Base resistente"][kind]
 
 func make_menu(canvas: CanvasLayer) -> void:
 	var root := Control.new()
@@ -217,7 +254,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.4"
+	title.text="Clareira Voxel 0.1.5"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -297,7 +334,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.4"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.5"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -384,6 +421,7 @@ func _physics_process(dt: float) -> void:
 	hud_timer+=dt
 	if hud_timer>=.25:
 		hud_timer=0.0
+		update_target()
 		hud_update()
 
 func scroll_slot(slot: int, direction: int) -> int:
@@ -441,7 +479,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func hud_update() -> void:
 	if not is_instance_valid(hud):
 		return
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.4\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.5\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,target_text,hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
