@@ -5,10 +5,11 @@ const WALK_SPEED := 5.7
 const RUN_SPEED := 7.5
 const AIR_SPEED := 3.3
 const SIZE := 16
-const MIN_X := -32
-const MAX_X := 32
-const MIN_Z := -32
-const MAX_Z := 32
+const MIN_X := -100000
+const MAX_X := 100000
+const MIN_Z := -100000
+const MAX_Z := 100000
+const STREAM_RADIUS := 2
 const MIN_Y := -12
 const MAX_Y := 24
 const AIR := 0
@@ -32,6 +33,16 @@ const COLORS := [Color.TRANSPARENT,Color("#79984d"),Color("#94704c"),Color("#7f8
 var changes: Dictionary = {}
 var chunks: Dictionary = {}
 var feature_blocks: Dictionary = {}
+var tree_records: Dictionary = {}
+var dynamic_trees: Dictionary = {}
+var decay_queue: Array[Vector3i] = []
+var decay_marked: Dictionary = {}
+var decay_timer := 0.0
+var height_cache: Dictionary = {}
+var stream_queue: Array[Vector2i] = []
+var stream_center := Vector2i(999999,999999)
+var stream_timer := 0.0
+var water_overlay: ColorRect
 var water_meshes: Dictionary = {}
 var water_material := StandardMaterial3D.new()
 var material := StandardMaterial3D.new()
@@ -65,26 +76,73 @@ const SAVE_PATH := "user://voxel_lab_save.json"
 const UPDATER = preload("res://updater.gd")
 
 func height_at(x: int,z: int) -> int:
+	var p := Vector2i(x,z)
+	if height_cache.has(p): return int(height_cache[p])
 	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
 	var d := Vector2(x-POND.x,z-POND.y).length()
-	if d<2.7: return mini(natural,-3)
-	if d<4.8: return mini(natural,-1)
-	if d<6.0: return maxi(natural,0)
-	return natural
+	var result := natural
+	if d<2.7: result=mini(natural,-3)
+	elif d<4.8: result=mini(natural,-1)
+	elif d<6.0: result=maxi(natural,0)
+	if height_cache.size()>16000: height_cache.clear()
+	height_cache[p]=result
+	return result
+
+func add_tree(pos: Vector2i) -> void:
+	if tree_records.has(pos): return
+	var base := height_at(pos.x,pos.y)+1
+	var tall := 3+absi(hash(pos))%3
+	var trunks: Array[Vector3i] = []
+	var leaves: Array[Vector3i] = []
+	for y in range(base,base+tall):
+		var p := Vector3i(pos.x,y,pos.y)
+		feature_blocks[p]=WOOD
+		trunks.append(p)
+	for dy in range(-1,2):
+		for dz in range(-2,3):
+			for dx in range(-2,3):
+				var edge := absi(dx)+absi(dz)+absi(dy)
+				if edge>3: continue
+				var p := Vector3i(pos.x+dx,base+tall-1+dy,pos.y+dz)
+				if edge==3 and absi(hash(p))%5==0: continue
+				if not feature_blocks.has(p) and p.y>height_at(p.x,p.z):
+					feature_blocks[p]=LEAVES
+					leaves.append(p)
+	tree_records[pos]={"trunks":trunks,"leaves":leaves}
+	queue_tree_decay(pos)
 
 func make_trees() -> void:
 	for pos: Vector2i in [Vector2i(-6,5),Vector2i(8,6),Vector2i(16,0),Vector2i(-20,8),Vector2i(8,-15),Vector2i(-17,-14),Vector2i(18,15),Vector2i(-21,21)]:
-		var base := height_at(pos.x,pos.y)+1
-		var tall := 3+absi(hash(pos))%2
-		for y in range(base,base+tall):
-			feature_blocks[Vector3i(pos.x,y,pos.y)]=WOOD
-		for dy in range(-1,2):
-			for dz in range(-2,3):
-				for dx in range(-2,3):
-					if absi(dx)+absi(dz)+absi(dy)>3: continue
-					var p := Vector3i(pos.x+dx,base+tall-1+dy,pos.y+dz)
-					if not feature_blocks.has(p) and p.y>height_at(p.x,p.z):
-						feature_blocks[p]=LEAVES
+		add_tree(pos)
+
+func ensure_dynamic_tree(key: Vector2i) -> void:
+	if key.x>=-2 and key.x<2 and key.y>=-2 and key.y<2: return
+	if dynamic_trees.has(key): return
+	var h := absi(hash(key))
+	var pos := Vector2i(key.x*SIZE+4+h%8,key.y*SIZE+4+floori(float(h)/8.0)%8)
+	dynamic_trees[key]=pos
+	add_tree(pos)
+
+func queue_tree_decay(pos: Vector2i) -> void:
+	if not tree_records.has(pos): return
+	var record: Dictionary=tree_records[pos]
+	for p: Vector3i in record["trunks"]:
+		if block_at(p)==WOOD: return
+	for p: Vector3i in record["leaves"]:
+		if not changes.has(p) and not decay_marked.has(p):
+			decay_marked[p]=true
+			decay_queue.append(p)
+
+func advance_decay(dt: float) -> void:
+	if decay_queue.is_empty(): return
+	decay_timer+=dt
+	if decay_timer<.65: return
+	decay_timer=0
+	var p: Vector3i=decay_queue.pop_front()
+	decay_marked.erase(p)
+	if not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES:
+		changes[p]=AIR
+		rebuild_around(p)
 
 func selected_material() -> int:
 	return [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,AIR][selected]
@@ -115,6 +173,7 @@ func sector_at(p: Vector3i) -> Vector2i:
 	return Vector2i(floori(float(p.x)/SIZE),floori(float(p.z)/SIZE))
 
 func build_sector(key: Vector2i) -> void:
+	ensure_dynamic_tree(key)
 	var start := Time.get_ticks_usec()
 	var body: StaticBody3D
 	if chunks.has(key):
@@ -207,6 +266,54 @@ func build_sector(key: Vector2i) -> void:
 	mesh_ms=float(Time.get_ticks_usec()-start)/1000.0
 	body.set_meta("faces",faces)
 
+func unload_sector(key: Vector2i) -> void:
+	if chunks.has(key):
+		chunks[key].queue_free()
+		chunks.erase(key)
+	if water_meshes.has(key):
+		water_meshes[key].queue_free()
+		water_meshes.erase(key)
+	if dynamic_trees.has(key):
+		var pos: Vector2i=dynamic_trees[key]
+		var record: Dictionary=tree_records.get(pos,{})
+		for p: Vector3i in record.get("trunks",[]): feature_blocks.erase(p)
+		for p: Vector3i in record.get("leaves",[]): feature_blocks.erase(p)
+		tree_records.erase(pos)
+		dynamic_trees.erase(key)
+
+func refresh_stream(center: Vector2i) -> void:
+	if center==stream_center: return
+	stream_center=center
+	stream_queue.clear()
+	for key: Vector2i in chunks.keys():
+		if maxi(absi(key.x-center.x),absi(key.y-center.y))>STREAM_RADIUS:
+			unload_sector(key)
+	for z in range(center.y-STREAM_RADIUS,center.y+STREAM_RADIUS+1):
+		for x in range(center.x-STREAM_RADIUS,center.x+STREAM_RADIUS+1):
+			var key:=Vector2i(x,z)
+			if x*SIZE<MIN_X or x*SIZE>=MAX_X or z*SIZE<MIN_Z or z*SIZE>=MAX_Z: continue
+			if not chunks.has(key): stream_queue.append(key)
+	stream_queue.sort_custom(func(a: Vector2i,b: Vector2i): return a.distance_squared_to(center)<b.distance_squared_to(center))
+
+func ensure_near(pos: Vector3) -> void:
+	var center := sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
+	refresh_stream(center)
+	for z in range(center.y-1,center.y+2):
+		for x in range(center.x-1,center.x+2):
+			var key:=Vector2i(x,z)
+			if not chunks.has(key): build_sector(key)
+			stream_queue.erase(key)
+
+func stream_step(dt: float) -> void:
+	var center := sector_at(Vector3i(floori(player.position.x),0,floori(player.position.z)))
+	refresh_stream(center)
+	if stream_queue.is_empty(): return
+	stream_timer+=dt
+	if stream_timer<.08: return
+	stream_timer=0.0
+	var key: Vector2i=stream_queue.pop_front()
+	if not chunks.has(key): build_sector(key)
+
 func rebuild_around(p: Vector3i) -> void:
 	var keys: Dictionary = {sector_at(p):true}
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
@@ -224,7 +331,9 @@ func dig_block(p: Vector3i) -> int:
 		DIRT: dirt_count+=1
 		STONE: stone_count+=1
 		GRASS: grass_count+=1
-		WOOD: wood_count+=1
+		WOOD:
+			wood_count+=1
+			for pos: Vector2i in tree_records.keys(): queue_tree_decay(pos)
 		LEAVES: leaf_count+=1
 	return kind
 
@@ -295,8 +404,9 @@ func make_texture() -> ImageTexture:
 				var base:=Color("#916337") if k==5 else Color("#63864d")
 				var r := float(absi(hash(Vector3i(x,y,k)))%21)/20.0
 				var v:=.82+r*.18
-				if k==5 and (x*7)%13<3: v*=.72
-				if k==6 and organic.get_noise_2d(x*2.0,y*2.0)>.25: v+=.09
+				if k==5 and organic.get_noise_2d(x*1.1,y*.18)>.15: v*=.75
+				if k==6:
+					v+=organic.get_noise_2d(x*1.7,y*1.7)*.22
 				atlas.set_pixel(k*32+x,y,base*Color(v,v,v,1))
 	# One-pixel perimeter and a subtle inner highlight; no extra mesh geometry.
 	for k in range(7):
@@ -340,6 +450,7 @@ func safe_spawn() -> Vector3:
 
 func recover_player() -> void:
 	player.position=safe_spawn()
+	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
 	set_menu(false)
 	hit_text="Você voltou a um local seguro."
@@ -367,7 +478,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.12"
+	title.text="Clareira Voxel 0.1.13"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -434,6 +545,7 @@ func execute_command(raw: String) -> String:
 	if parts.is_empty(): return "Digite /tp X Y Z ou /spawn"
 	if parts[0].to_lower()=="/spawn" and parts.size()==1:
 		player.position=safe_spawn()
+		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 		return ""
 	if parts[0].to_lower()!="/tp" or parts.size()!=4:
@@ -446,9 +558,11 @@ func execute_command(raw: String) -> String:
 	if x<MIN_X or x>=MAX_X or z<MIN_Z or z>=MAX_Z or y<=MIN_Y or y>MAX_Y+1:
 		return "Destino fora do mapa."
 	var p := Vector3i(x,y,z)
+	ensure_dynamic_tree(sector_at(p))
 	if block_at(p)!=AIR or block_at(p+Vector3i.UP)!=AIR:
 		return "Destino ocupado por blocos. Escolha outro Y ou use /spawn."
 	player.position=Vector3(x+.5,y+.05,z+.5)
+	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
 	return ""
 
@@ -521,7 +635,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.12"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.13"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -530,6 +644,7 @@ func _ready() -> void:
 	water_material.albedo_color=Color(.22,.52,.72,.68)
 	water_material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
 	water_material.roughness=.35
+	water_material.cull_mode=BaseMaterial3D.CULL_DISABLED
 	material.roughness=1.0
 	var environment := Environment.new()
 	environment.background_mode=Environment.BG_COLOR
@@ -537,6 +652,9 @@ func _ready() -> void:
 	environment.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
 	environment.ambient_light_color=Color("#d6e5d9")
 	environment.ambient_light_energy=.75
+	environment.fog_enabled=true
+	environment.fog_light_color=environment.background_color
+	environment.fog_density=.055
 	var world := WorldEnvironment.new()
 	world.environment=environment
 	add_child(world)
@@ -544,9 +662,10 @@ func _ready() -> void:
 	sun.rotation_degrees=Vector3(-50,-35,0)
 	sun.shadow_enabled=false
 	add_child(sun)
-	for z in range(-2,2):
-		for x in range(-2,2):
-			build_sector(Vector2i(x,z))
+	refresh_stream(Vector2i.ZERO)
+	while not stream_queue.is_empty():
+		var key: Vector2i=stream_queue.pop_front()
+		build_sector(key)
 	player=CharacterBody3D.new()
 	player.name="Player"
 	var collision := CollisionShape3D.new()
@@ -565,6 +684,11 @@ func _ready() -> void:
 	player.position=safe_spawn()
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
+	water_overlay=ColorRect.new()
+	canvas.add_child(water_overlay)
+	water_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	water_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	water_overlay.color=Color(.04,.24,.45,0)
 	hud=Label.new()
 	hud.position=Vector2(15,12)
 	hud.add_theme_font_size_override("font_size",20)
@@ -611,8 +735,14 @@ func _physics_process(dt: float) -> void:
 	else:
 		player.velocity.y=-.05
 	player.move_and_slide()
+	var head_under := in_water(camera.global_position)
+	if is_instance_valid(water_overlay):
+		water_overlay.color=Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0)
+	stream_step(dt)
+	advance_decay(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
+		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
 	hud_timer+=dt
 	if hud_timer>=.25:
@@ -683,7 +813,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.12\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.13\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
