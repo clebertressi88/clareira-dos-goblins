@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.68" or game.get_window().title!="Reino Goblin 0.1.68" or menu_title.text!="Reino Goblin 0.1.68" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.68") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.69" or game.get_window().title!="Reino Goblin 0.1.69" or menu_title.text!="Reino Goblin 0.1.69" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.69") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
