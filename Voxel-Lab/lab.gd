@@ -1045,7 +1045,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.35"
+	title.text="Clareira Voxel 0.1.36"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -1401,7 +1401,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.35"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.36"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1599,6 +1599,23 @@ func setup_goblin() -> void:
 		goblin_legs.append(model.find_child("Perna_"+suffix,true,false) as Node3D)
 		goblin_elbows.append(model.find_child("Cotovelo_"+suffix,true,false) as Node3D)
 		goblin_knees.append(model.find_child("Joelho_"+suffix,true,false) as Node3D)
+	if is_instance_valid(goblin_elbows[1]):
+		var club:=MeshInstance3D.new()
+		club.name="Porrete"
+		var wood_mesh:=CylinderMesh.new()
+		wood_mesh.top_radius=.078
+		wood_mesh.bottom_radius=.034
+		wood_mesh.height=.47
+		wood_mesh.radial_segments=7
+		wood_mesh.rings=1
+		club.mesh=wood_mesh
+		var wood_mat:=StandardMaterial3D.new()
+		wood_mat.albedo_color=Color("#795332")
+		wood_mat.roughness=1.0
+		club.material_override=wood_mat
+		club.position=Vector3(.03,-.25,.20)
+		club.rotation.x=PI/2.0
+		goblin_elbows[1].add_child(club)
 	add_child(goblin)
 	goblin.position=goblin_spawn()
 	goblin_target=goblin.position
@@ -1931,7 +1948,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.35\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.36\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		var slot_counts:=PackedInt32Array()
