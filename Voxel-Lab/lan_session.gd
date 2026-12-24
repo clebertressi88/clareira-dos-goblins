@@ -1,10 +1,12 @@
 extends Node
-# Private, host-authoritative two-player LAN. No UPnP, relay or solo save access.
+# Private, host-authoritative LAN for eight players (host + seven guests). No UPnP, relay or solo save access.
 const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 2
+const PROTOCOL := 3
+const MAX_PLAYERS := 8
+const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
 const ITEMS := STORE.ITEMS
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
@@ -34,6 +36,11 @@ var world_id := ""
 var generation := 0
 var profiles: Dictionary = {}
 var participants: Dictionary = {}
+var participant_slots: Dictionary = {}
+var participant_names: Dictionary = {}
+var device_nickname := ""
+var local_slot := 0
+var local_label := ""
 var pending_peers: Dictionary = {}
 var save_failed := false
 var loaded_ok := false
@@ -57,12 +64,13 @@ static func local_addresses() -> PackedStringArray:
 		if private_address(address) and not address.begins_with("127."): result.append(address)
 	return result
 
-func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host_save: String=HOST_SAVE, device_save: String=DEVICE_SAVE) -> bool:
+func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host_save: String=HOST_SAVE, device_save: String=DEVICE_SAVE,nickname: String="") -> bool:
 	game=world
 	hosting=host
 	pvp=allow_pvp if host else false
 	world_path=host_save
 	identity_path=device_save
+	device_nickname=STORE.clean_name(nickname)
 	if not private_address(address):
 		status="LAN: endereço IPv4 privado inválido."
 		return false
@@ -92,6 +100,10 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			profiles["host"]=game.lan_capture_profile()
 			profiles["host"]["inventory"]=[]
 		participants[1]="host"
+		participant_slots[1]=1
+		participant_names[1]="Anfitrião"
+		local_slot=1
+		local_label=_slot_label(1,"Anfitrião")
 		inventories[1]=STORE.inventory_from_rows(profiles["host"]["inventory"])
 		game.lan_restore_profile(profiles["host"])
 		positions[1]=game.player.position
@@ -122,7 +134,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	var error: Error
 	if host:
 		peer.set_bind_ip(address)
-		error=peer.create_server(PORT,1)
+		error=peer.create_server(PORT,MAX_PLAYERS-1)
 	else:
 		error=peer.create_client(address,PORT)
 	if error!=OK:
@@ -131,11 +143,11 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	multiplayer.multiplayer_peer=peer
 	if host:
 		ready_for_play=true
-		status="LAN: mundo %s em %s:%d | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,"ligado" if pvp else "desligado"]
+		status="LAN: mundo %s em %s:%d | 1/%d jogadores | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,MAX_PLAYERS,"ligado" if pvp else "desligado"]
 		discovery=DISCOVERY.new()
 		add_child(discovery)
 		discovery.call("start_advertising",address,pvp)
-		discovery.call("set_available",true)
+		_refresh_capacity()
 	else:
 		status="LAN: conectando a %s:%d" % [address,PORT]
 	return true
@@ -150,6 +162,8 @@ func _capture_host() -> void:
 	if not participants.has(1): return
 	var record: Dictionary=game.lan_capture_profile()
 	record["inventory"]=STORE.inventory_rows(inventories[1])
+	record["display_name"]="Anfitrião"
+	record["preferred_slot"]=1
 	if STORE.valid_profile(record): profiles["host"]=record
 	positions[1]=game.player.position
 	rotations[1]=game.player.rotation.y
@@ -201,7 +215,7 @@ func _leave_ack(ok: bool) -> void:
 
 func _connected() -> void:
 	status="LAN: conectando perfil e sincronizando terreno."
-	_hello.rpc_id(1,PROTOCOL,device_identity)
+	_hello.rpc_id(1,PROTOCOL,device_identity,device_nickname)
 
 func _failed() -> void:
 	ready_for_play=false
@@ -211,15 +225,42 @@ func _failed() -> void:
 		if is_instance_valid(avatar): avatar.queue_free()
 	avatars.clear()
 
+func _refresh_capacity() -> void:
+	if not is_instance_valid(discovery): return
+	var occupied:=participants.size()+pending_peers.size()
+	discovery.call("set_available",ready_for_play and occupied<MAX_PLAYERS,mini(MAX_PLAYERS,occupied),MAX_PLAYERS)
+
+func _host_count_status() -> void:
+	if not save_failed:
+		status="LAN: %d/%d jogadores | PvP %s" % [participants.size(),MAX_PLAYERS,"ligado" if pvp else "desligado"]
+
+func _allocate_slot(preferred: int=0) -> int:
+	if preferred>=2 and preferred<=MAX_PLAYERS and preferred not in participant_slots.values(): return preferred
+	for slot in range(2,MAX_PLAYERS+1):
+		if slot not in participant_slots.values(): return slot
+	return 0
+
+func _slot_label(slot: int,nickname: String) -> String:
+	if nickname.is_empty(): return "Jogador %d" % slot
+	return "%s · J%d" % [nickname,slot]
+
 func _peer_joined(id: int) -> void:
-	if multiplayer.is_server(): pending_peers[id]=Time.get_ticks_msec()
+	if not multiplayer.is_server(): return
+	if participants.size()+pending_peers.size()>=MAX_PLAYERS:
+		multiplayer.multiplayer_peer.disconnect_peer(id)
+		return
+	pending_peers[id]=Time.get_ticks_msec()
+	_refresh_capacity()
 
 @rpc("any_peer","call_remote","reliable")
-func _hello(protocol: int,identity: String) -> void:
+func _hello(protocol: int,identity: String,nickname: String) -> void:
 	if not multiplayer.is_server(): return
 	var id:=multiplayer.get_remote_sender_id()
 	if not pending_peers.has(id) or protocol!=PROTOCOL or not STORE.valid_token(identity) or identity in participants.values():
 		_reject.rpc_id(id,"LAN: versão incompatível ou identidade inválida.")
+		return
+	if participants.size()>=MAX_PLAYERS:
+		_reject.rpc_id(id,"LAN: partida cheia (8 jogadores).")
 		return
 	if not profiles.has(identity):
 		if profiles.size()>=STORE.MAX_PROFILES:
@@ -228,7 +269,17 @@ func _hello(protocol: int,identity: String) -> void:
 		var spawn: Vector3=game.safe_spawn()
 		profiles[identity]={"pose":[spawn.x,spawn.y,spawn.z,0.0,0.0],"health":100,"slots":STORE.DEFAULT_SLOTS.duplicate(),"selected":1,"inventory":[]}
 	var record: Dictionary=profiles[identity]
+	var slot:=_allocate_slot(int(record.get("preferred_slot",0)))
+	if slot==0:
+		_reject.rpc_id(id,"LAN: partida cheia.")
+		return
+	var clean:=STORE.clean_name(nickname)
+	if clean.is_empty(): clean=STORE.clean_name(str(record.get("display_name","")))
+	record["display_name"]=clean
+	record["preferred_slot"]=slot
 	participants[id]=identity
+	participant_slots[id]=slot
+	participant_names[id]=clean
 	inventories[id]=STORE.inventory_from_rows(record["inventory"])
 	var pose: Array=record["pose"]
 	positions[id]=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
@@ -247,7 +298,8 @@ func _hello(protocol: int,identity: String) -> void:
 	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell])])
 	_snapshot_crops.rpc_id(id,crops)
 	_snapshot_end.rpc_id(id,pvp,record,float(game.day_clock))
-	status="LAN: dois jogadores | PvP %s" % ("ligado" if pvp else "desligado")
+	_host_count_status()
+	_refresh_capacity()
 
 @rpc("authority","call_remote","reliable")
 func _reject(reason: String) -> void:
@@ -259,13 +311,17 @@ func _peer_left(id: int) -> void:
 	if had_profile: save_now()
 	pending_peers.erase(id)
 	participants.erase(id)
+	participant_slots.erase(id)
+	participant_names.erase(id)
 	inventories.erase(id)
 	positions.erase(id)
 	rotations.erase(id)
 	last_actions.erase(id)
 	last_hits.erase(id)
 	_remove_avatar(id)
-	if hosting and not save_failed: status="LAN: aguardando outro jogador (mundo salvo no host)."
+	if hosting:
+		_host_count_status()
+		_refresh_capacity()
 
 func _remove_avatar(id: int) -> void:
 	if avatars.has(id):
@@ -304,7 +360,7 @@ func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 func _process(dt: float) -> void:
 	if not is_instance_valid(game) or not is_instance_valid(game.player): return
 	if hosting:
-		if is_instance_valid(discovery): discovery.call("set_available",ready_for_play and participants.size()<2 and pending_peers.is_empty())
+		_refresh_capacity()
 		for id: int in pending_peers.keys():
 			if Time.get_ticks_msec()-int(pending_peers[id])>10000:
 				pending_peers.erase(id)
@@ -331,8 +387,10 @@ func _process(dt: float) -> void:
 		_capture_host()
 		var snapshot: Array=[]
 		for id: int in positions:
-			snapshot.append([id,positions[id],rotations.get(id,0.0)])
-			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)))
+			var slot: int=int(participant_slots.get(id,1))
+			var nickname: String=str(participant_names.get(id,""))
+			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname])
+			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname)
 		for id: int in participants:
 			if id!=1: _render_poses.rpc_id(id,snapshot,float(game.day_clock))
 	else:
@@ -345,7 +403,7 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
 	# A client can report movement, local fall damage, and hotbar selection.
 	# Inventory is never accepted from the client.
-	var trusted: Dictionary={"pose":record.get("pose",null),"health":record.get("health",null),"slots":record.get("slots",null),"selected":record.get("selected",null),"inventory":STORE.inventory_rows(inventories[id])}
+	var trusted: Dictionary={"pose":record.get("pose",null),"health":record.get("health",null),"slots":record.get("slots",null),"selected":record.get("selected",null),"inventory":STORE.inventory_rows(inventories[id]),"display_name":participant_names.get(id,""),"preferred_slot":participant_slots.get(id,0)}
 	if not STORE.valid_profile(trusted): return
 	var pose: Array=trusted["pose"]
 	var pos:=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
@@ -364,22 +422,28 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=3: continue
+		if not row is Array or row.size()!=5 or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		var id:=int(row[0])
-		if id==multiplayer.get_unique_id(): continue
+		if id==multiplayer.get_unique_id():
+			local_slot=int(row[3])
+			local_label=_slot_label(local_slot,str(row[4]))
+			continue
 		if row[1] is Vector3:
 			active[id]=true
-			_update_avatar(id,row[1],float(row[2]))
+			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]))
 	for id: int in avatars.keys():
 		if not active.has(id): _remove_avatar(id)
+	status="LAN: %d/%d jogadores | PvP %s | Você: %s" % [active.size()+1,MAX_PLAYERS,"ligado" if pvp else "desligado",local_label]
 
-func _update_avatar(id: int,pos: Vector3,yaw: float) -> void:
+func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) -> void:
 	var avatar: StaticBody3D
 	if not avatars.has(id):
 		avatar=StaticBody3D.new()
 		avatar.collision_layer=2
 		avatar.collision_mask=0
 		avatar.set_meta("lan_peer",id)
+		avatar.set_meta("lan_slot",slot)
+		avatar.set_meta("lan_label",_slot_label(slot,nickname))
 		var shape:=CapsuleShape3D.new()
 		shape.radius=.29
 		shape.height=1.65
@@ -394,11 +458,11 @@ func _update_avatar(id: int,pos: Vector3,yaw: float) -> void:
 		mesh.mesh=body_mesh
 		mesh.position.y=.825
 		var material:=StandardMaterial3D.new()
-		material.albedo_color=Color("#d28a37") if id==1 else Color("#497cc6")
+		material.albedo_color=SLOT_COLORS[clampi(slot-1,0,MAX_PLAYERS-1)]
 		mesh.material_override=material
 		avatar.add_child(mesh)
 		var tag:=Label3D.new()
-		tag.text="Anfitrião" if id==1 else "Jogador"
+		tag.text=_slot_label(slot,nickname)
 		tag.position.y=1.95
 		tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED
 		tag.font_size=32
