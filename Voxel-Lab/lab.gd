@@ -704,7 +704,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.19"
+	title.text="Clareira Voxel 0.1.20"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -872,7 +872,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.19"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.20"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -971,6 +971,10 @@ void fragment() {
 func movement_speed(running: bool) -> float:
 	return RUN_SPEED if running else WALK_SPEED
 
+func swim_vertical_target(rising: bool,fast_dive: bool) -> float:
+	if rising: return 3.5
+	return -4.0 if fast_dive else -2.0
+
 func _physics_process(dt: float) -> void:
 	if not is_instance_valid(player) or menu_open or command_open:
 		return
@@ -986,7 +990,8 @@ func _physics_process(dt: float) -> void:
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
 	if swimming:
-		player.velocity.y=3.5 if Input.is_physical_key_pressed(KEY_SPACE) else -.45
+		var target_y:=swim_vertical_target(Input.is_physical_key_pressed(KEY_SPACE),Input.is_physical_key_pressed(KEY_SHIFT))
+		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),target_y,dt*8.0)
 	elif not player.is_on_floor():
 		player.velocity.y-=12.0*dt
 	elif Input.is_physical_key_pressed(KEY_SPACE):
@@ -1096,7 +1101,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.19\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.20\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
