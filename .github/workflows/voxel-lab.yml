@@ -135,7 +135,7 @@ jobs:
           $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
           $null = Run-Godot '--headless --path Voxel-Lab --import'
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
-          if ($test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
+          if ($test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
           if ($craftAudit -notmatch 'CRAFT AUDIT: 44 recipe cases, 43 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
@@ -187,7 +187,7 @@ jobs:
           $tag = 'laboratorio-voxel-escavavel'
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - prototipo voxel escavavel 0.1.0' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Reino Goblin 0.1.66' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
             if ($LASTEXITCODE -ne 0) { throw 'Erro ao criar release.' }
           }
           $immutable = "Clareira-Voxel-Lab-Windows-$env:GITHUB_SHA.zip"
@@ -208,7 +208,7 @@ jobs:
           if (-not $asset -or $asset.state -ne 'uploaded' -or $asset.size -ne $size -or $asset.digest -ne $digest) { throw 'Asset imutavel inconsistente. Publicacao interrompida.' }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.65' --notes "Protótipo independente commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Reino Goblin 0.1.66' --notes "Reino Goblin commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
