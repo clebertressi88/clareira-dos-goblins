@@ -18,6 +18,13 @@ jobs:
         shell: powershell
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
       - name: Preparar Godot 4.7.2 Windows e export templates
         run: |
           $ErrorActionPreference = 'Stop'
@@ -51,6 +58,10 @@ jobs:
           } else {
             Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
             $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
             if (-not (Test-Path $godotExe)) {
               $archive = Join-Path $toolsDir 'godot.zip'
               Invoke-WebRequest -Uri "$base/Godot_v$version-stable_win64.exe.zip" -OutFile $archive
@@ -121,9 +132,25 @@ jobs:
             gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - prototipo voxel escavavel 0.1.0' --notes 'Laboratorio separado: terreno em camadas, escavacao, pedras e contador de FPS. Nao altera o jogo existente.'
             if ($LASTEXITCODE -ne 0) { throw 'Erro ao criar release.' }
           }
+          $immutable = "Clareira-Voxel-Lab-Windows-$env:GITHUB_SHA.zip"
+          Copy-Item Clareira-Voxel-Lab-Windows.zip $immutable
+          $size = (Get-Item -LiteralPath $immutable).Length
+          $digest = 'sha256:' + (Get-FileHash -LiteralPath $immutable -Algorithm SHA256).Hash.ToLowerInvariant()
+          function Get-ImmutableAsset {
+            $metadata = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
+            if ($LASTEXITCODE -ne 0) { throw 'Falha consultando assets da Release.' }
+            return (($metadata | ConvertFrom-Json).assets | Where-Object { $_.name -eq $immutable } | Select-Object -First 1)
+          }
+          $asset = Get-ImmutableAsset
+          if (-not $asset) {
+            gh release upload $tag $immutable
+            if ($LASTEXITCODE -ne 0) { throw 'Erro no upload imutavel.' }
+            $asset = Get-ImmutableAsset
+          }
+          if (-not $asset -or $asset.state -ne 'uploaded' -or $asset.size -ne $size -or $asset.digest -ne $digest) { throw 'Asset imutavel inconsistente. Publicacao interrompida.' }
           gh release upload $tag Clareira-Voxel-Lab-Windows.zip --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Erro no upload.' }
-          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.56' --notes "Protótipo independente commit $env:GITHUB_SHA. Sem alterar os mundos do jogo."
+          gh release edit $tag --title 'Clareira - prototipo voxel escavavel 0.1.57' --notes "Protótipo independente commit $env:GITHUB_SHA; asset $immutable. Sem alterar os mundos do jogo."
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
