@@ -346,6 +346,26 @@ func run() -> void:
 	if not check(first.game.inventory.get(49)==3 and not host_lan.orientations.has(roof),"roof break returns correct item"): return
 	first.request_block(true,roof,49)
 	await create_timer(.25).timeout
+	if not check(host_lan._stock_add(zico_id,10,6) and host_lan._stock_add(zico_id,11,1),"sign crafting fixtures"): return
+	host_lan._send_stock(zico_id)
+	await create_timer(.25).timeout
+	first.request_craft([10,10,10,10,10,10,0,11,0])
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(57)==3,"sign crafted"): return
+	var sign_cell:=Vector3i(-3,0,2)
+	first.request_block(true,sign_cell,57)
+	await create_timer(.25).timeout
+	first.request_sign(sign_cell,"Casa do Davi\n")
+	await create_timer(.25).timeout
+	for guest in guests:
+		if not check(guest.game.changes.get(sign_cell)==57 and guest.shared_signs.get(sign_cell)=="Casa do Davi","sign edit synced"): return
+	first.request_block(false,sign_cell,57)
+	await create_timer(.25).timeout
+	if not check(first.game.inventory.get(57)==3 and not host_lan.shared_signs.has(sign_cell),"break clears sign text, returns stock"): return
+	first.request_block(true,sign_cell,57)
+	await create_timer(.25).timeout
+	first.request_sign(sign_cell,"Base do Davi")
+	await create_timer(.25).timeout
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
@@ -378,6 +398,7 @@ func run() -> void:
 	if not check(restored.shared_furnaces[furnace]["output"]==36,"reconnecting client receives active/ready furnace"): return
 	if not check(restored.game.changes.get(glass)==47,"glass persists to rejoining player"): return
 	if not check(restored.game.changes.get(slab)==48 and restored.game.changes.get(roof)==49 and restored.orientations.get(roof)==host_lan.orientations.get(roof),"reconnect sees roof orientation and slab"): return
+	if not check(restored.shared_signs.get(sign_cell)=="Base do Davi","sign persists to rejoining player"): return
 	var data: Dictionary=STORE.load_recovery(test_prefix+"_host.json").get("data",{})
 	if not check(STORE.valid_world(data) and data["profiles"].size()==8 and data["profiles"][identity]["display_name"]=="Zico","saved all eight profiles"): return
 	for guest in guests:
@@ -397,6 +418,10 @@ func run() -> void:
 	var bad_furnace:Dictionary=data.duplicate(true)
 	bad_furnace["furnaces"][0][3]=6.0
 	if not check(not STORE.valid_world(bad_furnace),"save rejects invalid furnace timer"): return
+	var bad_sign:Dictionary=data.duplicate(true)
+	bad_sign["signs"][0][3]="X".repeat(41)
+	if not check(not STORE.valid_world(bad_sign),"reject oversized sign in save"): return
+	print("LAN SIGN OK: crafting, text sync, removal, reconnect, validation")
 	print("LAN ROOF SLAB OK: crafting, stock, oriented placement, break and reconnect")
 	print("LAN GLASS OK: sand crafting, shared furnace, glass stock, placement and reconnect")
 	print("LAN FURNACE ORE OK: ore, recipes, fuel, timer, busy protection, one ingot, reconnect and save validation")
