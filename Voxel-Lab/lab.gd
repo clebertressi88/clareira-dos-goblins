@@ -47,9 +47,15 @@ var water_overlay: ColorRect
 var water_meshes: Dictionary = {}
 var water_material := ShaderMaterial.new()
 var flooded: Dictionary = {}
+var water_target: Dictionary = {}
+var pending_fill: Array[Vector3i] = []
+var water_timer := 0.0
 var void_overlay: ColorRect
 var void_red := 0.0
 const WATER_RANGE := 16
+const FLOW_REACH := 6
+var water_level: Dictionary = {}
+var target_levels: Dictionary = {}
 var material := StandardMaterial3D.new()
 var player: CharacterBody3D
 var camera: Camera3D
@@ -157,7 +163,8 @@ func selected_material() -> int:
 	return [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,AIR][selected]
 
 func in_water(pos: Vector3) -> bool:
-	return block_at(Vector3i(floori(pos.x),floori(pos.y),floori(pos.z)))==WATER
+	var p := Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+	return block_at(p)==WATER and (block_at(p+Vector3i.UP)==WATER or pos.y-float(p.y)<=surface_height(p))
 
 func solid_at(p: Vector3i) -> int:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<MIN_Y or p.y>MAX_Y:
@@ -182,11 +189,15 @@ func block_at(p: Vector3i) -> int:
 	if solid==AIR and flooded.has(p): return WATER
 	return solid
 
+func surface_height(p: Vector3i) -> float:
+	return maxf(.26,.9-float(water_level.get(p,0))*.09)
+
 func water_region(p: Vector3i) -> bool:
 	return p.y>MIN_Y and p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE
 
-func recompute_water(dirty: Dictionary) -> void:
+func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	var next_water: Dictionary = {}
+	var levels: Dictionary = {}
 	var queue: Array[Vector3i] = []
 	# Fixed sources are the original lake; solids can displace sources.
 	for z in range(POND.y-4,POND.y+5):
@@ -194,21 +205,61 @@ func recompute_water(dirty: Dictionary) -> void:
 			var p:=Vector3i(x,0,z)
 			if Vector2(x-POND.x,z-POND.y).length()<4.8 and height_at(x,z)<0 and solid_at(p)==AIR:
 				next_water[p]=true
+				levels[p]=0
 				queue.append(p)
 	var i := 0
 	while i<queue.size():
 		var p: Vector3i=queue[i]
 		i+=1
-		for direction: Vector3i in [Vector3i.DOWN,Vector3i.UP,Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+		for direction: Vector3i in [Vector3i.DOWN,Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 			var q := p+direction
-			if water_region(q) and not next_water.has(q) and solid_at(q)==AIR:
+			var cost: int=int(levels[p])+(0 if direction.y<0 else 1)
+			if cost<=FLOW_REACH and water_region(q) and cost<int(levels.get(q,999)) and solid_at(q)==AIR:
 				next_water[q]=true
+				levels[q]=cost
 				queue.append(q)
+	water_target=next_water
+	target_levels=levels
+	pending_fill.clear()
+	if instant:
+		flooded=next_water.duplicate()
+		water_level=levels.duplicate()
+		return
+	var retained: Dictionary={}
 	for p: Vector3i in flooded:
-		if not next_water.has(p): dirty[sector_at(p)]=true
-	for p: Vector3i in next_water:
-		if not flooded.has(p): dirty[sector_at(p)]=true
-	flooded=next_water
+		if next_water.has(p):
+			retained[p]=true
+			if int(water_level.get(p,0))!=int(levels[p]): dirty[sector_at(p)]=true
+		else:
+			dirty[sector_at(p)]=true
+			water_level.erase(p)
+	flooded=retained
+	for p: Vector3i in retained: water_level[p]=levels[p]
+	var queued: Dictionary={}
+	# Breadth-first order creates an advancing water front instead of a sudden fill.
+	for p: Vector3i in queue:
+		if not flooded.has(p) and not queued.has(p):
+			queued[p]=true
+			pending_fill.append(p)
+	water_timer=0.0
+
+func advance_water(dt: float) -> void:
+	if pending_fill.is_empty(): return
+	water_timer+=dt
+	if water_timer<.18: return
+	water_timer=0.0
+	var dirty: Dictionary={}
+	for i in range(3):
+		if pending_fill.is_empty(): break
+		var p: Vector3i=pending_fill.pop_front()
+		if water_target.has(p) and solid_at(p)==AIR:
+			flooded[p]=true
+			water_level[p]=target_levels.get(p,0)
+			dirty[sector_at(p)]=true
+			for n: Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+				dirty[sector_at(p+n)]=true
+	for key: Vector2i in dirty:
+		if chunks.has(key): build_water_sector(key)
 
 func sector_at(p: Vector3i) -> Vector2i:
 	return Vector2i(floori(float(p.x)/SIZE),floori(float(p.z)/SIZE))
@@ -237,24 +288,12 @@ func build_sector(key: Vector2i) -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var faces := 0
-	var water_faces := 0
-	var wt := SurfaceTool.new()
-	wt.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for z in range(key.y*SIZE,(key.y+1)*SIZE):
 		for x in range(key.x*SIZE,(key.x+1)*SIZE):
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
 				var kind := block_at(p)
-				if kind==AIR:
-					continue
-				if kind==WATER:
-					if block_at(p+Vector3i.UP)==AIR:
-						var q := Vector3(p)+Vector3(0,.9,0)
-						var verts: Array[Vector3] = [q+Vector3(0,0,1),q+Vector3(1,0,1),q+Vector3(1,0,0),q]
-						for index in [0,2,1,0,3,2]:
-							wt.set_normal(Vector3.UP)
-							wt.add_vertex(verts[index])
-						water_faces+=1
+				if kind in [AIR,WATER]:
 					continue
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
@@ -292,6 +331,34 @@ func build_sector(key: Vector2i) -> void:
 		var mesh := st.commit()
 		visual.mesh=mesh
 		collider.shape=mesh.create_trimesh_shape()
+	build_water_sector(key)
+	mesh_ms=float(Time.get_ticks_usec()-start)/1000.0
+	body.set_meta("faces",faces)
+
+func build_water_sector(key: Vector2i) -> void:
+	var wt := SurfaceTool.new()
+	wt.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var water_faces := 0
+	for p: Vector3i in flooded:
+		if sector_at(p)!=key: continue
+		var top_exposed := block_at(p+Vector3i.UP)==AIR
+		for face: Array in FACE_DATA:
+			var n: Vector3i=face[0]
+			var neighbor := block_at(p+n)
+			var low_water := neighbor==WATER and n.y==0 and top_exposed and block_at(p+n+Vector3i.UP)==AIR and surface_height(p+n)<surface_height(p)
+			if neighbor!=AIR and not low_water: continue
+			var normal := Vector3(n)
+			var u: Vector3=face[1]
+			var v: Vector3=face[2]
+			var center := Vector3(p)+Vector3.ONE*.5+normal*.5
+			var corners: Array[Vector3]=[center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
+			for index in [0,2,1,0,3,2]:
+				var vertex: Vector3=corners[index]
+				if top_exposed and vertex.y>float(p.y)+.99: vertex.y=float(p.y)+surface_height(p)
+				elif low_water and vertex.y<float(p.y)+.01: vertex.y=float(p.y)+surface_height(p+n)
+				wt.set_normal(normal)
+				wt.add_vertex(vertex)
+			water_faces+=1
 	if water_faces>0:
 		var water_node: MeshInstance3D
 		if water_meshes.has(key): water_node=water_meshes[key]
@@ -304,8 +371,6 @@ func build_sector(key: Vector2i) -> void:
 		water_node.mesh=wt.commit()
 	elif water_meshes.has(key):
 		water_meshes[key].mesh=null
-	mesh_ms=float(Time.get_ticks_usec()-start)/1000.0
-	body.set_meta("faces",faces)
 
 func unload_sector(key: Vector2i) -> void:
 	if chunks.has(key):
@@ -520,7 +585,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.15"
+	title.text="Clareira Voxel 0.1.16"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -685,13 +750,13 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.15"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.16"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	load_lab()
 	make_trees()
-	recompute_water({})
+	recompute_water({},true)
 	var water_shader := Shader.new()
 	water_shader.code = """
 shader_type spatial;
@@ -718,7 +783,7 @@ void fragment() {
 	environment.fog_light_color=environment.background_color
 	environment.fog_mode=Environment.FOG_MODE_DEPTH
 	environment.fog_density=1.0
-	environment.fog_depth_begin=18.0
+	environment.fog_depth_begin=24.0
 	environment.fog_depth_end=33.0
 	environment.fog_depth_curve=1.0
 	var world := WorldEnvironment.new()
@@ -814,6 +879,7 @@ func _physics_process(dt: float) -> void:
 	if is_instance_valid(void_overlay): void_overlay.color=Color(.55,.04,.04,void_red)
 	stream_step(dt)
 	advance_decay(dt)
+	advance_water(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=safe_spawn()
 		ensure_near(player.position)
@@ -887,7 +953,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.15\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.16\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço para subir" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
