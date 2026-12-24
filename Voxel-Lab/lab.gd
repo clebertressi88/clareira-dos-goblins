@@ -47,6 +47,10 @@ var update_label: Label
 var install_button: Button
 var updater: Node
 var menu_open := false
+var command_open := false
+var command_panel: PanelContainer
+var command_entry: LineEdit
+var command_hint: Label
 const SAVE_PATH := "user://voxel_lab_save.json"
 const UPDATER = preload("res://updater.gd")
 
@@ -284,7 +288,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.10"
+	title.text="Clareira Voxel 0.1.11"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -314,6 +318,73 @@ func make_menu(canvas: CanvasLayer) -> void:
 	quit_button.pressed.connect(_save_and_quit)
 	box.add_child(quit_button)
 	pause_panel.hide()
+	make_command_panel(root)
+
+func make_command_panel(root: Control) -> void:
+	command_panel=PanelContainer.new()
+	root.add_child(command_panel)
+	command_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	command_panel.offset_left=-340
+	command_panel.offset_right=340
+	command_panel.offset_top=-200
+	command_panel.offset_bottom=-110
+	var box := VBoxContainer.new()
+	command_panel.add_child(box)
+	command_hint=Label.new()
+	command_hint.text="/tp X Y Z | /spawn | ESC fechar"
+	box.add_child(command_hint)
+	command_entry=LineEdit.new()
+	command_entry.placeholder_text="/tp 5 3 10"
+	command_entry.text_submitted.connect(submit_command)
+	box.add_child(command_entry)
+	command_panel.hide()
+
+func set_command(open: bool) -> void:
+	command_open=open
+	command_panel.visible=open
+	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+	if open:
+		command_entry.clear()
+		command_hint.text="/tp X Y Z | /spawn | ESC fechar"
+		command_entry.call_deferred("grab_focus")
+	else:
+		command_entry.release_focus()
+
+func execute_command(raw: String) -> String:
+	var parts := raw.strip_edges().split(" ",false)
+	if parts.is_empty(): return "Digite /tp X Y Z ou /spawn"
+	if parts[0].to_lower()=="/spawn" and parts.size()==1:
+		player.position=safe_spawn()
+		player.velocity=Vector3.ZERO
+		return ""
+	if parts[0].to_lower()!="/tp" or parts.size()!=4:
+		return "Use /tp X Y Z (números inteiros) ou /spawn"
+	for i in range(1,4):
+		if not parts[i].is_valid_int(): return "As coordenadas precisam ser inteiras."
+	var x:=int(parts[1])
+	var y:=int(parts[2])
+	var z:=int(parts[3])
+	if x<MIN_X or x>=MAX_X or z<MIN_Z or z>=MAX_Z or y<=MIN_Y or y>MAX_Y+1:
+		return "Destino fora do mapa."
+	var p := Vector3i(x,y,z)
+	if block_at(p)!=AIR or block_at(p+Vector3i.UP)!=AIR:
+		return "Destino ocupado por blocos. Escolha outro Y ou use /spawn."
+	player.position=Vector3(x+.5,y+.05,z+.5)
+	player.velocity=Vector3.ZERO
+	return ""
+
+func submit_command(raw: String) -> void:
+	var error := execute_command(raw)
+	if error.is_empty():
+		hit_text="Comando executado!"
+		set_command(false)
+	else:
+		command_hint.text=error
+
+func _input(event: InputEvent) -> void:
+	if command_open and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		set_command(false)
+		get_viewport().set_input_as_handled()
 
 func set_menu(open: bool) -> void:
 	menu_open=open
@@ -368,7 +439,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.10"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.11"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -432,7 +503,7 @@ func movement_speed(running: bool) -> float:
 	return RUN_SPEED if running else WALK_SPEED
 
 func _physics_process(dt: float) -> void:
-	if not is_instance_valid(player) or menu_open:
+	if not is_instance_valid(player) or menu_open or command_open:
 		return
 	var move := Vector3.ZERO
 	if Input.is_physical_key_pressed(KEY_W): move.z-=1.0
@@ -470,7 +541,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_menu(not menu_open)
 		get_viewport().set_input_as_handled()
 		return
-	if menu_open:
+	if menu_open or command_open:
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_T:
+		set_command(true)
+		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed:
 		match event.keycode:
@@ -519,7 +594,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.10\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.11\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
