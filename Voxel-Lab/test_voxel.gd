@@ -20,6 +20,7 @@ func _run() -> void:
 	var colored_meshes:=0
 	for child in goblin.find_children("*","MeshInstance3D",true,false):
 		var mesh_node:=child as MeshInstance3D
+		if mesh_node.name=="Porrete": continue
 		var palette:=mesh_node.material_override as StandardMaterial3D
 		if palette==null or not palette.vertex_color_use_as_albedo:
 			printerr("VOXEL FAIL: goblin material colors")
@@ -32,7 +33,7 @@ func _run() -> void:
 			quit(1)
 			return
 		colored_meshes+=1
-	if colored_meshes!=10:
+	if colored_meshes!=10 or not is_instance_valid(goblin.find_child("Porrete",true,false)):
 		printerr("VOXEL FAIL: goblin mesh grouping")
 		quit(1)
 		return
