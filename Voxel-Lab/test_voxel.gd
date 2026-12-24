@@ -7,7 +7,7 @@ func _run() -> void:
 	root.add_child(game)
 	await physics_frame
 	var chunks: Dictionary = game.get("chunks")
-	if chunks.size()!=25:
+	if chunks.size()!=49:
 		printerr("VOXEL FAIL: chunk count")
 		quit(1)
 		return
@@ -148,5 +148,5 @@ func _run() -> void:
 		printerr("VOXEL FAIL: protect player construction")
 		quit(1)
 		return
-	print("VOXEL LAB OK: 25 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, construction protected")
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, construction protected")
 	quit(0)
