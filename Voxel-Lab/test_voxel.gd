@@ -76,6 +76,29 @@ func _run() -> void:
 	game.set("day_clock",0.0)
 	game.call("apply_daylight")
 	print("DAY CYCLE OK: 1200s day and 400s night")
+	game.call("remember_command","/tp goblin player")
+	game.call("remember_command","/spawn")
+	game.call("command_history_step",-1)
+	var entry: LineEdit=game.get("command_entry")
+	if entry.text!="/spawn":
+		printerr("VOXEL FAIL: command history latest")
+		quit(1)
+		return
+	game.call("command_history_step",-1)
+	if entry.text!="/tp goblin player":
+		printerr("VOXEL FAIL: command history previous")
+		quit(1)
+		return
+	game.call("command_history_step",1)
+	if entry.text!="/spawn":
+		printerr("VOXEL FAIL: command history forward")
+		quit(1)
+		return
+	game.call("command_history_step",1)
+	if not entry.text.is_empty():
+		printerr("VOXEL FAIL: history draft restoration")
+		quit(1)
+		return
 	var chunks: Dictionary = game.get("chunks")
 	if chunks.size()!=49:
 		printerr("VOXEL FAIL: chunk count")
