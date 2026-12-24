@@ -615,6 +615,28 @@ func _run() -> void:
 		quit(1)
 		return
 	print("WORKBENCH OK: circular 2x2, placeable bench and 3x3 sword recipe")
+	game.set("plank_count",3)
+	var previous_bucket_count: int=game.get("bucket_count")
+	cells=game.get("craft_cells")
+	cells[3]=10
+	cells[4]=10
+	cells[5]=10
+	if game.call("craft_grid_result")!=Vector2i.ZERO:
+		printerr("VOXEL FAIL: bucket rejects straight row")
+		quit(1)
+		return
+	cells[4]=0
+	cells[7]=10
+	if game.call("craft_grid_result")!=Vector2i(12,1):
+		printerr("VOXEL FAIL: 3x3 V bucket recipe")
+		quit(1)
+		return
+	game.call("take_craft_result")
+	if int(game.get("bucket_count"))!=previous_bucket_count+1 or int(game.get("plank_count"))!=0:
+		printerr("VOXEL FAIL: V bucket ingredients")
+		quit(1)
+		return
+	print("BUCKET V OK: screenshot pattern and three planks consumed")
 	var line_left:=Vector3i(30,20,30)
 	var line_middle:=line_left+Vector3i.RIGHT
 	var line_right:=line_middle+Vector3i.RIGHT
