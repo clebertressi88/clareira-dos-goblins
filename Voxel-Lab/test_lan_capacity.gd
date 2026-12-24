@@ -8,6 +8,7 @@ class FakeWorld:
 	var changes: Dictionary={}
 	var chunks: Dictionary={}
 	var inventory: Dictionary={}
+	var tools: Dictionary={}
 	var crop_growth: Dictionary={}
 	var crop_kinds: Dictionary={}
 	var torch_cells: Dictionary={}
@@ -47,7 +48,9 @@ class FakeWorld:
 		slots=record["slots"].duplicate()
 		selected=int(record["selected"])
 		lan_apply_inventory(record["inventory"])
+		lan_apply_tools(record.get("tools",[]))
 	func lan_apply_inventory(rows: Array) -> void: inventory=STORE.inventory_from_rows(rows)
+	func lan_apply_tools(rows: Array) -> void: tools=STORE.tools_from_rows(rows)
 	func lan_craft_result(ok: bool,_kind: int,_amount: int) -> void: craft_ok=ok
 	func lan_set_health(hp: int) -> void: health=hp
 
@@ -370,6 +373,23 @@ func run() -> void:
 	# Make Zico own a known additional stock item before graceful departure.
 	first.request_block(false,Vector3i(3,-1,0),2)
 	await create_timer(.3).timeout
+	var first_key: int=first.multiplayer.get_unique_id()
+	host_lan._stock_add(first_key,10,3)
+	host_lan._stock_add(first_key,11,2)
+	host_lan._send_stock(first_key)
+	await create_timer(.15).timeout
+	first.request_craft([10,10,10,0,11,0,0,11,0])
+	await create_timer(.25).timeout
+	if not check(first.game.tools.get(17)==[30],"tool craft with eight players"): return
+	var tool_cell:=Vector3i(1,-1,1)
+	first.request_mining_begin(tool_cell,17)
+	await create_timer(.65).timeout
+	first.request_mining_finish(tool_cell,17)
+	await create_timer(.25).timeout
+	if not check(first.game.tools.get(17)==[29] and host.changes.get(tool_cell)==0,"valid tool use with eight players"): return
+	for observer in guests:
+		if observer==first: continue
+		if not check(not observer.game.tools.has(17) and observer.game.changes.get(tool_cell)==0,"tool inventory private and terrain shared"): return
 	var stock_before:=int(first.game.inventory.get(2,0))
 	if not check(stock_before>=1,"Zico inventory for reconnect"): return
 	first.begin_leave()
@@ -392,6 +412,7 @@ func run() -> void:
 		if restored.ready_for_play and restored.avatars.size()==7 and host_lan.participants.size()==8: break
 	var restored_id: int=restored.multiplayer.get_unique_id()
 	if not check(restored.ready_for_play and restored.device_identity==identity and int(restored.game.inventory.get(2,0))==stock_before and host_lan.participant_names.get(restored_id)=="Zico" and int(host_lan.participant_slots.get(restored_id))==zico_slot,"stable identity, stock, nickname and preferred color/slot after reconnect"): return
+	if not check(restored.game.tools.get(17)==[29] and int(restored.game.inventory.get(17,0))==1,"reconnect preserves tool wear"): return
 	if not check(host_lan.save_now(),"save eight-player map"): return
 	if not check(restored.game.changes.get(fence)==26 and restored.game.torch_cells.has(torch),"reconnect receives construction and light"): return
 	if not check(restored.game.changes.get(door)==24 and restored.game.changes.get(top)==33 and restored.game.changes.get(gate)==28 and restored.orientations.get(top)==host_lan.orientations.get(top),"reconnect receives both structures and orientation"): return
@@ -422,6 +443,7 @@ func run() -> void:
 	var bad_sign:Dictionary=data.duplicate(true)
 	bad_sign["signs"][0][3]="X".repeat(41)
 	if not check(not STORE.valid_world(bad_sign),"reject oversized sign in save"): return
+	print("LAN TOOLS CAPACITY OK: private tool inventory, timed mining, wear and reconnect")
 	print("LAN SIGN OK: crafting, text sync, removal, reconnect, validation")
 	print("LAN ROOF SLAB OK: crafting, stock, oriented placement, break and reconnect")
 	print("LAN GLASS OK: sand crafting, shared furnace, glass stock, placement and reconnect")

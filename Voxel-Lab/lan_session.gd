@@ -4,7 +4,7 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 11
+const PROTOCOL := 12
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -31,6 +31,7 @@ var avatars: Dictionary = {}
 var positions: Dictionary = {}
 var rotations: Dictionary = {}
 var inventories: Dictionary = {}
+var mine_tickets: Dictionary={}
 var last_actions: Dictionary = {}
 var last_hits: Dictionary = {}
 var pose_timer := 0.0
@@ -120,6 +121,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			world_id=STORE.token()
 			profiles["host"]=game.lan_capture_profile()
 			profiles["host"]["inventory"]=[]
+			profiles["host"]["tools"]=[]
 		participants[1]="host"
 		participant_slots[1]=1
 		participant_names[1]="Anfitrião"
@@ -183,6 +185,7 @@ func _capture_host() -> void:
 	if not participants.has(1): return
 	var record: Dictionary=game.lan_capture_profile()
 	record["inventory"]=STORE.inventory_rows(inventories[1])
+	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
 	record["display_name"]="Anfitrião"
 	record["preferred_slot"]=1
 	if STORE.valid_profile(record): profiles["host"]=record
@@ -350,6 +353,7 @@ func _peer_left(id: int) -> void:
 	participant_slots.erase(id)
 	participant_names.erase(id)
 	inventories.erase(id)
+	mine_tickets.erase(id)
 	positions.erase(id)
 	rotations.erase(id)
 	last_actions.erase(id)
@@ -430,6 +434,9 @@ func _process(dt: float) -> void:
 	pose_timer=0.0
 	if multiplayer.is_server():
 		_capture_host()
+		for id: int in mine_tickets.keys():
+			var ticket: Dictionary=mine_tickets[id]
+			if not _within_reach(id,ticket["cell"]) or Time.get_ticks_msec()-int(ticket["start"])>int(ticket["duration"])+5000: mine_tickets.erase(id)
 		var snapshot: Array=[]
 		for id: int in positions:
 			var slot: int=int(participant_slots.get(id,1))
@@ -448,7 +455,7 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
 	# A client can report movement, local fall damage, and hotbar selection.
 	# Inventory is never accepted from the client.
-	var trusted: Dictionary={"pose":record.get("pose",null),"health":record.get("health",null),"slots":record.get("slots",null),"selected":record.get("selected",null),"inventory":STORE.inventory_rows(inventories[id]),"display_name":participant_names.get(id,""),"preferred_slot":participant_slots.get(id,0)}
+	var trusted: Dictionary={"pose":record.get("pose",null),"health":record.get("health",null),"slots":record.get("slots",null),"selected":record.get("selected",null),"inventory":STORE.inventory_rows(inventories[id]),"tools":profiles[participants[id]].get("tools",[]).duplicate(true),"display_name":participant_names.get(id,""),"preferred_slot":participant_slots.get(id,0)}
 	if not STORE.valid_profile(trusted): return
 	var pose: Array=trusted["pose"]
 	var pos:=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
@@ -551,7 +558,7 @@ func _rate_limit(id: int) -> bool:
 	return true
 
 func _stock_add(id: int,kind: int,delta: int) -> bool:
-	if not inventories.has(id) or kind not in ITEMS: return false
+	if not inventories.has(id) or kind not in ITEMS or kind in STORE.TOOL_IDS: return false
 	var inventory: Dictionary=inventories[id]
 	var next:=int(inventory.get(kind,0))+delta
 	if next<0 or next>STORE.MAX_STOCK: return false
@@ -571,6 +578,93 @@ func _send_stock(id: int) -> void:
 func _inventory_sync(rows: Array) -> void:
 	game.lan_apply_inventory(rows)
 
+func _send_tools(id: int) -> void:
+	var rows: Array=profiles[participants[id]].get("tools",[])
+	if id==1: _tool_sync(rows)
+	else: _tool_sync.rpc_id(id,rows)
+
+@rpc("authority","call_remote","reliable")
+func _tool_sync(rows: Array) -> void:
+	if game.has_method("lan_apply_tools"): game.lan_apply_tools(rows)
+
+# Mining duration matches the solo tool/terrain rules; time is measured on the host.
+static func mining_duration(kind: int,tool: int) -> float:
+	var base:=.5
+	if kind in [3,40,41]: base=1.7
+	elif kind in [5,10,15]: base=1.0
+	elif kind==6: base=.2
+	if kind in [3,40,41] and tool in [17,18]: return base*(.45 if tool==17 else .24)
+	if kind in [5,10,15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
+	if kind in [1,2] and tool in [21,22]: return base*(.42 if tool==21 else .24)
+	return base
+
+func request_mining_begin(cell: Vector3i,kind: int) -> void:
+	if not ready_for_play: return
+	var tool:=kind if kind in STORE.TOOL_IDS else 0
+	if hosting: _mining_begin(1,cell,tool)
+	else: _mine_begin_request.rpc_id(1,cell,tool)
+
+@rpc("any_peer","call_remote","reliable")
+func _mine_begin_request(cell: Vector3i,tool: int) -> void:
+	if multiplayer.is_server(): _mining_begin(multiplayer.get_remote_sender_id(),cell,tool)
+
+func _mining_begin(id: int,cell: Vector3i,tool: int) -> void:
+	mine_tickets.erase(id)
+	if not _within_reach(id,cell) or save_failed: return
+	if tool!=0 and (tool not in STORE.TOOL_IDS or int(inventories[id].get(tool,0))<=0): return
+	game.ensure_dynamic_tree(game.sector_at(cell))
+	var old: int=game.block_at(cell)
+	if old not in BLOCKS: return
+	var now:=Time.get_ticks_msec()
+	mine_tickets[id]={"cell":cell,"tool":tool,"old":old,"start":now,"duration":ceili(mining_duration(old,tool)*1000.0)}
+
+func request_mining_cancel() -> void:
+	if not ready_for_play: return
+	if hosting: mine_tickets.erase(1)
+	else: _mine_cancel_request.rpc_id(1)
+
+@rpc("any_peer","call_remote","reliable")
+func _mine_cancel_request() -> void:
+	if multiplayer.is_server(): mine_tickets.erase(multiplayer.get_remote_sender_id())
+
+func request_mining_finish(cell: Vector3i,kind: int) -> void:
+	if not ready_for_play: return
+	var tool:=kind if kind in STORE.TOOL_IDS else 0
+	if hosting: _mining_finish(1,cell,tool)
+	else: _mine_finish_request.rpc_id(1,cell,tool)
+
+@rpc("any_peer","call_remote","reliable")
+func _mine_finish_request(cell: Vector3i,tool: int) -> void:
+	if multiplayer.is_server(): _mining_finish(multiplayer.get_remote_sender_id(),cell,tool)
+
+func _mining_finish(id: int,cell: Vector3i,tool: int) -> void:
+	var ticket: Dictionary=mine_tickets.get(id,{})
+	mine_tickets.erase(id)
+	if ticket.is_empty() or ticket["cell"]!=cell or int(ticket["tool"])!=tool or not _within_reach(id,cell): return
+	var elapsed:=Time.get_ticks_msec()-int(ticket["start"])
+	if elapsed<int(ticket["duration"]) or elapsed>int(ticket["duration"])+5000: return
+	if tool!=0 and int(inventories[id].get(tool,0))<=0: return
+	var old: int=game.block_at(cell)
+	if old!=int(ticket["old"]): return
+	_apply_request(id,false,cell,0)
+	# No wear for invalid, blocked, already-broken or out-of-stock target.
+	if tool!=0 and game.block_at(cell)!=old: _wear_authoritative_tool(id,tool)
+
+func _wear_authoritative_tool(id: int,kind: int) -> void:
+	var record: Dictionary=profiles[participants[id]]
+	var tools:=STORE.tools_from_rows(record.get("tools",[]))
+	var uses: Array=tools.get(kind,[])
+	if uses.is_empty(): return
+	uses[0]=int(uses[0])-1
+	if int(uses[0])<=0:
+		uses.pop_front()
+		if uses.is_empty(): inventories[id].erase(kind)
+		else: inventories[id][kind]=uses.size()
+		record["inventory"]=STORE.inventory_rows(inventories[id])
+		_send_stock(id)
+	record["tools"]=STORE.tool_rows(tools)
+	_send_tools(id)
+
 func request_block(placing: bool,cell: Vector3i,kind: int) -> void:
 	if not ready_for_play: return
 	if hosting: _apply_request(1,placing,cell,kind)
@@ -581,7 +675,7 @@ func _block_request(placing: bool,cell: Vector3i,kind: int) -> void:
 	if multiplayer.is_server(): _apply_request(multiplayer.get_remote_sender_id(),placing,cell,kind)
 
 func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
-	if not _within_reach(id,cell) or not _rate_limit(id): return
+	if not _within_reach(id,cell) or not _rate_limit(id) or (not placing and kind in STORE.TOOL_IDS): return
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old: int=game.block_at(cell)
@@ -727,7 +821,7 @@ func _chest_request(cell: Vector3i,kind: int,deposit: bool,amount: int) -> void:
 	if multiplayer.is_server(): _apply_chest_transfer(multiplayer.get_remote_sender_id(),cell,kind,deposit,amount)
 
 func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount: int) -> void:
-	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or amount<1 or amount>STORE.CHEST_STACK: return
+	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or kind in STORE.TOOL_IDS or amount<1 or amount>STORE.CHEST_STACK: return
 	var items:Dictionary=shared_chests.get(cell,{}).duplicate()
 	var current:=int(items.get(kind,0))
 	var own:=int(inventories[id].get(kind,0))
@@ -835,6 +929,9 @@ func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) 
 	_apply_block(cell,kind,id,stock_kind,delta)
 
 func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
+	if hosting:
+		for peer: int in mine_tickets.keys():
+			if mine_tickets[peer]["cell"]==cell: mine_tickets.erase(peer)
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	game.changes[cell]=kind
 	if kind==0 and game.has_method("lan_chest_removed"): game.lan_chest_removed(cell)
@@ -897,6 +994,20 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if cells[0]==10 and cells[4]==10 and cells[8]==10: return Vector2i(49,3)
 		if cells[2]==10 and cells[4]==10 and cells[6]==10: return Vector2i(49,3)
 	if n==9 and filled==7 and planks==6 and sticks==1 and cells==[10,10,10,10,10,10,0,11,0]: return Vector2i(57,3)
+	if n==9:
+		for material: int in [10,3]:
+			var stone:=material==3
+			var material_count:=stones if stone else planks
+			if filled==3 and material_count==1 and sticks==2:
+				for col in range(3):
+					if cells[col]==material and cells[col+3]==11 and cells[col+6]==11: return Vector2i(22 if stone else 21,1)
+			if filled==5 and material_count==3 and sticks==2:
+				if cells[0]==material and cells[1]==material and cells[2]==material and cells[4]==11 and cells[7]==11: return Vector2i(18 if stone else 17,1)
+				for col in range(2):
+					if cells[col]!=material or cells[col+1]!=material: continue
+					for base_col: int in [col,col+1]:
+						var handle_col: int=col+1 if base_col==col else col
+						if cells[base_col+3]==material and cells[handle_col+3]==11 and cells[handle_col+6]==11: return Vector2i(20 if stone else 19,1)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
@@ -921,14 +1032,21 @@ func _apply_craft(id: int,cells: Array) -> void:
 				ok=false
 				break
 			result[int(kind)]=int(result.get(int(kind),0))-1
-		if int(result.get(recipe.x,0))+recipe.y>STORE.MAX_STOCK: ok=false
+		if int(result.get(recipe.x,0))+recipe.y>(STORE.MAX_TOOL_STACK if recipe.x in STORE.TOOL_IDS else STORE.MAX_STOCK): ok=false
 	if ok:
 		result[recipe.x]=int(result.get(recipe.x,0))+recipe.y
 		inventories[id]=result
 		profiles[participants[id]]["inventory"]=STORE.inventory_rows(result)
+		if recipe.x in STORE.TOOL_IDS:
+			var tools:=STORE.tools_from_rows(profiles[participants[id]].get("tools",[]))
+			var uses: Array=tools.get(recipe.x,[])
+			uses.append(STORE.tool_max(recipe.x))
+			tools[recipe.x]=uses
+			profiles[participants[id]]["tools"]=STORE.tool_rows(tools)
 	var rows:=STORE.inventory_rows(inventories[id])
 	if id==1: _craft_response(ok,recipe.x,recipe.y,rows)
 	else: _craft_response.rpc_id(id,ok,recipe.x,recipe.y,rows)
+	if ok and recipe.x in STORE.TOOL_IDS: _send_tools(id)
 
 @rpc("authority","call_remote","reliable")
 func _craft_response(ok: bool,kind: int,amount: int,rows: Array) -> void:

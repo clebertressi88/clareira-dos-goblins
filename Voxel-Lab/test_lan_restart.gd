@@ -48,6 +48,7 @@ func run() -> void:
 	var door_cell:=Vector3i(2,int(game.call("height_at",2,0))+1,0)
 	var wheat_cell:=Vector3i(-2,int(game.call("height_at",-2,2))+1,2)
 	var potato_cell:=Vector3i(1,int(game.call("height_at",1,2))+1,2)
+	var tool_cell:=Vector3i(-3,int(game.call("height_at",-3,1)),1)
 	var guest_pose:=Vector3(3.5,float(game.call("height_at",3,3))+1.05,3.5)
 	for i in range(200):
 		await create_timer(.1).timeout
@@ -164,6 +165,40 @@ func run() -> void:
 			if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60:
 				fail("two crops in actual host")
 				return
+			await create_timer(.25).timeout
+			if not bool(lan.call("_stock_add",1,10,1)) or not bool(lan.call("_stock_add",1,11,2)):
+				fail("actual tool ingredients")
+				return
+			lan.call("_send_stock",1)
+			game.call("set_inventory",true,true)
+			var grid: Array=game.get("craft_cells")
+			grid.assign([0,10,0,0,11,0,0,11,0])
+			game.call("refresh_craft_grid")
+			if game.call("craft_grid_result")!=Vector2i(21,1):
+				fail("actual workbench tool recipe preview")
+				return
+			game.call("take_craft_result")
+			if int(game.call("stock",21))!=1 or int(game.call("tool_remaining",21))!=30:
+				fail("actual crafting tool and durability")
+				return
+			game.call("set_inventory",false)
+			game.call("assign_slot",2,21)
+			await create_timer(.25).timeout
+			lan.call("request_mining_begin",tool_cell,21)
+			await create_timer(.5).timeout
+			lan.call("request_mining_finish",tool_cell,21)
+			if int(game.call("tool_remaining",21))!=29 or game.call("block_at",tool_cell)!=0:
+				fail("actual host tool wear and mining")
+				return
+			# A broken tool leaves its ID in the hotbar. The GUI must mine as a hand.
+			game.get("slot_items")[2]=22
+			game.set("selected",3)
+			var hand_cell:=Vector3i(-3,int(game.call("height_at",-3,0)),0)
+			if not bool(game.call("start_mining",hand_cell)) or int(game.get("mining_network_tool"))!=0:
+				fail("empty tool slot cannot switch to hand mining")
+				return
+			game.call("cancel_mining")
+			print("LAN TOOLS SCENE OK: real crafting panel, hotbar, mining and wear")
 			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
@@ -241,6 +276,16 @@ func run() -> void:
 		if int(game.call("stock",1))<1:
 			fail("own inventory lost after restart")
 			return
+		if game.call("block_at",tool_cell)!=0:
+			fail("mining edit lost after actual restart")
+			return
+		if host and (int(game.call("stock",21))!=1 or int(game.call("tool_remaining",21))!=29):
+			fail("tool durability lost after actual restart")
+			return
+		if not host and int(game.call("stock",21))!=0:
+			fail("host tool leaked into guest stock")
+			return
+		print("LAN TOOLS RESTART OK: actual saved wear and inventory privacy")
 		if host:
 			if int(game.get("health"))!=83 or int(game.get("selected"))!=2 or lan.get("world_id")!=previous["data"]["world_id"]:
 				fail("host profile or world identity lost")

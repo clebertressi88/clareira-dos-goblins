@@ -9,6 +9,7 @@ class FakeWorld:
 	var changes: Dictionary={}
 	var chunks: Dictionary={}
 	var inventory: Dictionary={}
+	var tools: Dictionary={}
 	var crop_growth: Dictionary={}
 	var crop_kinds: Dictionary={}
 	var hit_text: String=""
@@ -44,7 +45,9 @@ class FakeWorld:
 		slots=record["slots"].duplicate()
 		selected=int(record["selected"])
 		lan_apply_inventory(record["inventory"])
+		lan_apply_tools(record.get("tools",[]))
 	func lan_apply_inventory(rows: Array) -> void: inventory=STORE.inventory_from_rows(rows)
+	func lan_apply_tools(rows: Array) -> void: tools=STORE.tools_from_rows(rows)
 	func lan_craft_result(ok: bool,_kind: int,_amount: int) -> void: craft_ok=ok
 	func lan_set_health(hp: int) -> void: health=hp
 
@@ -192,6 +195,70 @@ func run() -> void:
 	client_lan.request_eat()
 	await create_timer(.25).timeout
 	if not check(client.health==100 and int(client.inventory.get(45,0))==0,"authoritative carrot healing"): return
+	var tool_recipes: Array=[
+		[[10,10,10,0,11,0,0,11,0],17],
+		[[3,3,3,0,11,0,0,11,0],18],
+		[[10,10,0,10,11,0,0,11,0],19],
+		[[0,3,3,0,11,3,0,11,0],20],
+		[[0,10,0,0,11,0,0,11,0],21],
+		[[0,0,3,0,0,11,0,0,11],22]
+	]
+	for recipe in tool_recipes:
+		if not check(LAN.craft_preview(recipe[0])==Vector2i(recipe[1],1),"tool recipe matches solo grid"): return
+	if not check(LAN.mining_duration(3,18)<LAN.mining_duration(3,17) and LAN.mining_duration(3,17)<LAN.mining_duration(3,0),"tool speeds match solo"): return
+	host_lan._stock_add(client_id,10,10)
+	host_lan._stock_add(client_id,11,10)
+	host_lan._stock_add(client_id,3,10)
+	host_lan._send_stock(client_id)
+	await create_timer(.1).timeout
+	client_lan.request_craft(tool_recipes[0][0])
+	await create_timer(.2).timeout
+	if not check(client.craft_ok and client.tools.get(17)==[30] and int(client.inventory.get(17,0))==1 and int(client.inventory.get(10,0))==7 and int(client.inventory.get(11,0))==8,"authoritative craft and full durability"): return
+	client_lan.request_craft(tool_recipes[0][0])
+	await create_timer(.2).timeout
+	if not check(client.tools.get(17)==[30,30] and int(client.inventory.get(17,0))==2,"second tool stored independently"): return
+	var tool_cell:=Vector3i(1,0,0)
+	client_lan.request_mining_begin(tool_cell,17)
+	await create_timer(.1).timeout
+	client_lan.request_mining_finish(tool_cell,17)
+	await create_timer(.1).timeout
+	if not check(host.changes[tool_cell]==3 and client.tools[17]==[30,30],"early finish rejected without wear"): return
+	client_lan.request_mining_begin(tool_cell,17)
+	await create_timer(.12).timeout
+	client_lan.request_mining_cancel()
+	await create_timer(.8).timeout
+	client_lan.request_mining_finish(tool_cell,17)
+	await create_timer(.12).timeout
+	if not check(host.changes[tool_cell]==3 and client.tools[17]==[30,30],"cancelled mining rejected without wear"): return
+	client_lan.request_mining_begin(tool_cell,17)
+	await create_timer(.9).timeout
+	client_lan.request_mining_finish(tool_cell,17)
+	await create_timer(.15).timeout
+	if not check(host.changes[tool_cell]==0 and client.changes[tool_cell]==0 and client.tools[17]==[29,30],"one valid finished mining wears one use"): return
+	client_lan.request_mining_finish(tool_cell,17)
+	await create_timer(.12).timeout
+	if not check(client.tools[17]==[29,30],"duplicate finish cannot wear or collect"): return
+	var chest_cell:=Vector3i(2,0,1)
+	host.changes[chest_cell]=30
+	client_lan.request_chest_transfer(chest_cell,17,true,1)
+	await create_timer(.15).timeout
+	if not check(not host_lan.shared_chests.has(chest_cell) and client.tools[17]==[29,30],"LAN chest rejects durable items without resetting wear"): return
+	# Simulate a malicious client stating repaired tools; trusted server rows override.
+	var forged:=client.lan_capture_profile()
+	forged["tools"]=[[17,[30,30]]]
+	host_lan._accept_profile(client_id,forged)
+	var tool_record: Dictionary=host_lan.profiles[host_lan.participants[client_id]]
+	if not check(tool_record["tools"]==[[17,[29,30]]],"server ignores reported durability"): return
+	# Test the final hit on the first item, retaining the second independently.
+	tool_record["tools"]=[[17,[1,30]]]
+	host_lan._send_tools(client_id)
+	var final_cell:=Vector3i(4,-1,2)
+	client_lan.request_mining_begin(final_cell,17)
+	await create_timer(.65).timeout
+	client_lan.request_mining_finish(final_cell,17)
+	await create_timer(.15).timeout
+	if not check(client.tools[17]==[30] and int(host_lan.inventories[client_id].get(17,0))==1,"broken tool removed without consuming another"): return
+	print("LAN TOOLS OK: six recipes, host time, cancellation, durability, no duplicate, chest blocking")
 	client.selected=4
 	client_lan.begin_leave()
 	for i in range(20):
@@ -210,6 +277,14 @@ func run() -> void:
 		if row.size()==5: persisted_kinds.append(int(row[4]))
 	if not check(58 in persisted_kinds and 60 in persisted_kinds and STORE.inventory_from_rows(guest["inventory"]).get(62)==1 and STORE.inventory_from_rows(guest["inventory"]).get(61)==1,"new crop kinds and food save"): return
 	print("LAN CULTIVATION VARIETIES OK: wheat/potato replication and persisted kinds, bread recipe and stock")
+	if not check(STORE.tools_from_rows(guest.get("tools",[])).get(17)==[30],"tool durability persisted"): return
+	var malformed:=guest.duplicate(true)
+	malformed["tools"]=[[17,[91]]]
+	if not check(not STORE.valid_profile(malformed),"reject invalid uses in save"): return
+	var legacy:=guest.duplicate(true)
+	legacy.erase("tools")
+	legacy["inventory"]=legacy["inventory"].filter(func(row): return int(row[0]) not in STORE.TOOL_IDS)
+	if not check(STORE.valid_profile(legacy),"legacy profile without tools remains valid"): return
 	if not check(FileAccess.file_exists(host_save+".bak"),"host backup exists"): return
 	var corrupt:=FileAccess.open(host_save,FileAccess.WRITE)
 	corrupt.store_string("deliberate test corruption")

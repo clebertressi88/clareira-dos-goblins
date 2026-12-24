@@ -148,6 +148,7 @@ var dropped_tool_material:=StandardMaterial3D.new()
 var mining_cell:=Vector3i(0,-999,0)
 var mining_elapsed:=0.0
 var mining_item:=0
+var mining_network_tool:=0
 var mining_kind:=0
 var workbench_count := 0
 var sword_durability: Array[int]=[]
@@ -2605,6 +2606,7 @@ func make_sign_editor() -> void:
 	sign_dialog.close_requested.connect(func(): Input.mouse_mode=Input.MOUSE_MODE_CAPTURED)
 
 func open_sign_editor(cell:Vector3i) -> void:
+	cancel_mining()
 	if not is_instance_valid(sign_dialog) or block_at(cell)!=WOOD_SIGN: return
 	editing_sign=cell
 	sign_entry.text=str(sign_texts.get(cell,""))
@@ -2901,7 +2903,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.75"
+	title.text="Reino Goblin 0.1.76"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -3290,11 +3292,12 @@ func refresh_storage_summary() -> void:
 
 func refresh_storage_panel() -> void:
 	if active_storage_kind==CHEST:
-		storage_heading.text="Baú de madeira"
+		storage_heading.text="Baú de madeira" if not lan_mode else "Baú de madeira · ferramentas ficam no inventário"
 		var selected_id:=storage_select.get_selected_id()
 		storage_select.clear()
 		var items: Dictionary=chest_contents.get(active_storage_cell,{})
 		for kind: int in inventory_kinds():
+			if lan_mode and kind in LAN_SESSION.STORE.TOOL_IDS: continue
 			if stock(kind)>0 or items.has(kind):
 				var entry: Array=items.get(kind,[0,[]])
 				storage_select.add_item("%s (você %d, baú %d)" % [item_name(kind),stock(kind),int(entry[0])],kind)
@@ -3312,6 +3315,7 @@ func refresh_storage_panel() -> void:
 			storage_summary.text="%s pronto! Clique em Recolher." % item_name(int(state["output"]))
 
 func open_storage(cell: Vector3i,kind: int) -> void:
+	cancel_mining()
 	active_storage_kind=kind
 	active_storage_cell=cell
 	inventory_open=true
@@ -4315,6 +4319,16 @@ func lan_capture_profile() -> Dictionary:
 		if stock(kind)>0: inventory.append([kind,stock(kind)])
 	return {"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"slots":slots,"selected":clampi(selected,1,6),"inventory":inventory}
 
+func lan_apply_tools(rows: Array) -> void:
+	for kind: int in LAN_SESSION.STORE.TOOL_IDS: tool_durability.erase(kind)
+	for row in rows:
+		if row is Array and row.size()==2 and int(row[0]) in LAN_SESSION.STORE.TOOL_IDS and row[1] is Array:
+			tool_durability[int(row[0])]=LAN_SESSION.STORE.tools_from_rows([row])[int(row[0])]
+	hud_update()
+	if inventory_open:
+		if active_storage_kind in [CHEST,FURNACE]: refresh_storage_panel()
+		else: refresh_inventory()
+
 func lan_apply_inventory(rows: Array) -> void:
 	var inv: Dictionary={}
 	for row in rows:
@@ -4342,6 +4356,7 @@ func lan_restore_profile(record: Dictionary) -> void:
 	health=clampi(int(record["health"]),1,100)
 	for i in range(6): slot_items[i]=int(record["slots"][i])
 	selected=clampi(int(record["selected"]),1,6)
+	lan_apply_tools(record.get("tools",[]))
 	lan_apply_inventory(record["inventory"])
 	update_health()
 
@@ -4654,7 +4669,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.75"
+	get_window().title = "Reino Goblin 0.1.76"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -5600,7 +5615,7 @@ func _physics_process(dt: float) -> void:
 	if not lan_mode: advance_crops(dt)
 	if not lan_mode: advance_goblin(dt)
 	if not lan_mode and is_instance_valid(mob_manager): mob_manager.call("advance",dt)
-	if not lan_mode: advance_mining(dt)
+	advance_mining(dt)
 	if not lan_mode: advance_bow(dt)
 	advance_torches(dt)
 	advance_signs(dt)
@@ -5643,9 +5658,14 @@ func start_mining(p: Vector3i) -> bool:
 	mining_elapsed=0.0
 	mining_item=selected_material()
 	mining_kind=kind
+	if lan_mode and is_instance_valid(lan):
+		# An empty selected hotbar slot (e.g. just-broken tool) behaves like a hand.
+		mining_network_tool=mining_item if mining_item in LAN_SESSION.STORE.TOOL_IDS and stock(mining_item)>0 else 0
+		lan.call("request_mining_begin",p,mining_network_tool)
 	return true
 
 func cancel_mining() -> void:
+	if mining_kind!=AIR and lan_mode and is_instance_valid(lan): lan.call("request_mining_cancel")
 	mining_kind=AIR
 	mining_elapsed=0.0
 
@@ -5660,7 +5680,7 @@ func advance_mining(dt: float) -> void:
 	var origin:=camera.global_position
 	var q:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,7,[player.get_rid()])
 	var hit:=get_world_3d().direct_space_state.intersect_ray(q)
-	if hit.is_empty() or hit.collider==goblin or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id"):
+	if hit.is_empty() or hit.collider==goblin or hit.collider.has_meta("lan_peer") or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id"):
 		cancel_mining()
 		return
 	var point: Vector3=hit.position-hit.normal*.015
@@ -5669,7 +5689,13 @@ func advance_mining(dt: float) -> void:
 		return
 	mining_elapsed+=dt
 	var duration:=mining_seconds(mining_kind,mining_item)
+	if lan_mode: duration=LAN_SESSION.mining_duration(mining_kind,mining_network_tool)+.12 # host verifies its own elapsed time
 	if mining_elapsed>=duration:
+		if lan_mode:
+			if is_instance_valid(lan): lan.call("request_mining_finish",mining_cell,mining_network_tool)
+			mining_kind=AIR
+			mining_elapsed=0.0
+			return
 		var result:=player_dig_block(mining_cell)
 		if result!=AIR:
 			hit_text="Coletou "+item_name(result).to_lower()
@@ -5821,8 +5847,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				hit_text="Esvazie o baú antes de quebrar."
 				hud_update()
 				return
-			if placing_lan and selected_material() in CROP_SEEDS: lan.call("request_crop",true,cell_lan,selected_material())
-			else: lan.call("request_block",placing_lan,cell_lan,selected_material())
+			if not placing_lan:
+				cancel_mining()
+				start_mining(cell_lan)
+			elif selected_material() in CROP_SEEDS: lan.call("request_crop",true,cell_lan,selected_material())
+			else: lan.call("request_block",true,cell_lan,selected_material())
 			return
 		var gear_selected:=selected_material()
 		if event.button_index==MOUSE_BUTTON_LEFT and gear_selected==ITEM_BOW:
@@ -5896,7 +5925,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.75 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.76 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

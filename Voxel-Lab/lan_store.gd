@@ -8,7 +8,9 @@ const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
 const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47,48,49,57]
 const ORIENTED := [24,25,27,28,33,34,49,57]
-const ITEMS := [1,2,3,5,6,10,11,15,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62]
+const TOOL_IDS := [17,18,19,20,21,22]
+const MAX_TOOL_STACK := 64
+const ITEMS := [1,2,3,5,6,10,11,15,17,18,19,20,21,22,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -72,6 +74,38 @@ static func clean_sign(raw: String) -> String:
 		if result.length()>=SIGN_LIMIT: break
 	return result.strip_edges()
 
+static func tool_max(kind: int) -> int:
+	return 90 if kind in [18,20,22] else 30
+
+static func valid_tools(rows: Variant,inventory: Dictionary) -> bool:
+	if not rows is Array or rows.size()>TOOL_IDS.size(): return false
+	var seen: Dictionary={}
+	for row in rows:
+		if not row is Array or row.size()!=2 or not whole(row[0],17,22) or not row[1] is Array: return false
+		var kind:=int(row[0])
+		if seen.has(kind) or row[1].is_empty() or row[1].size()>MAX_TOOL_STACK or row[1].size()!=int(inventory.get(kind,0)): return false
+		for uses in row[1]:
+			if not whole(uses,1,tool_max(kind)): return false
+		seen[kind]=true
+	for kind: int in TOOL_IDS:
+		if int(inventory.get(kind,0))>0 and not seen.has(kind): return false
+	return true
+
+static func tool_rows(tools: Dictionary) -> Array:
+	var rows: Array=[]
+	for kind: int in TOOL_IDS:
+		var uses: Array=tools.get(kind,[])
+		if not uses.is_empty(): rows.append([kind,uses.duplicate()])
+	return rows
+
+static func tools_from_rows(rows: Array) -> Dictionary:
+	var tools: Dictionary={}
+	for row in rows:
+		var uses: Array=[]
+		for usage in row[1]: uses.append(int(usage))
+		tools[int(row[0])]=uses
+	return tools
+
 static func valid_profile(record: Variant) -> bool:
 	if not record is Dictionary: return false
 	if record.has("display_name") and (not record["display_name"] is String or clean_name(record["display_name"])!=record["display_name"]): return false
@@ -89,7 +123,7 @@ static func valid_profile(record: Variant) -> bool:
 		if not row is Array or row.size()!=2 or not whole(row[0],1,62) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
-	return true
+	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_world(data: Variant) -> bool:
 	if not data is Dictionary or data.get("format")!=FORMAT or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
@@ -133,7 +167,7 @@ static func valid_world(data: Variant) -> bool:
 		if not row[3] is Array or row[3].is_empty() or row[3].size()>CHEST_TYPES: return false
 		var kinds: Dictionary={}
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,62) or int(item[0]) not in ITEMS or not whole(item[1],1,CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,62) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 	var furnace_rows: Variant=data.get("furnaces",[])

@@ -149,9 +149,9 @@ jobs:
           $spawnAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_spawn_audit.gd' (Join-Path $testRoot 'spawn-audit')
           if ($spawnAudit -notmatch 'SPAWN AUDIT OK') { throw 'Auditoria do respawn seguro falhou.' }
           $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan.gd' (Join-Path $testRoot 'lan-unit')
-          if ($lan -notmatch 'LAN OK') { throw 'Teste LAN nao passou.' }
+          if ($lan -notmatch 'LAN OK' -or $lan -notmatch 'LAN TOOLS OK') { throw 'Teste LAN nao passou.' }
           $lanCapacity = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_capacity.gd' (Join-Path $testRoot 'lan-capacity')
-          if ($lanCapacity -notmatch 'LAN SIGN OK' -or $lanCapacity -notmatch 'LAN ROOF SLAB OK' -or $lanCapacity -notmatch 'LAN GLASS OK' -or $lanCapacity -notmatch 'LAN FURNACE ORE OK' -or $lanCapacity -notmatch 'LAN CHEST OK' -or $lanCapacity -notmatch 'LAN DOOR GATE OK' -or $lanCapacity -notmatch 'LAN CONSTRUCTION OK' -or $lanCapacity -notmatch 'LAN CAPACITY OK') { throw 'Capacidade de oito jogadores falhou.' }
+          if ($lanCapacity -notmatch 'LAN TOOLS CAPACITY OK' -or $lanCapacity -notmatch 'LAN SIGN OK' -or $lanCapacity -notmatch 'LAN ROOF SLAB OK' -or $lanCapacity -notmatch 'LAN GLASS OK' -or $lanCapacity -notmatch 'LAN FURNACE ORE OK' -or $lanCapacity -notmatch 'LAN CHEST OK' -or $lanCapacity -notmatch 'LAN DOOR GATE OK' -or $lanCapacity -notmatch 'LAN CONSTRUCTION OK' -or $lanCapacity -notmatch 'LAN CAPACITY OK') { throw 'Capacidade de oito jogadores falhou.' }
           $lanMenu = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_menu.gd' (Join-Path $testRoot 'lan-menu')
           if ($lanMenu -notmatch 'LAN MENU OK') { throw 'Menu e busca de LAN falharam.' }
           $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd' (Join-Path $testRoot 'creatures')
@@ -168,6 +168,8 @@ jobs:
               $h = Wait-Godot $hostJob
               $g = Wait-Godot $guestJob
               if ($h -notmatch 'LAN RESTART OK' -or $g -notmatch 'LAN RESTART OK') { throw 'Teste persistente LAN falhou.' }
+              if ($phase -eq 'phase1' -and $h -notmatch 'LAN TOOLS SCENE OK') { throw 'Teste de ferramenta no mundo real falhou.' }
+              if ($phase -eq 'phase2' -and ($h -notmatch 'LAN TOOLS RESTART OK' -or $g -notmatch 'LAN TOOLS RESTART OK')) { throw 'Teste de durabilidade persistente falhou.' }
             } finally {
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
