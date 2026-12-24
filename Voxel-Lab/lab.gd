@@ -119,8 +119,12 @@ func build_sector(key: Vector2i) -> void:
 					st.set_normal(normal)
 					for index in [0,2,1,0,3,2]:
 						var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
-						var tex_u := (float(texture_kind-1)*32.0+0.5+uv[index].x*31.0)/160.0
-						var tex_v := (0.5+uv[index].y*31.0)/32.0
+						var coord := uv[index]
+						var orientation := absi(hash(p+n*31)) % 4
+						if orientation%2==1: coord.x=1.0-coord.x
+						if n.y!=0 and orientation>=2: coord.y=1.0-coord.y
+						var tex_u := (float(texture_kind-1)*32.0+0.5+coord.x*31.0)/160.0
+						var tex_v := (0.5+coord.y*31.0)/32.0
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
 					faces+=1
@@ -180,41 +184,32 @@ func place_block(p: Vector3i, kind: int) -> bool:
 func make_texture() -> ImageTexture:
 	var atlas := Image.create(160,32,false,Image.FORMAT_RGB8)
 	var tiles: Array[Image] = []
+	var organic := FastNoiseLite.new()
+	organic.seed=7919
+	organic.frequency=.18
+	var soil := FastNoiseLite.new()
+	soil.seed=1927
+	soil.frequency=.10
 	for k in range(4):
 		var tile := Image.create(32,32,false,Image.FORMAT_RGB8)
 		for y in range(32):
 			for x in range(32):
-				var v := 0.82+float(absi(hash(Vector3i(x,y,k)))%19)*.01
+				var f := float(absi(hash(Vector3i(x,y,k)))%19)/18.0
+				var v := 0.82+f*.18
 				var base: Color = COLORS[k+1]
-				if k==0: base=Color("#93b96c")
-				elif k==1: base=Color("#876048")
+				if k==0:
+					# Fine, irregular natural-looking flecks, no repeated grass symbols.
+					base=Color("#91b36a")
+					v=.9+organic.get_noise_2d(x,y*1.55)*.17+(f-.5)*.13
+					if organic.get_noise_2d(x*2.7,y*1.1)>.4: v-=.09
+				elif k==1:
+					# Broader earth clusters, with subtle specks rather than aligned dots.
+					base=Color("#8b6248")
+					v=.89+soil.get_noise_2d(x,y)*.22+(f-.5)*.12
+					if organic.get_noise_2d(x+43,y+19)>.48: v+=.07
 				tile.set_pixel(x,y,base*Color(v,v,v,1))
-		if k==0:
-			# Clearly shaped blades, rather than just a different hue.
-			for gy in range(4):
-				for gx in range(4):
-					var x := gx*8+3+absi(hash(Vector2i(gx,gy)))%2
-					var y := gy*8+5
-					var blade := Color("#344c29")
-					for d in range(4): tile.set_pixel(x,y-d,blade)
-					tile.set_pixel(x-1,y-2,blade)
-					tile.set_pixel(x-2,y-3,blade)
-					tile.set_pixel(x+1,y-1,blade)
-					tile.set_pixel(x+2,y-2,blade)
-					tile.set_pixel(x+1,y-3,Color("#d1de9a"))
-		elif k==1:
-			# Broad, rounded little soil grains. No upright grass shapes.
-			for gy in range(4):
-				for gx in range(4):
-					var x := gx*8+2+absi(hash(Vector2i(gx,gy)))%3
-					var y := gy*8+3
-					for dx in range(-2,3):
-						for dy in range(-1,2):
-							if absi(dx)+absi(dy)<=2:
-								tile.set_pixel(x+dx,y+dy,Color("#5a412f") if dy>0 else Color("#b38b70"))
 		tiles.append(tile)
 		atlas.blit_rect(tile,Rect2i(0,0,32,32),Vector2i(k*32,0))
-	# Sides: identical soil grains, capped by a narrow grassy edge.
 	atlas.blit_rect(tiles[1],Rect2i(0,0,32,32),Vector2i(128,0))
 	for x in range(32):
 		for y in range(5+(x%3)):
@@ -254,7 +249,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.6"
+	title.text="Clareira Voxel 0.1.7"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -334,7 +329,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.6"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.7"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -483,7 +478,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.6\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.7\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
