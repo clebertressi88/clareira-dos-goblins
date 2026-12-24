@@ -1,6 +1,8 @@
 extends Node3D
 # Finite prototype; each 16x16 sector is one mesh and one collision body.
 # Procedural layers and edits are data, never a Node per block.
+const WALK_SPEED := 5.7
+const RUN_SPEED := 7.5
 const SIZE := 16
 const MIN_X := -32
 const MAX_X := 32
@@ -134,6 +136,7 @@ func dig_block(p: Vector3i) -> int:
 	return kind
 
 func _ready() -> void:
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.1"
 	material.vertex_color_use_as_albedo=true
 	material.roughness=1.0
 	var environment := Environment.new()
@@ -185,6 +188,9 @@ func _ready() -> void:
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 	hud_update()
 
+func movement_speed(running: bool) -> float:
+	return RUN_SPEED if running else WALK_SPEED
+
 func _physics_process(dt: float) -> void:
 	if not is_instance_valid(player):
 		return
@@ -193,7 +199,7 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_S): move.z+=1.0
 	if Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
-	var speed := 5.7 if Input.is_physical_key_pressed(KEY_SHIFT) else 2.9
+	var speed := movement_speed(Input.is_physical_key_pressed(KEY_SHIFT))
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
@@ -237,4 +243,4 @@ func _unhandled_input(event: InputEvent) -> void:
 func hud_update() -> void:
 	if not is_instance_valid(hud):
 		return
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.0\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Espaço: pular | Clique: escavar | ESC: soltar mouse\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.1\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Clique: escavar | ESC: soltar mouse\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,hit_text]
