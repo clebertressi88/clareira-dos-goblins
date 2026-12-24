@@ -4,12 +4,13 @@ const STORE = preload("res://lan_store.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 5
+const PROTOCOL := 6
 const MAX_PLAYERS := 8
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
 const ORIENTED := STORE.ORIENTED
 var orientations: Dictionary={}
+var shared_chests: Dictionary={}
 const ITEMS := STORE.ITEMS
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
 const MAX_EDITS := STORE.MAX_EDITS
@@ -97,6 +98,8 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[3]))
 			for row in data.get("orientations",[]):
 				_set_turn(Vector3i(int(row[0]),int(row[1]),int(row[2])),int(row[3]))
+			for row in data.get("chests",[]):
+				_chest_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),row[3])
 			for row in data["crops"]: game.crop_growth[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
 			game.day_clock=float(data["day_clock"])
 			_rebuild_snapshot()
@@ -182,8 +185,10 @@ func save_now() -> bool:
 	for cell: Vector3i in game.crop_growth: crops.append([cell.x,cell.y,cell.z,float(game.crop_growth[cell])])
 	var turns: Array=[]
 	for cell: Vector3i in orientations: turns.append([cell.x,cell.y,cell.z,int(orientations[cell])])
+	var chests: Array=[]
+	for cell: Vector3i in shared_chests: chests.append([cell.x,cell.y,cell.z,STORE.inventory_rows(shared_chests[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests}
 	if not STORE.write_atomic(world_path,data):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -304,6 +309,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	var crops: Array=[]
 	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell])])
 	_snapshot_crops.rpc_id(id,crops)
+	for cell: Vector3i in shared_chests: _chest_sync.rpc_id(id,cell,STORE.inventory_rows(shared_chests[cell]))
 	_snapshot_end.rpc_id(id,pvp,record,float(game.day_clock))
 	_host_count_status()
 	_refresh_capacity()
@@ -536,6 +542,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int) -> void:
 		_apply_structure_request(id,placing,cell,kind,old)
 		return
 	if placing and kind in ORIENTED: return
+	if not placing and old==30 and shared_chests.has(cell): return
 	var next:=0
 	var stock_kind:=old
 	var delta:=1
@@ -657,6 +664,45 @@ func _structure_sync(rows: Array) -> void:
 	for row in rows: game.rebuild_around(row[0])
 	game.hud_update()
 
+func request_chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int) -> void:
+	if not ready_for_play: return
+	if hosting: _apply_chest_transfer(1,cell,kind,deposit,amount)
+	else: _chest_request.rpc_id(1,cell,kind,deposit,amount)
+
+@rpc("any_peer","call_remote","reliable")
+func _chest_request(cell: Vector3i,kind: int,deposit: bool,amount: int) -> void:
+	if multiplayer.is_server(): _apply_chest_transfer(multiplayer.get_remote_sender_id(),cell,kind,deposit,amount)
+
+func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount: int) -> void:
+	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or amount<1 or amount>STORE.CHEST_STACK: return
+	var items:Dictionary=shared_chests.get(cell,{}).duplicate()
+	var current:=int(items.get(kind,0))
+	var own:=int(inventories[id].get(kind,0))
+	var moved:=0
+	if deposit:
+		if not shared_chests.has(cell) and shared_chests.size()>=STORE.MAX_CHESTS: return
+		if not items.has(kind) and items.size()>=STORE.CHEST_TYPES: return
+		moved=mini(mini(own,amount),STORE.CHEST_STACK-current)
+		if moved<=0 or not _stock_add(id,kind,-moved): return
+		items[kind]=current+moved
+	else:
+		moved=mini(mini(current,amount),STORE.MAX_STOCK-own)
+		if moved<=0 or not _stock_add(id,kind,moved): return
+		if current==moved: items.erase(kind)
+		else: items[kind]=current-moved
+	var rows:=STORE.inventory_rows(items)
+	_chest_sync(cell,rows)
+	for peer: int in participants:
+		if peer!=1: _chest_sync.rpc_id(peer,cell,rows)
+	_send_stock(id)
+
+@rpc("authority","call_remote","reliable")
+func _chest_sync(cell: Vector3i,rows: Array) -> void:
+	var items:=STORE.inventory_from_rows(rows)
+	if items.is_empty(): shared_chests.erase(cell)
+	else: shared_chests[cell]=items
+	if game.has_method("lan_apply_chest_state"): game.lan_apply_chest_state(cell,rows)
+
 @rpc("authority","call_remote","reliable")
 func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
 	_apply_block(cell,kind,id,stock_kind,delta)
@@ -664,6 +710,7 @@ func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) 
 func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	game.changes[cell]=kind
+	if kind==0 and game.has_method("lan_chest_removed"): game.lan_chest_removed(cell)
 	if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,kind)
 	game.rebuild_around(cell)
 	if id==multiplayer.get_unique_id():
@@ -707,6 +754,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 		for row in range(2):
 			var off:=row*3
 			if cells.slice(off,off+6)==[11,10,11,11,10,11]: return Vector2i(27,1)
+	if n==9 and filled==8 and planks==8 and cells[4]==0: return Vector2i(30,1)
 	return Vector2i.ZERO
 
 func request_craft(cells: Array) -> void:
