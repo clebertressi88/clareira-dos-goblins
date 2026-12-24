@@ -1,8 +1,8 @@
 extends Control
 var selected_slot := 1
 var amounts := PackedInt32Array([0,0,0,0,0,0])
-const NAMES := ["Grama","Terra","Pedra","","",""]
-const BASE := [Color("#94704c"),Color("#94704c"),Color("#7f878b")]
+const NAMES := ["Grama","Terra","Pedra","Madeira","Folhas",""]
+const BASE := [Color("#94704c"),Color("#94704c"),Color("#7f878b"),Color("#916337"),Color("#63864d")]
 func refresh(slot: int, counts: PackedInt32Array) -> void:
 	if selected_slot==slot and amounts==counts: return
 	selected_slot=slot
@@ -19,7 +19,7 @@ func _draw() -> void:
 		draw_circle(center,32,Color("#172425e8"))
 		draw_arc(center,31,0,TAU,48,Color("#fff0ad") if active else Color("#b4bfc4"),4.0 if active else 1.5,true)
 		draw_string(font,center+Vector2(-25,-16),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color.WHITE)
-		if i<3:
+		if i<5:
 			var base: Color = BASE[i]
 			var top := Color("#8eab54") if i==0 else base.lightened(.25)
 			var p := center+Vector2(0,-11)
