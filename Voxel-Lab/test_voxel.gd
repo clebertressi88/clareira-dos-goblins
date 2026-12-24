@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.70" or game.get_window().title!="Reino Goblin 0.1.70" or menu_title.text!="Reino Goblin 0.1.70" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.70") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.71" or game.get_window().title!="Reino Goblin 0.1.71" or menu_title.text!="Reino Goblin 0.1.71" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.71") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -52,6 +52,29 @@ func _run() -> void:
 		quit(1)
 		return
 	print("BUILD VISUAL OK: connected fence mesh and bounded torch light")
+	# Place two adjacent glass blocks in a loaded chunk, confirm one additional surface,
+	# internal faces are culled, and the same collision body contains the window.
+	var glass_key:Vector2i=game.chunks.keys()[0]
+	var glass_cell:=Vector3i(glass_key.x*16+2,20,glass_key.y*16+2)
+	game.changes[glass_cell]=game.GLASS
+	game.changes[glass_cell+Vector3i.RIGHT]=game.GLASS
+	game.build_sector(glass_key)
+	var glass_body:StaticBody3D=game.chunks[glass_key]
+	var glass_visual:MeshInstance3D=glass_body.get_node("Mesh")
+	var glass_collider:CollisionShape3D=glass_body.get_node("Collision")
+	if int(glass_body.get_meta("glass_faces",0))!=10 or glass_visual.mesh.get_surface_count()!=2 or glass_visual.mesh.surface_get_material(1)!=game.glass_material or glass_collider.shape==null or game.glass_material.transparency!=BaseMaterial3D.TRANSPARENCY_ALPHA:
+		printerr("GLASS FAIL: transparent merged surface or collision")
+		quit(1)
+		return
+	game.changes.erase(glass_cell)
+	game.changes.erase(glass_cell+Vector3i.RIGHT)
+	game.build_sector(glass_key)
+	if game.chunks[glass_key].get_node("Mesh").mesh.get_surface_count()!=1:
+		printerr("GLASS FAIL: glass-free sector gained an extra draw surface")
+		quit(1)
+		return
+	print("GLASS VISUAL OK: transparent shared surface, adjacent face cull, collision and no unused draw surface")
+
 
 	var goblin: CharacterBody3D=game.get("goblin")
 	var limbs: Array=game.get("goblin_arms")
@@ -247,7 +270,7 @@ func _run() -> void:
 		return
 	var tex: ImageTexture = game.call("make_texture")
 	var img := tex.get_image()
-	if img.get_width()!=384 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+	if img.get_width()!=416 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
@@ -1294,7 +1317,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=43:
+	if visual_kinds.size()!=45:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1342,7 +1365,7 @@ func _run() -> void:
 		var uv: PackedVector2Array=arrays[Mesh.ARRAY_TEX_UV]
 		var normals: PackedVector3Array=arrays[Mesh.ARRAY_NORMAL]
 		for i in range(uv.size()):
-			var actual:=floori(uv[i].x*384.0/32.0)
+			var actual:=floori(uv[i].x*416.0/32.0)
 			var expected: int=int(game.call("voxel_texture_kind",kind,Vector3i(normals[i])))-1
 			if actual!=expected:
 				printerr("VOXEL FAIL: atlas UV mapping for dropped item ",kind)
@@ -1358,7 +1381,7 @@ func _run() -> void:
 		quit(1)
 		return
 	for id: int in visual_ids.values(): game.call("remove_drop",id)
-	print("ITEM VISUAL OK: 43 actual dropped meshes, ground alignment, distinct ore atlas and full door")
+	print("ITEM VISUAL OK: 45 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
