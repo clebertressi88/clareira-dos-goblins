@@ -41,10 +41,8 @@ var decay_marked: Dictionary = {}
 var decay_timer := 0.0
 var grass_timer := 0.0
 var health := 100
-var health_bar: ProgressBar
-var health_label: Label
 var fall_tracking := false
-var fall_peak := 0.0
+var fall_origin := 0.0
 var hit_flash := 0.0
 var grass_queue: Array[Vector3i] = []
 var grass_marked: Dictionary = {}
@@ -623,12 +621,13 @@ func safe_spawn() -> Vector3:
 	return fallback
 
 func fall_damage(distance: float) -> int:
-	return maxi(0,int(ceil(maxf(0.0,distance-3.0)*10.0)))
+	return maxi(0,roundi(distance)-3)*10
 
 func apply_damage(amount: int) -> void:
 	if amount<=0: return
 	health=maxi(0,health-amount)
 	hit_flash=.55
+	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 	hit_text="Dano de queda: %d" % amount
 	if health==0:
 		health=100
@@ -640,37 +639,7 @@ func apply_damage(amount: int) -> void:
 	update_health()
 
 func update_health() -> void:
-	if is_instance_valid(health_bar):
-		health_bar.value=health
-		health_label.text="Vida %d/100" % health
-
-func make_health(root: Control) -> void:
-	health_bar=ProgressBar.new()
-	root.add_child(health_bar)
-	health_bar.mouse_filter=Control.MOUSE_FILTER_IGNORE
-	health_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	health_bar.offset_left=-120
-	health_bar.offset_right=120
-	health_bar.offset_top=-124
-	health_bar.offset_bottom=-103
-	health_bar.show_percentage=false
-	health_bar.max_value=100
-	var fill := StyleBoxFlat.new()
-	fill.bg_color=Color("#b34143")
-	fill.set_corner_radius_all(5)
-	var back := StyleBoxFlat.new()
-	back.bg_color=Color("#24272ae8")
-	back.set_corner_radius_all(5)
-	health_bar.add_theme_stylebox_override("fill",fill)
-	health_bar.add_theme_stylebox_override("background",back)
-	health_label=Label.new()
-	health_bar.add_child(health_label)
-	health_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	health_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	health_label.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
-	health_label.add_theme_font_size_override("font_size",14)
-	health_label.mouse_filter=Control.MOUSE_FILTER_IGNORE
-	update_health()
+	if is_instance_valid(hotbar): hotbar.call("set_health",health)
 
 func recover_player() -> void:
 	player.position=safe_spawn()
@@ -691,9 +660,10 @@ func make_menu(canvas: CanvasLayer) -> void:
 	hotbar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	hotbar.offset_left=-250
 	hotbar.offset_right=250
-	hotbar.offset_top=-100
+	hotbar.offset_top=-140
 	hotbar.offset_bottom=-12
-	make_health(root)
+	hotbar.call("set_atlas",material.albedo_texture)
+	update_health()
 	pause_panel=PanelContainer.new()
 	root.add_child(pause_panel)
 	pause_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -704,7 +674,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.20"
+	title.text="Clareira Voxel 0.1.21"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -872,7 +842,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.20"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.21"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -1004,15 +974,13 @@ func _physics_process(dt: float) -> void:
 		fall_tracking=false
 	elif player.is_on_floor():
 		if fall_tracking:
-			var distance := fall_peak-player.position.y
+			var distance := fall_origin-player.position.y
 			fall_tracking=false
 			apply_damage(fall_damage(distance))
 	else:
 		if not fall_tracking:
 			fall_tracking=true
-			fall_peak=maxf(previous_y,player.position.y)
-		else:
-			fall_peak=maxf(fall_peak,player.position.y)
+			fall_origin=previous_y
 	var head_under := in_water(camera.global_position)
 	if is_instance_valid(water_overlay):
 		water_overlay.color=Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0)
@@ -1101,7 +1069,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.20\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.21\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,wood_count,leaf_count,0]))
