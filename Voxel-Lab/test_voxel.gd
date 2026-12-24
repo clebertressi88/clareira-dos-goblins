@@ -37,7 +37,7 @@ func _run() -> void:
 		printerr("VOXEL FAIL: goblin mesh grouping")
 		quit(1)
 		return
-	if not game.call("damage_goblin",20) or int(game.get("goblin_health"))!=80:
+	if not game.call("damage_goblin",20) or int(game.get("goblin_health"))!=80 or float(game.get("goblin_hurt_timer"))<=0.0 or not game.get("goblin_palette").emission_enabled:
 		printerr("VOXEL FAIL: goblin damage")
 		quit(1)
 		return
