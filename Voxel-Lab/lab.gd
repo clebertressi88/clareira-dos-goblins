@@ -329,6 +329,19 @@ var mission_index := 0
 const BIOME_MISSIONS := [{"title":"Lenha para o acampamento","need":WOOD,"amount":8,"reward":ITEM_APPLE,"reward_amount":4},{"title":"Reparos de pedra","need":STONE,"amount":12,"reward":TORCH,"reward_amount":4},{"title":"Alimento para a viagem","need":ITEM_CARROT,"amount":4,"reward":ITEM_SAPLING,"reward_amount":4}]
 const UPDATER = preload("res://updater.gd")
 const LAN_SESSION = preload("res://lan_session.gd")
+const LAN_DISCOVERY = preload("res://lan_discovery.gd")
+var lan_menu: PanelContainer
+var lan_host_options: VBoxContainer
+var lan_join_options: VBoxContainer
+var lan_address_list: OptionButton
+var lan_pvp_option: CheckBox
+var lan_start_button: Button
+var lan_host_list: OptionButton
+var lan_join_button: Button
+var lan_manual_ip: LineEdit
+var lan_manual_button: Button
+var lan_menu_status: Label
+var lan_discovery: Node
 var lan_mode := false
 var lan_exit_pending := false
 var lan: Node
@@ -2395,7 +2408,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.61"
+	title.text="Clareira Voxel 0.1.62"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2421,20 +2434,159 @@ func make_menu(canvas: CanvasLayer) -> void:
 	update_label.text="Atualizações do laboratório"
 	box.add_child(update_label)
 	if not lan_mode:
+		var host_button:=Button.new()
+		host_button.text="Abrir para LAN"
+		host_button.pressed.connect(show_lan_menu.bind(true))
+		box.add_child(host_button)
+		var join_button:=Button.new()
+		join_button.text="Entrar em partida LAN"
+		join_button.pressed.connect(show_lan_menu.bind(false))
+		box.add_child(join_button)
 		var world_button:=Button.new()
 		world_button.text="Voltar ao mundo clássico (save separado)" if world_biomes else "Mundo com biomas (save separado)"
 		world_button.pressed.connect(func():
 			var result:=world_command(PackedStringArray(["/mundo","classico" if world_biomes else "biomas"]))
 			if not result.is_empty(): hit_text=result; set_menu(false); hud_update())
 		box.add_child(world_button)
+	else:
+		var exit_lan:=Button.new()
+		exit_lan.text="Sair da LAN e voltar ao solo"
+		exit_lan.pressed.connect(func(): call_deferred("leave_lan_session",true))
+		box.add_child(exit_lan)
 	var quit_button := Button.new()
 	quit_button.text="Salvar no host e sair" if lan_mode else "Salvar e sair"
 	quit_button.pressed.connect(_save_and_quit)
 	box.add_child(quit_button)
 	pause_panel.hide()
+	if not lan_mode: make_lan_menu(root)
 	make_command_panel(root)
 	make_inventory(root)
 	make_storage_panel(root)
+
+func make_lan_menu(root: Control) -> void:
+	lan_discovery=LAN_DISCOVERY.new()
+	add_child(lan_discovery)
+	lan_discovery.connect("hosts_changed",refresh_discovered_hosts)
+	lan_menu=PanelContainer.new()
+	root.add_child(lan_menu)
+	lan_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	lan_menu.offset_left=-245
+	lan_menu.offset_right=245
+	lan_menu.offset_top=-150
+	lan_menu.offset_bottom=150
+	var box:=VBoxContainer.new()
+	box.add_theme_constant_override("separation",8)
+	lan_menu.add_child(box)
+	var heading:=Label.new()
+	heading.text="Multiplayer · rede local"
+	heading.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(heading)
+	lan_host_options=VBoxContainer.new()
+	box.add_child(lan_host_options)
+	var host_hint:=Label.new()
+	host_hint.text="Escolha o endereço Wi-Fi ou cabo deste PC.\nO mapa LAN é salvo neste computador, separado do solo."
+	lan_host_options.add_child(host_hint)
+	lan_address_list=OptionButton.new()
+	lan_host_options.add_child(lan_address_list)
+	lan_pvp_option=CheckBox.new()
+	lan_pvp_option.text="Permitir combate entre jogadores (PvP)"
+	lan_host_options.add_child(lan_pvp_option)
+	lan_start_button=Button.new()
+	lan_start_button.text="Abrir para LAN"
+	lan_start_button.pressed.connect(start_lan_from_menu)
+	lan_host_options.add_child(lan_start_button)
+	lan_join_options=VBoxContainer.new()
+	box.add_child(lan_join_options)
+	var guest_hint:=Label.new()
+	guest_hint.text="Partidas encontradas na mesma rede:"
+	lan_join_options.add_child(guest_hint)
+	lan_host_list=OptionButton.new()
+	lan_join_options.add_child(lan_host_list)
+	lan_join_button=Button.new()
+	lan_join_button.text="Entrar na partida selecionada"
+	lan_join_button.disabled=true
+	lan_join_button.pressed.connect(join_discovered_lan)
+	lan_join_options.add_child(lan_join_button)
+	var alternate:=Label.new()
+	alternate.text="Ou digite o IP do anfitrião:"
+	lan_join_options.add_child(alternate)
+	var manual:=HBoxContainer.new()
+	lan_join_options.add_child(manual)
+	lan_manual_ip=LineEdit.new()
+	lan_manual_ip.placeholder_text="192.168.0.10"
+	lan_manual_ip.max_length=15
+	lan_manual_ip.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	lan_manual_ip.text_submitted.connect(func(_value: String): join_lan_from_menu(lan_manual_ip.text))
+	manual.add_child(lan_manual_ip)
+	lan_manual_button=Button.new()
+	lan_manual_button.text="Entrar por IP"
+	lan_manual_button.pressed.connect(func(): join_lan_from_menu(lan_manual_ip.text))
+	manual.add_child(lan_manual_button)
+	lan_menu_status=Label.new()
+	lan_menu_status.custom_minimum_size.x=440
+	lan_menu_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(lan_menu_status)
+	var back:=Button.new()
+	back.text="Voltar ao menu"
+	back.pressed.connect(close_lan_menu)
+	box.add_child(back)
+	lan_menu.hide()
+
+func show_lan_menu(hosting: bool) -> void:
+	if lan_mode or not is_instance_valid(lan_menu): return
+	lan_discovery.call("stop_listening")
+	pause_panel.hide()
+	lan_menu.show()
+	lan_host_options.visible=hosting
+	lan_join_options.visible=not hosting
+	if hosting:
+		lan_address_list.clear()
+		var addresses:=LAN_SESSION.local_addresses()
+		for address: String in addresses:
+			lan_address_list.add_item(address)
+		lan_start_button.disabled=addresses.is_empty()
+		lan_menu_status.text="Nenhum endereço local disponível. Confira o Wi-Fi ou cabo." if addresses.is_empty() else "Somente computadores desta rede poderão entrar."
+	else:
+		refresh_discovered_hosts([])
+		if not bool(lan_discovery.call("start_listening")):
+			lan_menu_status.text="Não foi possível procurar partidas. Use o IP manual."
+		else: lan_menu_status.text="Procurando partidas... mantenha o outro jogo aberto."
+
+func close_lan_menu() -> void:
+	if not is_instance_valid(lan_menu): return
+	lan_menu.hide()
+	lan_discovery.call("stop_listening")
+	if menu_open: pause_panel.show()
+
+func refresh_discovered_hosts(hosts: Array) -> void:
+	if not is_instance_valid(lan_host_list): return
+	var prev: String=""
+	if lan_host_list.selected>=0 and lan_host_list.item_count>0: prev=str(lan_host_list.get_item_metadata(lan_host_list.selected))
+	lan_host_list.clear()
+	for host: Dictionary in hosts:
+		var address: String=host["address"]
+		lan_host_list.add_item("Clareira · %s · PvP %s" % [address,"ligado" if host["pvp"] else "desligado"])
+		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
+		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
+	lan_join_button.disabled=hosts.is_empty()
+	if lan_menu.visible and lan_join_options.visible:
+		lan_menu_status.text="Procurando partidas... ou use o IP manual." if hosts.is_empty() else "%d partida(s) encontrada(s)." % hosts.size()
+
+func start_lan_from_menu() -> void:
+	if lan_address_list.selected<0: return
+	var address:=lan_address_list.get_item_text(lan_address_list.selected)
+	var args:=PackedStringArray(["/lan","host",address])
+	if lan_pvp_option.button_pressed: args.append("pvp")
+	var result:=lan_command(args)
+	if not result.is_empty(): lan_menu_status.text=result
+
+func join_lan_from_menu(address: String) -> void:
+	var result:=lan_command(PackedStringArray(["/lan","join",address.strip_edges()]))
+	if not result.is_empty(): lan_menu_status.text=result
+
+func join_discovered_lan() -> void:
+	if lan_host_list.selected<0 or lan_host_list.item_count==0: return
+	join_lan_from_menu(str(lan_host_list.get_item_metadata(lan_host_list.selected)))
 
 func item_name(kind: int) -> String:
 	if kind in [BED,BED_HEAD]: return "Cama"
@@ -3391,6 +3543,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func set_menu(open: bool) -> void:
+	if is_instance_valid(lan_menu) and lan_menu.visible: close_lan_menu()
 	menu_open=open
 	pause_panel.visible=open
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
@@ -3759,7 +3912,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	if lan_mode: get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.61"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.62"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -4828,7 +4981,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not is_instance_valid(camera):
 		return
 	if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
-		set_menu(not menu_open)
+		if is_instance_valid(lan_menu) and lan_menu.visible: close_lan_menu()
+		else: set_menu(not menu_open)
 		get_viewport().set_input_as_handled()
 		return
 	if menu_open or command_open or inventory_open:
@@ -4968,7 +5122,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.61 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.62 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -4998,5 +5152,5 @@ func hud_update() -> void:
 			fractions.append(f)
 		hotbar.call("set_durability",fractions)
 
-# 0.1.61: LAN persistente privada, biomas opcionais e equipamento solo.
+# 0.1.62: LAN persistente privada, biomas opcionais e equipamento solo.
 
