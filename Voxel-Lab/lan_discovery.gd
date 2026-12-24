@@ -3,7 +3,8 @@ extends Node
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 2
+const PROTOCOL := 3
+const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000
 const MAX_HOSTS := 32
@@ -16,6 +17,8 @@ var dest_address := "255.255.255.255"
 var advert_timer := 0.0
 var advert_pvp := false
 var advert_ready := false
+var advert_players := 1
+var advert_capacity := MAX_PLAYERS
 
 static func private_address(address: String) -> bool:
 	var pieces:=address.split(".")
@@ -62,22 +65,29 @@ func stop_advertising() -> void:
 	advert_ready=false
 	if sender!=null: sender.close(); sender=null
 
-func set_available(available: bool) -> void:
-	if available and not advert_ready: advert_timer=0.0
-	advert_ready=available
+func set_available(available: bool,players: int=1,capacity: int=MAX_PLAYERS) -> void:
+	var valid:=capacity==MAX_PLAYERS and players>=1 and players<capacity
+	if available and valid and (not advert_ready or advert_players!=players): advert_timer=0.0
+	advert_players=clampi(players,1,MAX_PLAYERS)
+	advert_capacity=MAX_PLAYERS
+	advert_ready=available and valid
 
 func broadcast_now() -> void:
 	if sender==null or not advertising or not advert_ready: return
-	var data: Dictionary={"app":MARKER,"protocol":PROTOCOL,"port":GAME_PORT,"address":advert_address,"pvp":advert_pvp}
+	var data: Dictionary={"app":MARKER,"protocol":PROTOCOL,"port":GAME_PORT,"address":advert_address,"pvp":advert_pvp,"players":advert_players,"capacity":advert_capacity}
 	sender.put_packet(JSON.stringify(data).to_utf8_buffer())
 
 func ingest(packet: PackedByteArray,source: String,time_ms: int) -> bool:
 	if packet.size()>512 or not private_address(source): return false
-	var info: Variant=JSON.parse_string(packet.get_string_from_utf8())
+	var parser:=JSON.new()
+	if parser.parse(packet.get_string_from_utf8())!=OK: return false
+	var info: Variant=parser.data
 	if not info is Dictionary or info.get("app")!=MARKER or info.get("protocol")!=PROTOCOL or info.get("port")!=GAME_PORT or info.get("address")!=source or not info.get("pvp") is bool: return false
+	var count: Variant=info.get("players")
+	if (not count is int and not count is float) or not is_finite(float(count)) or floorf(float(count))!=float(count) or int(count)<1 or int(count)>=MAX_PLAYERS or info.get("capacity")!=MAX_PLAYERS: return false
 	if not hosts.has(source) and hosts.size()>=MAX_HOSTS: return false
-	var changed: bool=not hosts.has(source) or bool(hosts[source]["pvp"])!=bool(info["pvp"])
-	hosts[source]={"address":source,"pvp":info["pvp"],"seen":time_ms}
+	var changed: bool=not hosts.has(source) or bool(hosts[source]["pvp"])!=bool(info["pvp"]) or int(hosts[source]["players"])!=int(count)
+	hosts[source]={"address":source,"pvp":info["pvp"],"players":int(count),"capacity":MAX_PLAYERS,"seen":time_ms}
 	return changed
 
 func list_hosts() -> Array:
@@ -85,7 +95,7 @@ func list_hosts() -> Array:
 	addresses.sort()
 	var result: Array=[]
 	for address: String in addresses:
-		result.append({"address":address,"pvp":hosts[address]["pvp"]})
+		result.append({"address":address,"pvp":hosts[address]["pvp"],"players":hosts[address]["players"],"capacity":hosts[address]["capacity"]})
 	return result
 
 func _process(dt: float) -> void:
