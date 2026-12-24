@@ -36,6 +36,13 @@ const SAND := 46
 const GLASS := 47
 const WOOD_SLAB := 48
 const WOOD_ROOF := 49
+const WOOD_SIGN := 57
+var sign_texts:Dictionary={}
+var sign_nodes:Dictionary={}
+var sign_timer:=0.0
+var sign_dialog:ConfirmationDialog
+var sign_entry:LineEdit
+var editing_sign:=Vector3i(0,-999,0)
 var glass_material:=StandardMaterial3D.new()
 var seed_count := 0
 var carrot_count := 0
@@ -113,8 +120,8 @@ var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
 var charcoal_mesh: ArrayMesh
 var charcoal_material:=StandardMaterial3D.new()
-const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF]
-const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,WOOD_SLAB,WOOD_ROOF]
+const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
 var torch_cells: Dictionary={}
@@ -1781,6 +1788,9 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 		faces+=structure_box(st,p,Vector3.ZERO,Vector3(1,.5,1),8)
 	elif kind==WOOD_ROOF:
 		faces+=append_roof_mesh(st,p,turn)
+	elif kind==WOOD_SIGN:
+		faces+=structure_box(st,p,Vector3(.43,0,.43),Vector3(.57,.68,.57),6,turn)
+		faces+=structure_box(st,p,Vector3(.04,.64,.43),Vector3(.96,.99,.57),8,turn)
 	elif kind==WOOD_STAIRS:
 		faces+=structure_box(st,p,Vector3.ZERO,Vector3(1,.5,1),8,turn)
 		faces+=structure_box(st,p,Vector3(0,.5,.5),Vector3(1,1,1),8,turn)
@@ -2146,6 +2156,7 @@ func restore_bed_spawn(raw: Variant) -> void:
 
 func dig_structure(p: Vector3i,kind: int) -> int:
 	var item:=structure_item(kind)
+	if item==WOOD_SIGN: _apply_sign_text(p,"")
 	if item==CHEST and not chest_contents.get(p,{}).is_empty():
 		hit_text="Esvazie o baú antes de quebrar."
 		return AIR
@@ -2323,7 +2334,7 @@ func stock(kind: int) -> int:
 	return 0
 
 func place_block(p: Vector3i, kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
@@ -2438,6 +2449,91 @@ func lan_apply_furnace_state(cell: Vector3i,remaining: float,output: int) -> voi
 	if output==0: furnace_states.erase(cell)
 	else: furnace_states[cell]={"remaining":remaining,"output":output}
 	if inventory_open and active_storage_kind==FURNACE and active_storage_cell==cell: refresh_storage_panel()
+
+func _apply_sign_text(cell:Vector3i,text:String) -> void:
+	if text.is_empty():
+		sign_texts.erase(cell)
+		if sign_nodes.has(cell):
+			sign_nodes[cell].queue_free()
+			sign_nodes.erase(cell)
+	else:
+		sign_texts[cell]=text
+		if sign_nodes.has(cell): sign_nodes[cell].text=text
+	if is_instance_valid(player): advance_signs(.7)
+
+func set_sign_text(cell:Vector3i,raw:String) -> bool:
+	if block_at(cell)!=WOOD_SIGN: return false
+	var text:=LAN_SESSION.STORE.clean_sign(raw)
+	if lan_mode:
+		if not is_instance_valid(lan): return false
+		lan.call("request_sign",cell,text)
+	else:
+		if not text.is_empty() and not sign_texts.has(cell) and sign_texts.size()>=LAN_SESSION.STORE.MAX_SIGNS: return false
+		_apply_sign_text(cell,text)
+	return true
+
+func lan_apply_sign(cell:Vector3i,text:String) -> void:
+	_apply_sign_text(cell,LAN_SESSION.STORE.clean_sign(text))
+
+func advance_signs(dt:float) -> void:
+	sign_timer+=dt
+	if sign_timer<.65: return
+	sign_timer=0.0
+	var nearby:Array[Vector3i]=[]
+	for p:Vector3i in sign_texts:
+		if chunks.has(sector_at(p)) and player.position.distance_squared_to(Vector3(p))<324.0: nearby.append(p)
+	nearby.sort_custom(func(a:Vector3i,b:Vector3i): return player.position.distance_squared_to(Vector3(a))<player.position.distance_squared_to(Vector3(b)))
+	if nearby.size()>32: nearby.resize(32)
+	for p:Vector3i in sign_nodes.keys():
+		if p not in nearby:
+			sign_nodes[p].queue_free()
+			sign_nodes.erase(p)
+	for p:Vector3i in nearby:
+		if sign_nodes.has(p): continue
+		if block_at(p)!=WOOD_SIGN: continue
+		var label:=Label3D.new()
+		var yaw:=float(int(structure_orientation.get(p,0)))*PI*.5
+		label.position=Vector3(p)+Vector3(.5,.815,.5)+Vector3(0,0,-.077).rotated(Vector3.UP,yaw)
+		label.rotation.y=yaw+PI
+		label.text=str(sign_texts[p])
+		label.font_size=20
+		label.pixel_size=.0055
+		label.width=155
+		label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		label.modulate=Color("#372c1d")
+		label.outline_size=0
+		label.no_depth_test=false
+		add_child(label)
+		sign_nodes[p]=label
+
+func make_sign_editor() -> void:
+	sign_dialog=ConfirmationDialog.new()
+	sign_dialog.title="Editar placa"
+	sign_dialog.ok_button_text="Salvar"
+	var box:=VBoxContainer.new()
+	box.custom_minimum_size=Vector2(340,70)
+	var hint:=Label.new()
+	hint.text="Escreva até 40 caracteres"
+	box.add_child(hint)
+	sign_entry=LineEdit.new()
+	sign_entry.max_length=40
+	sign_entry.placeholder_text="Ex.: Casa do Davi"
+	box.add_child(sign_entry)
+	sign_dialog.add_child(box)
+	add_child(sign_dialog)
+	sign_dialog.confirmed.connect(func():
+		set_sign_text(editing_sign,sign_entry.text)
+		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED)
+	sign_dialog.canceled.connect(func(): Input.mouse_mode=Input.MOUSE_MODE_CAPTURED)
+	sign_dialog.close_requested.connect(func(): Input.mouse_mode=Input.MOUSE_MODE_CAPTURED)
+
+func open_sign_editor(cell:Vector3i) -> void:
+	if not is_instance_valid(sign_dialog) or block_at(cell)!=WOOD_SIGN: return
+	editing_sign=cell
+	sign_entry.text=str(sign_texts.get(cell,""))
+	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+	sign_dialog.popup_centered(Vector2i(380,170))
+	sign_entry.grab_focus()
 
 func lan_set_structure_orientation(cell: Vector3i,turn: int) -> void:
 	if turn<0: structure_orientation.erase(cell)
@@ -2727,7 +2823,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.72"
+	title.text="Reino Goblin 0.1.73"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -2935,6 +3031,7 @@ func item_name(kind: int) -> String:
 	if kind==GLASS: return "Vidro"
 	if kind==WOOD_SLAB: return "Laje de madeira"
 	if kind==WOOD_ROOF: return "Telhado inclinado"
+	if kind==WOOD_SIGN: return "Placa de madeira"
 	if kind==ITEM_SEED: return "Semente"
 	if kind==ITEM_CARROT: return "Cenoura"
 	if kind==COAL_ORE: return "Minério de carvão"
@@ -2943,7 +3040,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
 
 func durable_item(kind: int) -> bool:
 	return kind==ITEM_CLUB or kind==ITEM_WOOD_SWORD or kind in NEW_TOOLS
@@ -3438,6 +3535,7 @@ func craft_grid_result() -> Vector2i:
 				if craft_cells[index]==PLANKS and craft_cells[index+1]==PLANKS and craft_cells[index+columns]==PLANKS and craft_cells[index+columns+1]==PLANKS: return Vector2i(WORKBENCH,1)
 	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(PLANKS,0))==1 or int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
 	if craft_at_bench:
+		if filled==7 and craft_cells==[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]: return Vector2i(WOOD_SIGN,3)
 		if filled==3 and int(counts.get(PLANKS,0))==3:
 			for row in range(3):
 				if craft_cells.slice(row*3,row*3+3)==[PLANKS,PLANKS,PLANKS]: return Vector2i(WOOD_SLAB,6)
@@ -3516,7 +3614,7 @@ func refresh_inventory() -> void:
 	for child in inventory_items.get_children():
 		inventory_items.remove_child(child)
 		child.queue_free()
-	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF]:
+	for item: int in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
 		if stock(item)<=0: continue
 		add_inventory_circle(item,stock(item))
 	while inventory_items.get_child_count()<12:
@@ -3571,6 +3669,7 @@ func craft_recipe(item: int) -> bool:
 			WOOD_STAIRS: planks=6; amount=4
 			WOOD_SLAB: planks=3; amount=6
 			WOOD_ROOF: planks=3; amount=3
+			WOOD_SIGN: planks=6; sticks=1; amount=3
 			CHEST: planks=8; amount=1
 			FURNACE: stones=8; amount=1
 		if plank_count<planks or stick_count<sticks or stone_count<stones: return false
@@ -3667,7 +3766,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -4108,7 +4207,9 @@ func save_lab() -> bool:
 		orientations.append([p.x,p.y,p.z,structure_orientation[p]])
 	var crops: Array=[]
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p]])
-	var payload: Dictionary={"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var signs:Array=[]
+	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
+	var payload: Dictionary={"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
@@ -4168,7 +4269,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,SAND,GLASS,WOOD_SLAB,WOOD_ROOF]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -4204,6 +4305,10 @@ func load_lab(force_headless: bool=false) -> void:
 			if row is Array and row.size()==4:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=clampi(int(row[3]),0,3)
+	for row in data.get("signs",[]):
+		if row is Array and row.size()==4:
+			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if int(changes.get(cell,AIR))==WOOD_SIGN: _apply_sign_text(cell,LAN_SESSION.STORE.clean_sign(str(row[3])))
 	restore_bed_spawn(data.get("bed_spawn",[]))
 	var saved_structures: Variant=data.get("structure_counts",{})
 	if saved_structures is Dictionary:
@@ -4257,7 +4362,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF]: slot_items[i]=kind
+			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -4276,7 +4381,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -4296,7 +4401,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.72"
+	get_window().title = "Reino Goblin 0.1.73"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -4416,6 +4521,7 @@ void fragment() {
 	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	canvas.add_child(cross)
 	make_menu(canvas)
+	make_sign_editor()
 	updater=UPDATER.new()
 	add_child(updater)
 	updater.connect("status_changed",on_update_state)
@@ -5141,7 +5247,7 @@ func day_label() -> String:
 
 func _physics_process(dt: float) -> void:
 	if is_instance_valid(player): advance_furnaces(dt)
-	if not is_instance_valid(player) or menu_open or command_open or inventory_open:
+	if not is_instance_valid(player) or menu_open or command_open or inventory_open or (is_instance_valid(sign_dialog) and sign_dialog.visible):
 		return
 	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))):
 		hud_update()
@@ -5242,6 +5348,7 @@ func _physics_process(dt: float) -> void:
 	if not lan_mode: advance_mining(dt)
 	if not lan_mode: advance_bow(dt)
 	advance_torches(dt)
+	advance_signs(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=respawn_position()
 		ensure_near(player.position)
@@ -5314,7 +5421,7 @@ func advance_mining(dt: float) -> void:
 		hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*mining_elapsed/duration)]
 
 func select_block_kind(kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF] or stock(kind)<=0:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0:
 		hit_text="Você não tem esse bloco no inventário."
 		return false
 	var slot:=slot_items.find(kind)
@@ -5333,6 +5440,9 @@ func try_toggle_structure() -> bool:
 	var point: Vector3=hit.position-hit.normal*.015
 	var cell:=Vector3i(floori(point.x),floori(point.y),floori(point.z))
 	var kind:=block_at(cell)
+	if kind==WOOD_SIGN:
+		open_sign_editor(cell)
+		return true
 	if kind in [BED,BED_HEAD]:
 		set_bed_spawn(cell)
 		return true
@@ -5364,7 +5474,7 @@ func scroll_slot(slot: int, direction: int) -> int:
 	return posmod(slot-1+direction,6)+1
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_instance_valid(camera):
+	if not is_instance_valid(camera) or (is_instance_valid(sign_dialog) and sign_dialog.visible):
 		return
 	if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		if is_instance_valid(lan_menu) and lan_menu.visible: close_lan_menu()
@@ -5433,6 +5543,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.button_index==MOUSE_BUTTON_RIGHT and not Input.is_physical_key_pressed(KEY_SHIFT):
 				var inside:Vector3=hit_lan.position-hit_lan.normal*.015
 				var target_cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
+				if block_at(target_cell)==WOOD_SIGN:
+					open_sign_editor(target_cell)
+					return
 				if block_at(target_cell) in [CHEST,FURNACE]:
 					open_storage(target_cell,block_at(target_cell))
 					return
@@ -5525,7 +5638,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.72 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.73 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
