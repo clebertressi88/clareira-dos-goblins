@@ -1,0 +1,267 @@
+name: Jogo completo modelos leves (teste isolado)
+on:
+  push:
+    branches: [teste/jogo-completo-modelos-leves]
+    paths: ['.github/workflows/jogo-teste-modelos-leves.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  statuses: write
+jobs:
+  windows:
+    runs-on: [self-hosted, Windows, X64, clareira-goblins]
+    timeout-minutes: 30
+    concurrency:
+      group: clareira-jogo-teste-modelos-leves
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: powershell
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_win64.exe.zip" -OutFile $archive
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Invoke-WebRequest -Uri "$base/Godot_v$version-stable_export_templates.tpz" -OutFile $templateZip
+              $extractDir = Join-Path $toolsDir 'template-files'
+              Expand-Archive -Path $templateZip -DestinationPath $extractDir -Force
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              $files = Get-ChildItem $extractDir -Filter 'windows_*_x86_64.exe' -File -Recurse
+              foreach ($file in $files) { Copy-Item $file.FullName (Join-Path $templateDir $file.Name) -Force }
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Incorporar modelo Dire Wolf Lite ao jogo
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:GITHUB_WORKSPACE 'Projeto-Godot/modelos/dire_wolf/Dire_Wolf_Lite.glb'
+          $names = @('Dire_Wolf_Lite.glb','Dire_Wolf_Lite_v1.0.0.zip')
+          $candidates = @()
+          if ($env:CLAREIRA_DIRE_WOLF_ASSET) { $candidates += $env:CLAREIRA_DIRE_WOLF_ASSET }
+          $roots = @($env:USERPROFILE, 'C:\ProgramData\ClareiraGodot', 'D:\Jogo Goblin')
+          $roots += @(Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+          foreach ($root in ($roots | Where-Object { $_ } | Select-Object -Unique)) {
+            foreach ($folder in @($root,(Join-Path $root 'Downloads'),(Join-Path $root 'Desktop'),(Join-Path $root 'AppData\Roaming\Godot\app_userdata\Clareira dos Goblins'))) {
+              foreach ($name in $names) { $candidates += Join-Path $folder $name }
+              $cfg = Join-Path $folder 'dire_wolf_lab.cfg'
+              if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+                $line = Get-Content -LiteralPath $cfg | Where-Object { $_ -match '^\s*path\s*=\s*"' } | Select-Object -First 1
+                if ($line -match '^\s*path\s*=\s*"([^"]+)"') { $candidates += $Matches[1].Replace('\\','\') }
+              }
+            }
+          }
+          $source = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) -and ((Split-Path $_ -Leaf) -in $names) } | Select-Object -First 1
+          if (-not $source -and (Test-Path 'D:\Jogo Goblin')) {
+            $source = Get-ChildItem 'D:\Jogo Goblin' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -in $names } | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $source) { throw 'Dire Wolf Lite original ausente neste runner. Configure CLAREIRA_DIRE_WOLF_ASSET ou coloque o ZIP oficial em Downloads. Nenhuma release sem o lobo correto sera publicada.' }
+          New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+          if ([IO.Path]::GetExtension($source) -eq '.zip') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($source)
+            try {
+              $entry = $zip.Entries | Where-Object { $_.Name -ieq 'Dire_Wolf_Lite.glb' } | Select-Object -First 1
+              if (-not $entry) { throw 'GLB Dire Wolf Lite nao encontrado no ZIP.' }
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$target,$true)
+            } finally { $zip.Dispose() }
+          } else { Copy-Item -LiteralPath $source -Destination $target -Force }
+          if ((Get-Item -LiteralPath $target).Length -lt 1000) { throw 'GLB vazio ou invalido.' }
+          Write-Host 'Modelo original incorporado ao projeto para importacao. O arquivo bruto nao sera publicado isoladamente.'
+      - name: Gerar malhas leves e aplicar aos controladores do jogo
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'Projeto-Godot/experimentos/modelos_leves'
+          $source = @'
+          extends SceneTree
+          const REDUCER = preload("res://experimentos/modelos_leves/reducer.gd")
+          const DIR := "res://experimentos/modelos_leves/gerados"
+          func _initialize() -> void:
+          	call_deferred("_run")
+          func own_nodes(node: Node, scene_root: Node) -> void:
+          	for child in node.get_children():
+          		child.scene_file_path = ""
+          		child.owner = scene_root
+          		own_nodes(child,scene_root)
+          func bake(kind: String, source: String, target: int) -> bool:
+          	var packed := load(source) as PackedScene
+          	if packed == null:
+          		return false
+          	var wrap := Node3D.new()
+          	root.add_child(wrap)
+          	var actor := packed.instantiate() as Node3D
+          	if actor == null:
+          		return false
+          	wrap.add_child(actor)
+          	var before := REDUCER.stats(wrap)
+          	var result := REDUCER.optimize(wrap,0.55,target)
+          	if not result.ok:
+          		printerr("BAKE FAILED ",kind," ",JSON.stringify(result))
+          		return false
+          	var after: Dictionary = result.stats
+          	if after.bones >= before.bones or after.triangles >= before.triangles:
+          		return false
+          	own_nodes(actor,actor)
+          	var optimized := PackedScene.new()
+          	if optimized.pack(actor)!=OK:
+          		return false
+          	if ResourceSaver.save(optimized,DIR+"/"+kind+"_jogo.scn")!=OK:
+          		return false
+          	print("JOGO LIGHT ",kind," original=",JSON.stringify(before)," reduced=",JSON.stringify(after))
+          	wrap.free()
+          	return true
+          func _run() -> void:
+          	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(DIR))
+          	if not bake("goblin","res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn",20):
+          		quit(1)
+          		return
+          	if not bake("wolf","res://modelos/dire_wolf/Dire_Wolf_Lite.glb",25):
+          		quit(1)
+          		return
+          	print("JOGO LIGHT BAKE OK")
+          	quit(0)
+          '@
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE "$base/bake_game.gd"),$source,(New-Object Text.UTF8Encoding($false)))
+          $ErrorActionPreference = 'Continue'
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --import 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao falhou.' }
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://experimentos/modelos_leves/bake_game.gd 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -notmatch 'JOGO LIGHT BAKE OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Malhas leves nao validadas.' }
+          $ErrorActionPreference = 'Stop'
+          $g = 'Projeto-Godot/npc_goblin_skirmisher.gd'
+          $w = 'Projeto-Godot/dire_wolf_model.gd'
+          $gt = Get-Content $g -Raw
+          $wt = Get-Content $w -Raw
+          if (-not $gt.Contains('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn') -or -not $wt.Contains('res://modelos/dire_wolf/Dire_Wolf_Lite.glb')) { throw 'Caminhos originais mudaram.' }
+          $gt = $gt.Replace('res://modelos/goblin_skirmisher/Character/GoblinSkirmisher.scn','res://experimentos/modelos_leves/gerados/goblin_jogo.scn')
+          $wt = $wt.Replace('res://modelos/dire_wolf/Dire_Wolf_Lite.glb','res://experimentos/modelos_leves/gerados/wolf_jogo.scn')
+          # Imported fallback retains the original rig check. Gameplay accepts a reduced validated rig.
+          $wt = $wt.Replace('if animation_player == null or skeleton == null or skeleton.get_bone_count() != 35:', 'if animation_player == null or skeleton == null or skeleton.get_bone_count() > 35 or skeleton.get_bone_count() < 1:')
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $g),$gt,(New-Object Text.UTF8Encoding($false)))
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $w),$wt,(New-Object Text.UTF8Encoding($false)))
+          $project = 'Projeto-Godot/project.godot'
+          $p = (Get-Content $project -Raw).Replace('config/name="Clareira dos Goblins"','config/name="Clareira Teste Modelos Leves"')
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $project),$p,(New-Object Text.UTF8Encoding($false)))
+          # Do not let this experimental executable update itself to the regular release.
+          $updater = 'Projeto-Godot/game_updater.gd'
+          $u = (Get-Content $updater -Raw).Replace('jogo-windows','jogo-teste-modelos-leves-windows')
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE $updater),$u,(New-Object Text.UTF8Encoding($false)))
+          $smoke = @'
+          extends SceneTree
+          const GOBLIN = preload("res://npc_goblin_skirmisher.gd")
+          const WOLF = preload("res://dire_wolf_model.gd")
+          const REDUCER = preload("res://experimentos/modelos_leves/reducer.gd")
+          func _initialize() -> void:
+          	call_deferred("_run")
+          func _run() -> void:
+          	var goblin := GOBLIN.new()
+          	var wolf := WOLF.new()
+          	root.add_child(goblin)
+          	root.add_child(wolf)
+          	if not goblin.install() or not wolf.install():
+          		printerr("JOGO LIGHT CONTROLLER FAIL")
+          		quit(1)
+          		return
+          	goblin.set_equipment(true,true)
+          	goblin.animate(Vector3(2,0,0),0.1,true)
+          	wolf.animate(Vector3(2,0,0))
+          	wolf.bite()
+          	var g := REDUCER.stats(goblin)
+          	var w := REDUCER.stats(wolf)
+          	print("JOGO LIGHT CONTROLLERS OK ",JSON.stringify(g)," ",JSON.stringify(w))
+          	goblin.free()
+          	wolf.free()
+          	quit(0)
+          '@
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE "$base/smoke_game.gd"),$smoke,(New-Object Text.UTF8Encoding($false)))
+      - name: Testar controladores e entrada do jogo completo
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --import 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Importacao final falhou.' }
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --script res://experimentos/modelos_leves/smoke_game.gd 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -notmatch 'JOGO LIGHT CONTROLLERS OK' -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Controladores nao validados.' }
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --quit-after 120 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          if ($rc -ne 0 -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Jogo completo nao iniciou.' }
+      - name: Exportar jogo completo Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'teste-dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $exe = Join-Path $dist 'Clareira-dos-Goblins.exe'
+          $ErrorActionPreference = 'Continue'
+          $log = & $env:GODOT_EXE --headless --path Projeto-Godot --export-release 'Windows Desktop' $exe 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $log
+          $ErrorActionPreference = 'Stop'
+          if ($rc -ne 0 -or -not (Test-Path $exe) -or $log -match 'SCRIPT ERROR:|Parse Error') { throw 'Exportacao do jogo falhou.' }
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Clareira-dos-Goblins-Windows.zip'
+          Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -Force
+          Get-FileHash $zip -Algorithm SHA256
+      - name: Publicar somente a versao experimental
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = 'jogo-teste-modelos-leves-windows'
+          gh release view $tag
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:GITHUB_SHA --prerelease --title 'Clareira - Jogo completo de teste com modelos leves' --notes 'Build experimental Windows, com goblins e lobo reduzidos. Usa saves separados. FPS real ainda precisa ser medido.'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar release experimental.' }
+          }
+          gh release upload $tag Clareira-dos-Goblins-Windows.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar ZIP.' }
+          gh release view $tag --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao verificar ZIP.' }
