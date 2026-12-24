@@ -1665,7 +1665,11 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 			st.add_vertex(vertex)
 	return 6
 
-func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int) -> int:
+func fence_connects(p: Vector3i) -> bool:
+	var kind:=block_at(p)
+	return kind==WOOD_FENCE or kind in [WOOD_GATE,WOOD_GATE_OPEN] or (kind not in [AIR,WATER] and kind not in STRUCTURE_BLOCKS)
+
+func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world_neighbors: bool=false) -> int:
 	var faces:=0
 	if kind in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
 		var angle:=turn
@@ -1674,9 +1678,15 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int) -> i
 		if kind in [DOOR,DOOR_OPEN]: faces+=structure_box(st,p,Vector3(.78,.68,.135),Vector3(.92,.8,.22),4,angle)
 	elif kind==WOOD_FENCE:
 		faces+=structure_box(st,p,Vector3(.38,0,.38),Vector3(.62,1.4,.62),6)
+		var west:=not world_neighbors or fence_connects(p+Vector3i.LEFT)
+		var east:=not world_neighbors or fence_connects(p+Vector3i.RIGHT)
+		var north:=not world_neighbors or fence_connects(p+Vector3i.FORWARD)
+		var south:=not world_neighbors or fence_connects(p+Vector3i.BACK)
 		for y in [.35,1.0]:
-			faces+=structure_box(st,p,Vector3(0,y,.43),Vector3(1,y+.16,.57),8)
-			faces+=structure_box(st,p,Vector3(.43,y,0),Vector3(.57,y+.16,1),8)
+			if west: faces+=structure_box(st,p,Vector3(0,y,.43),Vector3(.38,y+.16,.57),8)
+			if east: faces+=structure_box(st,p,Vector3(.62,y,.43),Vector3(1,y+.16,.57),8)
+			if north: faces+=structure_box(st,p,Vector3(.43,y,0),Vector3(.57,y+.16,.38),8)
+			if south: faces+=structure_box(st,p,Vector3(.43,y,.62),Vector3(.57,y+.16,1),8)
 	elif kind in [WOOD_GATE,WOOD_GATE_OPEN]:
 		faces+=structure_box(st,p,Vector3(.05,0,.38),Vector3(.17,1.4,.62),6,turn)
 		faces+=structure_box(st,p,Vector3(.83,0,.38),Vector3(.95,1.4,.62),6,turn)
@@ -1697,7 +1707,9 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int) -> i
 		faces+=structure_box(st,p,Vector3(.23,.12,.008),Vector3(.77,.52,.035),4,turn)
 	elif kind==TORCH:
 		faces+=structure_box(st,p,Vector3(.46,0,.46),Vector3(.54,.55,.54),6)
-		faces+=structure_box(st,p,Vector3(.42,.52,.42),Vector3(.58,.78,.58),8)
+		faces+=structure_box(st,p,Vector3(.42,.52,.42),Vector3(.58,.66,.58),6)
+		faces+=structure_box(st,p,Vector3(.43,.66,.43),Vector3(.57,.79,.57),8,0,Color("#ff9c32"))
+		faces+=structure_box(st,p,Vector3(.46,.79,.46),Vector3(.54,.87,.54),8,0,Color("#ffe477"))
 	elif kind in [BED,BED_HEAD]:
 		# Both halves share a continuous wooden frame, red mattress and contrasting pillow.
 		faces+=structure_box(st,p,Vector3(.05,.13,.01),Vector3(.95,.29,.99),8,turn)
@@ -1723,7 +1735,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, z_start: int, z_end: int
 				if kind==AIR or kind==WATER:
 					continue
 				if kind in STRUCTURE_BLOCKS:
-					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)))
+					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)),true)
 					continue
 				var variation := 0.91+float(absi(hash(p))%19)*.01
 				for face: Array in FACE_DATA:
@@ -2318,6 +2330,15 @@ func toggle_structure(p: Vector3i) -> bool:
 		return true
 	return false
 
+func lan_update_torch_cell(cell: Vector3i,kind: int) -> void:
+	if kind==TORCH:
+		torch_cells[cell]=true
+	else:
+		torch_cells.erase(cell)
+		if torch_lights.has(cell):
+			torch_lights[cell].queue_free()
+			torch_lights.erase(cell)
+
 func advance_torches(dt: float) -> void:
 	torch_timer+=dt
 	if torch_timer<.7: return
@@ -2580,7 +2601,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.66"
+	title.text="Reino Goblin 0.1.67"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -4119,7 +4140,7 @@ func _ready() -> void:
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.66"
+	get_window().title = "Reino Goblin 0.1.67"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -5059,7 +5080,7 @@ func _physics_process(dt: float) -> void:
 	if not lan_mode and is_instance_valid(mob_manager): mob_manager.call("advance",dt)
 	if not lan_mode: advance_mining(dt)
 	if not lan_mode: advance_bow(dt)
-	if not lan_mode: advance_torches(dt)
+	advance_torches(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		player.position=respawn_position()
 		ensure_near(player.position)
@@ -5326,7 +5347,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.66 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.67 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
