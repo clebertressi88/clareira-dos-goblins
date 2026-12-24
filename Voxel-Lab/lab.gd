@@ -240,6 +240,27 @@ func update_target() -> void:
 		var kind := block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z)))
 		target_text=["—","Grama","Terra","Pedra","Base resistente"][kind]
 
+func safe_spawn() -> Vector3:
+	var fallback := Vector3(.5,float(MAX_Y)+1.05,.5)
+	for radius in range(9):
+		for z in range(-radius,radius+1):
+			for x in range(-radius,radius+1):
+				if maxi(absi(x),absi(z))!=radius: continue
+				for y in range(MAX_Y,MIN_Y-1,-1):
+					if block_at(Vector3i(x,y,z))!=AIR:
+						var candidate := Vector3(x+.5,y+1.05,z+.5)
+						if radius==0: fallback=candidate
+						if absi(y-height_at(x,z))<=2:
+							return candidate
+						break
+	return fallback
+
+func recover_player() -> void:
+	player.position=safe_spawn()
+	player.velocity=Vector3.ZERO
+	set_menu(false)
+	hit_text="Você voltou a um local seguro."
+
 func make_menu(canvas: CanvasLayer) -> void:
 	var root := Control.new()
 	canvas.add_child(root)
@@ -263,13 +284,17 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Clareira Voxel 0.1.9"
+	title.text="Clareira Voxel 0.1.10"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
 	resume.text="Voltar ao jogo"
 	resume.pressed.connect(func(): set_menu(false))
 	box.add_child(resume)
+	var recover := Button.new()
+	recover.text="Voltar a um local seguro"
+	recover.pressed.connect(recover_player)
+	box.add_child(recover)
 	var check := Button.new()
 	check.text="Verificar atualizações"
 	check.pressed.connect(func(): updater.call("check_updates"))
@@ -343,7 +368,7 @@ func _notification(what: int) -> void:
 		save_lab()
 
 func _ready() -> void:
-	get_window().title = "Clareira - Laboratorio Voxel 0.1.9"
+	get_window().title = "Clareira - Laboratorio Voxel 0.1.10"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -380,7 +405,7 @@ func _ready() -> void:
 	camera.far=96.0
 	player.add_child(camera)
 	add_child(player)
-	player.position=Vector3(.5,float(height_at(0,0))+1.05,.5)
+	player.position=safe_spawn()
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
 	hud=Label.new()
@@ -427,7 +452,8 @@ func _physics_process(dt: float) -> void:
 		player.velocity.y=-.05
 	player.move_and_slide()
 	if player.position.y<float(MIN_Y)-4.0:
-		player.position=Vector3(.5,float(height_at(0,0))+2,.5)
+		player.position=safe_spawn()
+		player.velocity=Vector3.ZERO
 	hud_timer+=dt
 	if hud_timer>=.25:
 		hud_timer=0.0
@@ -493,7 +519,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.9\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
+	hud.text="CLAREIRA • Protótipo de terreno voxel 0.1.10\n%d FPS | %d chamadas de desenho | %d setores\nÚltima atualização da malha: %.1f ms\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Shift: correr | Espaço: pular | Esq: escavar | Dir: colocar | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text,hit_text]
 
 	if is_instance_valid(hotbar):
 		hotbar.call("refresh",selected,PackedInt32Array([grass_count,dirt_count,stone_count,0,0,0]))
