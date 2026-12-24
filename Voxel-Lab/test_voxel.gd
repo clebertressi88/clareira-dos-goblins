@@ -549,5 +549,26 @@ func _run() -> void:
 		quit(1)
 		return
 	print("BUCKET OK: manufacture, collect, place and preserve water source")
+	game.call("goblin_reset")
+	game.get("club_durability").clear()
+	for id in game.get("drop_kinds").keys():
+		if int(game.get("drop_kinds")[id])==14: game.call("remove_drop",id)
+	var club_id:=int(game.get("next_apple_id"))
+	if game.call("drop_goblin_club",.20) or not game.call("drop_goblin_club",.19):
+		printerr("VOXEL FAIL: 20 percent club drop")
+		quit(1)
+		return
+	var durability:=int(game.get("drop_club_durability")[club_id])
+	if durability<10 or durability>35:
+		printerr("VOXEL FAIL: random worn club")
+		quit(1)
+		return
+	player_body.position=game.get("apple_drops")[club_id]
+	game.call("update_apples",.2)
+	if not game.call("assign_slot",1,14) or not game.call("player_attack_goblin") or int(game.get("goblin_health"))!=70 or int(game.get("club_durability")[0])!=durability-1:
+		printerr("VOXEL FAIL: club pickup, swing and durability")
+		quit(1)
+		return
+	print("CLUB OK: 20% drop, worn durability, equipped damage")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
