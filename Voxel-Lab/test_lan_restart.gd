@@ -120,13 +120,10 @@ func run() -> void:
 			lan.call("request_block",true,furnace_cell,31)
 			await create_timer(.2).timeout
 			game.call("open_storage",furnace_cell,31)
-			var raws:OptionButton=game.get("furnace_input_select")
-			var fuels:OptionButton=game.get("furnace_fuel_select")
-			for i in range(raws.item_count):
-				if raws.get_item_id(i)==41: raws.select(i)
-			for i in range(fuels.item_count):
-				if fuels.get_item_id(i)==40: fuels.select(i)
-			game.get("furnace_buttons").get_child(2).emit_signal("pressed")
+			var sources: Dictionary=game.get("furnace_available_buttons")
+			sources[41].pressed.emit()
+			await create_timer(.15).timeout
+			sources[40].pressed.emit()
 			game.call("set_inventory",false)
 			if int(lan.get("shared_furnaces").get(furnace_cell,{}).get("output",0))!=43 or game.call("stock",41)!=0 or game.call("stock",40)!=0:
 				fail("actual furnace panel start failed")
