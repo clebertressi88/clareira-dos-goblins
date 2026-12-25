@@ -52,14 +52,25 @@ func recipe_index(kind: int) -> int:
 		if int(patterns[i][0])==kind: return i+1
 	return 0
 
+func clear_stock() -> void:
+	for kind: int in game.call("inventory_kinds"):
+		var held := int(game.call("stock",kind))
+		if held>0: game.call("change_stock",kind,-held)
+
 func preview_all(bench: bool) -> void:
 	game.call("set_inventory",true,bench)
 	await process_frame
 	var picker: OptionButton=game.get("recipe_picker")
 	var patterns: Array=game.get("recipe_patterns")
-	var before:=stock_snapshot()
 	check(picker.item_count==patterns.size()+1,"recipe options and patterns align")
 	for i in range(patterns.size()):
+		clear_stock()
+		var needs: Dictionary=game.call("recipe_ingredients",patterns[i][1])
+		for kind: int in needs:
+			game.call("change_stock",kind,int(needs[kind]))
+		game.call("refresh_inventory")
+		var before:=stock_snapshot()
+		check(int(game.call("inventory_occupied"))<=20,"legal recipe fixture")
 		picker.select(i+1)
 		picker.item_selected.emit(i+1)
 		var expected: int=patterns[i][0]
@@ -67,8 +78,8 @@ func preview_all(bench: bool) -> void:
 		check(result.x==expected,"catalog recipe "+str(game.call("item_name",expected)))
 		check(not game.get("craft_result_button").disabled,"preview actionable")
 		check(game.get("recipe_feedback").text.contains(str(game.call("item_name",expected))),"result named")
+		check(stock_snapshot()==before,"each preview choice preserves stock")
 		preview_cases+=1
-	check(stock_snapshot()==before,"all preview choices preserve stock")
 	game.call("set_inventory",false)
 
 func _run() -> void:
@@ -76,7 +87,8 @@ func _run() -> void:
 	root.add_child(game)
 	await process_frame
 	await physics_frame
-	for kind: int in [3,5,6,10,11,36,40,43,59,65,66]: game.call("change_stock",kind,200)
+	clear_stock()
+	for kind: int in [3,5,6,10,11,36,40,43,59,65,66]: game.call("change_stock",kind,10)
 	game.call("set_inventory",true,false)
 	await process_frame
 	var search: LineEdit=game.get("inventory_search")
@@ -86,7 +98,7 @@ func _run() -> void:
 	await type_keys("tabuas")
 	check(search.text=="tabuas" and visible_ids()==[10],"accent-insensitive search via keyboard")
 	var counter: Label=game.get("inventory_count_label")
-	check(counter.text.begins_with("1 de "),"filtered count")
+	check(counter.text=="11/20","capacity counter independent of search")
 	search.select_all()
 	await type_keys("pedra")
 	check(search.text=="pedra" and bool(game.get("inventory_open")) and visible_ids()==[3],"letter E types rather than closing")
@@ -117,6 +129,12 @@ func _run() -> void:
 	picker.item_selected.emit(sand_choice)
 	check(game.get("craft_cells")==prior_pattern and stock_snapshot()==before_missing,"missing ingredients do not replace preview or spend stock")
 	check(game.get("recipe_feedback").text.contains("Faltam:") and game.get("recipe_feedback").text.contains("Pedra"),"missing ingredient named")
+	# The visible cookbook, unlike the hidden quick picker, shows a
+	# ghost preview even when prerequisites are missing.
+	game.call("_select_book_recipe",sand_choice)
+	check(int(game.get("recipe_preview_index"))==sand_choice,"visible recipe book previews missing recipe")
+	check(game.call("craft_grid_result")==Vector2i.ZERO and game.get("craft_result_button").disabled,"ghost ingredient cannot be crafted")
+	check(stock_snapshot()==before_missing,"ghost ingredient does not change stock")
 	game.call("change_stock",3,stone_count)
 	picker.select(plank_choice)
 	picker.item_selected.emit(plank_choice)
