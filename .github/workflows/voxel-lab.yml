@@ -9,7 +9,7 @@ permissions:
 jobs:
   lab:
     runs-on: windows-latest # fallback temporario: runner proprio indisponivel
-    timeout-minutes: 25
+    timeout-minutes: 40
     concurrency:
       group: clareira-voxel-lab
       cancel-in-progress: true
@@ -137,11 +137,11 @@ jobs:
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
           if ($test -notmatch 'SIGN VISUAL OK' -or $test -notmatch 'ROOF VISUAL OK' -or $test -notmatch 'GLASS VISUAL OK' -or $test -notmatch 'BUILD VISUAL OK' -or $test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
-          if ($craftAudit -notmatch 'CRAFT AUDIT: 51 recipe cases, 53 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
+          if ($craftAudit -notmatch 'CRAFT AUDIT: 54 recipe cases, 55 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $inventoryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_tools.gd' (Join-Path $testRoot 'inventory-ui')
           if ($inventoryAudit -notmatch 'INVENTORY AUDIT:.*0 errors') { throw 'Auditoria de inventario falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
-          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 53 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
+          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 55 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
           $soloAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_solo_audit.gd' (Join-Path $testRoot 'solo-audit')
           if ($soloAudit -notmatch 'SOLO AUDIT OK') { throw 'Auditoria do save solo falhou.' }
           $recoveryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_solo_recovery.gd -- --biomas' (Join-Path $testRoot 'recovery-audit')
@@ -172,6 +172,28 @@ jobs:
           if ($extra -notmatch 'LAN GROUND OK') { throw 'Falhou: test_lan_ground_drops.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_furnace_queue.gd' (Join-Path $testRoot 'test_furnace_queue')
           if ($extra -notmatch 'FURNACE ENGINE OK' -or $extra -notmatch 'FURNACE QUEUE UI OK') { throw 'Falhou: test_furnace_queue.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_furnace_style.gd' (Join-Path $testRoot 'test_furnace_style')
+          if ($extra -notmatch 'FURNACE STYLE OK') { throw 'Falhou: test_furnace_style.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_hollow.gd' (Join-Path $testRoot 'test_chest_hollow')
+          if ($extra -notmatch 'CHEST HOLLOW OK') { throw 'Falhou: test_chest_hollow.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_stack_ui.gd' (Join-Path $testRoot 'test_chest_stack_ui')
+          if ($extra -notmatch 'CHEST STACK SOLO OK') { throw 'Falhou: test_chest_stack_ui.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_bucket_solo.gd' (Join-Path $testRoot 'test_bucket_solo')
+          if ($extra -notmatch 'BUCKET SOLO OK') { throw 'Falhou: test_bucket_solo.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_craft_stacks.gd' (Join-Path $testRoot 'test_craft_stacks')
+          if ($extra -notmatch 'CRAFT STACKS OK') { throw 'Falhou: test_craft_stacks.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_sapling_visual.gd' (Join-Path $testRoot 'test_sapling_visual')
+          if ($extra -notmatch 'SAPLING VISUAL OK') { throw 'Falhou: test_sapling_visual.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wheat_style.gd' (Join-Path $testRoot 'test_wheat_style')
+          if ($extra -notmatch 'WHEAT STYLE OK') { throw 'Falhou: test_wheat_style.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_tree_sapling_quota.gd' (Join-Path $testRoot 'test_tree_sapling_quota')
+          if ($extra -notmatch 'SAPLING QUOTA SOLO OK') { throw 'Falhou: test_tree_sapling_quota.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_tree_sapling_lan.gd' (Join-Path $testRoot 'test_tree_sapling_lan')
+          if ($extra -notmatch 'SAPLING QUOTA LAN OK') { throw 'Falhou: test_tree_sapling_lan.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_fall.gd' (Join-Path $testRoot 'test_inventory_fall')
+          if ($extra -notmatch 'INVENTORY FALL OK') { throw 'Falhou: test_inventory_fall.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_torch_recipe.gd' (Join-Path $testRoot 'test_torch_recipe')
+          if ($extra -notmatch 'TORCH RECIPE OK') { throw 'Falhou: test_torch_recipe.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_furnace_lan_queue.gd' (Join-Path $testRoot 'test_furnace_lan_queue')
           if ($extra -notmatch 'FURNACE ENET QUEUE OK') { throw 'Falhou: test_furnace_lan_queue.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_oxygen.gd' (Join-Path $testRoot 'test_lan_oxygen')
@@ -273,6 +295,66 @@ jobs:
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_bucket_lan.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'bucket-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_bucket_lan.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'bucket-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BUCKET HOST OK' -or $g -notmatch 'BUCKET GUEST OK') { throw 'Baldes LAN falharam.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biomes.gd -- --lan-host-biomas 127.0.0.1 $phase" (Join-Path $testRoot 'biome-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biomes.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'biome-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BIOME LAN HOST OK' -or $g -notmatch 'BIOME LAN GUEST OK') { throw 'Biomas LAN falharam.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biome_bucket.gd -- --lan-host-biomas 127.0.0.1 $phase" (Join-Path $testRoot 'biome-bucket-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biome_bucket.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'biome-bucket-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BIOME BUCKET HOST OK' -or $g -notmatch 'BIOME BUCKET GUEST OK') { throw 'Baldes nos biomas LAN falharam.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          foreach ($phase in @('phase1','phase2')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_biome_sapling_quota.gd -- --lan-host-biomas 127.0.0.1 $phase" (Join-Path $testRoot 'biome-tree-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_biome_sapling_quota.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'biome-tree-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BIOME SAPLING OK' -or $g -notmatch 'BIOME SAPLING OK') { throw 'Mudas nos biomas LAN falharam.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          foreach ($phase in @('guard','feet','escape','rollback')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_body_guard.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot ('body-host-'+$phase))
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_body_guard.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot ('body-guest-'+$phase))
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BODY GUARD OK' -or $g -notmatch 'BODY GUARD OK') { throw 'Protecao de jogadores LAN falhou.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
           $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_lan_chest_views.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'view-host')
           Start-Sleep -Seconds 2
           $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_lan_chest_views.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'view-guest')
@@ -280,6 +362,16 @@ jobs:
             $h = Wait-Godot $hostJob
             $g = Wait-Godot $guestJob
             if ($h -notmatch 'CHEST VIEW OK' -or $g -notmatch 'CHEST VIEW OK') { throw 'Animacao de bau LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_chest_stack_ui.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'stack-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_chest_stack_ui.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'stack-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'CHEST STACK LAN OK' -or $g -notmatch 'CHEST STACK LAN OK') { throw 'Pilhas do bau LAN falharam.' }
           } finally {
             foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
           }
