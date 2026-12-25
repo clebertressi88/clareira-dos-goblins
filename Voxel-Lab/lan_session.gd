@@ -1135,7 +1135,7 @@ static func mining_duration(kind: int,tool: int) -> float:
 		return 5.1
 	if kind in [5,10,15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
 	if kind==5: return 3.0 # trunk: hands/wrong tools take three times longer; timber still drops
-	if kind in [1,2] and tool in [21,22]: return base*(.42 if tool==21 else .24)
+	if kind in [1,2] and tool in [21,22]: return base*(.56 if tool==21 else .32) # 0.28s/0.16s: more control on dirt/grass only
 	return base
 
 func request_mining_begin(cell: Vector3i,kind: int) -> void:
