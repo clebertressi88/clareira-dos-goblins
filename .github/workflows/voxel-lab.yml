@@ -513,6 +513,18 @@ jobs:
               }
             }
           }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd' (Join-Path $testRoot 'swim-shore-solo')
+          if ($extra -notmatch 'SWIM SHORE SOLO OK') { throw 'Saida da correnteza solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'swim-shore-host')
+          Start-Sleep -Seconds 4
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'swim-shore-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'SWIM SHORE HOST OK' -or $g -notmatch 'SWIM SHORE GUEST OK') { throw 'Saida da correnteza LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_suffocation.gd' (Join-Path $testRoot 'suffocation')
           if ($extra -notmatch 'SUFFOCATION SOLO OK' -or $extra -notmatch 'SUFFOCATION LAN OK') { throw 'Sufocamento solo/LAN falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_book_max.gd' (Join-Path $testRoot 'recipe-book-max-solo')
