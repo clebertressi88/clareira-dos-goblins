@@ -287,15 +287,31 @@ func _run() -> void:
 	await process_frame
 	var hotbar: Control=game.get("hotbar")
 	var spot:=Vector2((hotbar.size.x-78.0*6.0)/2.0+39.0+78.0*2.0,96.0)
-	var select_before:=snapshot()
+	# Legacy visibility covers every backpack kind even when over capacity.
+	for kind:int in game.call("inventory_kinds"):
+		if not visible_inventory(kind,int(game.call("backpack_stock",kind))):fail("inventory visibility "+str(kind))
+	# Physical drag must be tested with legal capacity, not a 62-kind legacy bag.
+	for kind:int in game.call("inventory_kinds"):
+		if game.call("durable_item",kind):game.call("equipment_items",kind).clear()
+		else:game.call("change_stock",kind,-int(game.call("stock",kind)))
+	game.slot_items.fill(0)
+	game.slot_amounts.fill(0)
 	for kind: int in game.call("inventory_kinds"):
-		if not visible_inventory(kind,int(game.call("stock",kind))): fail("inventory visibility "+str(kind))
+		if game.call("durable_item",kind):game.call("equipment_items",kind).append(12)
+		else:game.call("change_stock",kind,1)
+		game.refresh_inventory()
+		var select_before:=snapshot()
+		if not visible_inventory(kind,1):fail("physical backpack visibility "+str(kind))
 		if not game.call("_hotbar_accept_drop",spot,{"inventory_item":kind}): fail("hotbar drag rejected "+str(kind))
 		if not await drag_inventory(kind,hotbar.get_global_rect().position+spot): fail("hotbar mouse drag did not start "+str(kind))
-		if game.get("slot_items")[2]!=kind or int(game.get("selected"))!=3 or int(hotbar.get("amounts")[2])!=mini(int(game.call("stock",kind)),game.LAN_SESSION.STORE.inventory_stack_size(kind)): fail("hotbar drag mapping "+str(kind))
-		var arr: Array=game.get("slot_items")
-		if arr.count(kind)!=1: fail("hotbar duplicate "+str(kind))
-	check_equal(select_before,{},"hotbar assignments")
+		if game.get("slot_items")[2]!=kind or int(game.get("selected"))!=3 or int(hotbar.get("amounts")[2])!=1:fail("hotbar drag mapping "+str(kind))
+		if game.backpack_stock(kind)!=0:fail("hotbar duplicates backpack "+str(kind))
+		check_equal(select_before,{},"hotbar assignments")
+		if not game.clear_hotbar_slot(3):fail("return physical stack "+str(kind))
+		if game.backpack_stock(kind)!=1:fail("return exact quantity "+str(kind))
+		if game.call("durable_item",kind):game.call("equipment_items",kind).clear()
+		else:game.call("change_stock",kind,-1)
+		game.refresh_inventory()
 	if game.call("_hotbar_accept_drop",Vector2(0,0),{"inventory_item":5}): fail("invalid hotbar click")
 	game.call("set_inventory",false)
 	print("CRAFT AUDIT: %d recipe cases, %d inventory items, %d errors" % [cases,game.call("inventory_kinds").size(),errors])

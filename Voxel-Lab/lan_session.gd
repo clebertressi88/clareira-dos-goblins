@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 23
+const PROTOCOL := 24
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -108,6 +108,8 @@ var disconnection_seen:=false
 var last_host_activity_ms:=0
 const HOST_HEARTBEAT_TIMEOUT_MS:=12000
 var craft_pending := false
+var hotbar_pending:=false
+var hotbar_serial:=0
 var bucket_request_seen: Dictionary={}
 var bucket_serial:=0
 var bucket_pending:=false
@@ -201,6 +203,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		local_slot=1
 		local_label=_slot_label(1,"Anfitrião")
 		inventories[1]=STORE.inventory_from_rows(profiles["host"]["inventory"])
+		_profile_hotbar(1)
 		game.lan_restore_profile(profiles["host"])
 		positions[1]=game.player.position
 		rotations[1]=game.player.rotation.y
@@ -268,6 +271,9 @@ func _rebuild_snapshot() -> void:
 func _capture_host() -> void:
 	if not participants.has(1): return
 	var record: Dictionary=game.lan_capture_profile()
+	var layout:=_profile_hotbar(1)
+	record["slots"]=layout["slots"]
+	record["hotbar_amounts"]=layout["amounts"]
 	crouch_states[1]=_valid_crouch_report(game.player.position,record.get("crouching",false))
 	var blocked:Variant=record.get("blocked_placement",null)
 	record.erase("blocked_placement")
@@ -452,6 +458,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	participant_slots[id]=slot
 	participant_names[id]=clean
 	inventories[id]=STORE.inventory_from_rows(record["inventory"])
+	_profile_hotbar(id)
 	var pose: Array=record["pose"]
 	positions[id]=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
 	rotations[id]=float(pose[3])
@@ -871,9 +878,10 @@ func _valid_crouch_report(pos:Vector3,value:Variant) -> bool:
 
 func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
-	# A client can report movement, local fall damage, and hotbar selection.
-	# Inventory is never accepted from the client.
-	var trusted: Dictionary={"pose":record.get("pose",null),"health":record.get("health",null),"slots":record.get("slots",null),"selected":record.get("selected",null),"inventory":STORE.inventory_rows(inventories[id]),"tools":profiles[participants[id]].get("tools",[]).duplicate(true),"display_name":participant_names.get(id,""),"preferred_slot":participant_slots.get(id,0)}
+	# Inventory and physical hotbar allocations are server-owned. Pose reports
+	# can change the selected slot but cannot overwrite quantity allocations.
+	var layout:=_profile_hotbar(id)
+	var trusted: Dictionary={"pose":record.get("pose",null),"health":record.get("health",null),"slots":layout["slots"],"hotbar_amounts":layout["amounts"],"selected":record.get("selected",null),"inventory":STORE.inventory_rows(inventories[id]),"tools":profiles[participants[id]].get("tools",[]).duplicate(true),"display_name":participant_names.get(id,""),"preferred_slot":participant_slots.get(id,0)}
 	if not STORE.valid_profile(trusted): return
 	var previous: Dictionary=profiles[participants[id]]
 	trusted["bed_spawn"]=previous.get("bed_spawn",[]).duplicate()
@@ -1162,28 +1170,93 @@ func _rate_limit(id: int) -> bool:
 	last_actions[id]=now
 	return true
 
-func _stock_add(id: int,kind: int,delta: int,legacy_refund:bool=false) -> bool:
+func _profile_hotbar(id:int,spill:bool=true)->Dictionary:
+	var record:Dictionary=profiles[participants[id]]
+	var layout:=STORE.hotbar_reconcile(inventories[id],record.get("slots",[]),record.get("hotbar_amounts",[]),spill)
+	record["slots"]=layout["slots"]
+	record["hotbar_amounts"]=layout["amounts"]
+	return layout
+
+func _inventory_room(id:int,kind:int)->int:
+	var layout:=_profile_hotbar(id)
+	return STORE.inventory_room(inventories[id],kind,layout["slots"],layout["amounts"])
+
+func request_hotbar_move(source:int,target:int,kind:int,amount:int,bag_offset:int=0)->bool:
+	if not ready_for_play or hotbar_pending:return false
+	hotbar_serial+=1
+	hotbar_pending=true
+	if hosting:
+		return _apply_hotbar_move(1,source,target,kind,amount,hotbar_serial,bag_offset)
+	_hotbar_move_request.rpc_id(1,source,target,kind,amount,hotbar_serial,bag_offset)
+	return true
+
+@rpc("any_peer","call_remote","reliable")
+func _hotbar_move_request(source:int,target:int,kind:int,amount:int,serial:int,bag_offset:int)->void:
+	if multiplayer.is_server():_apply_hotbar_move(multiplayer.get_remote_sender_id(),source,target,kind,amount,serial,bag_offset)
+
+func _apply_hotbar_move(id:int,source:int,target:int,kind:int,amount:int,serial:int,bag_offset:int=0)->bool:
+	if not participants.has(id) or not inventories.has(id):return false
+	var old:=_profile_hotbar(id)
+	var proposed:=STORE.hotbar_move(inventories[id],old["slots"],old["amounts"],source,target,kind,amount) if not session_ending and not save_failed else {}
+	var ok:=not proposed.is_empty()
+	if ok:
+		var record:Dictionary=profiles[participants[id]]
+		var tools:=STORE.tools_from_rows(record.get("tools",[]))
+		var ordered:=STORE.hotbar_reorder_tools(tools,old["slots"],proposed["slots"],source,target,kind,bag_offset)
+		if not tools.is_empty() and ordered.is_empty():ok=false
+		else:
+			record["slots"]=proposed["slots"]
+			record["hotbar_amounts"]=proposed["amounts"]
+			record["tools"]=STORE.tool_rows(ordered)
+	_send_stock(id)
+	if ok:_send_tools(id)
+	if id==1:_hotbar_move_response(serial,ok)
+	else:_hotbar_move_response.rpc_id(id,serial,ok)
+	return ok
+
+@rpc("authority","call_remote","reliable")
+func _hotbar_move_response(serial:int,ok:bool)->void:
+	if serial!=hotbar_serial:return
+	hotbar_pending=false
+	if not ok:game.hit_text="Anfitrião: não há espaço para mover a pilha."
+
+func _stock_add(id: int,kind: int,delta: int,legacy_refund:bool=false,pickup:bool=false,source_slot:int=0) -> bool:
 	if not inventories.has(id) or kind not in ITEMS or kind in STORE.TOOL_IDS: return false
 	var inventory: Dictionary=inventories[id]
 	var next:=int(inventory.get(kind,0))+delta
 	if next<0 or next>STORE.MAX_STOCK: return false
-	if delta>0 and not legacy_refund and delta>STORE.inventory_room(inventory,kind):return false
+	var layout:=_profile_hotbar(id)
+	if delta>0 and not legacy_refund and delta>STORE.inventory_room(inventory,kind,layout["slots"],layout["amounts"]):return false
+	if source_slot>0:
+		if source_slot>6 or delta>=0 or int(layout["slots"][source_slot-1])!=kind or int(layout["amounts"][source_slot-1])<-delta:return false
+		layout["amounts"][source_slot-1]=int(layout["amounts"][source_slot-1])+delta
+		if int(layout["amounts"][source_slot-1])==0:layout["slots"][source_slot-1]=0
 	if next==0: inventory.erase(kind)
 	else: inventory[kind]=next
 	inventories[id]=inventory
-	# Preserve authoritative stock immediately even if a peer disconnects before next pose.
-	profiles[participants[id]]["inventory"]=STORE.inventory_rows(inventory)
+	var new_layout:=STORE.hotbar_pickup(inventory,layout["slots"],layout["amounts"],kind,delta) if pickup and delta>0 else STORE.hotbar_reconcile(inventory,layout["slots"],layout["amounts"])
+	var record:Dictionary=profiles[participants[id]]
+	record["slots"]=new_layout["slots"]
+	record["hotbar_amounts"]=new_layout["amounts"]
+	record["inventory"]=STORE.inventory_rows(inventory)
 	return true
+
+func _selected_source(id:int,kind:int)->int:
+	var profile:Dictionary=profiles[participants[id]]
+	var layout:=_profile_hotbar(id)
+	var selected_slot:=int(game.selected) if id==1 else int(profile.get("selected",1))
+	return selected_slot if selected_slot>=1 and selected_slot<=6 and int(layout["slots"][selected_slot-1])==kind and int(layout["amounts"][selected_slot-1])>0 else 0
 
 func _send_stock(id: int) -> void:
 	var rows:=STORE.inventory_rows(inventories[id])
-	if id==1: _inventory_sync(rows)
-	else: _inventory_sync.rpc_id(id,rows)
+	var layout:=_profile_hotbar(id)
+	if id==1: _inventory_sync(rows,layout["slots"],layout["amounts"])
+	else: _inventory_sync.rpc_id(id,rows,layout["slots"],layout["amounts"])
 
 @rpc("authority","call_remote","reliable")
-func _inventory_sync(rows: Array) -> void:
+func _inventory_sync(rows: Array,slots:Array=[],amounts:Array=[]) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	game.lan_apply_inventory(rows)
+	game.lan_apply_inventory(rows,slots,amounts)
 
 func _send_tools(id: int) -> void:
 	var rows: Array=profiles[participants[id]].get("tools",[])
@@ -1361,9 +1434,15 @@ func _wear_authoritative_tool(id: int,kind: int) -> void:
 	var tools:=STORE.tools_from_rows(record.get("tools",[]))
 	var uses: Array=tools.get(kind,[])
 	if uses.is_empty(): return
-	uses[0]=int(uses[0])-1
-	if int(uses[0])<=0:
-		uses.pop_front()
+	var source:=_selected_source(id,kind)
+	var index:=maxi(0,STORE.hotbar_tool_index(record.get("slots",[]),source,kind))
+	if index>=uses.size():return
+	uses[index]=int(uses[index])-1
+	if int(uses[index])<=0:
+		uses.pop_at(index)
+		if source>0:
+			record["slots"][source-1]=0
+			record["hotbar_amounts"][source-1]=0
 		if uses.is_empty(): inventories[id].erase(kind)
 		else: inventories[id][kind]=uses.size()
 		record["inventory"]=STORE.inventory_rows(inventories[id])
@@ -1408,7 +1487,13 @@ func _apply_drop_request(id: int,kind: int) -> void:
 		var tools:=STORE.tools_from_rows(profile.get("tools",[]))
 		var held: Array=tools.get(kind,[])
 		if held.is_empty() or held.size()!=int(inventories[id].get(kind,0)): return
-		uses=int(held.pop_front())
+		var source:=_selected_source(id,kind)
+		var index:=maxi(0,STORE.hotbar_tool_index(profile.get("slots",[]),source,kind))
+		if index>=held.size():return
+		uses=int(held.pop_at(index))
+		if source>0:
+			profile["slots"][source-1]=0
+			profile["hotbar_amounts"][source-1]=0
 		if held.is_empty():
 			tools.erase(kind)
 			inventories[id].erase(kind)
@@ -1417,7 +1502,7 @@ func _apply_drop_request(id: int,kind: int) -> void:
 			inventories[id][kind]=held.size()
 		profile["tools"]=STORE.tool_rows(tools)
 		profile["inventory"]=STORE.inventory_rows(inventories[id])
-	elif not _stock_add(id,kind,-1): return
+	elif not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 	if next_ground_drop_id>2000000000: next_ground_drop_id=1
 	while ground_drops.has(next_ground_drop_id): next_ground_drop_id+=1
 	var drop_id:=next_ground_drop_id
@@ -1505,12 +1590,17 @@ func _give_ground_tool(id: int,kind: int,uses: int,amount: int) -> bool:
 	var record: Dictionary=profiles[participants[id]]
 	var tools:=STORE.tools_from_rows(record.get("tools",[]))
 	var held: Array=tools.get(kind,[])
-	if held.size()!=int(inventories[id].get(kind,0)) or held.size()+amount>STORE.MAX_TOOL_STACK or amount>STORE.inventory_room(inventories[id],kind): return false
+	if held.size()!=int(inventories[id].get(kind,0)) or held.size()+amount>STORE.MAX_TOOL_STACK or amount>_inventory_room(id,kind): return false
+	var layout:=_profile_hotbar(id)
 	for i in range(amount): held.append(uses)
 	tools[kind]=held
 	inventories[id][kind]=held.size()
+	var receiving:=STORE.hotbar_pickup(inventories[id],layout["slots"],layout["amounts"],kind,amount)
+	var reordered:=STORE.hotbar_reorder_tools(tools,layout["slots"],receiving["slots"],0,0,kind,0,amount)
+	record["slots"]=receiving["slots"]
+	record["hotbar_amounts"]=receiving["amounts"]
 	record["inventory"]=STORE.inventory_rows(inventories[id])
-	record["tools"]=STORE.tool_rows(tools)
+	record["tools"]=STORE.tool_rows(reordered if not reordered.is_empty() else tools)
 	return true
 
 func _publish_ground_drops(dirty: Array,removed: Array,only_peer: int=0) -> void:
@@ -1610,12 +1700,12 @@ func _advance_ground_drops(dt: float) -> void:
 		candidates.sort_custom(func(a: Array,b: Array): return a[2]<b[2] if is_equal_approx(float(a[1]),float(b[1])) else float(a[1])<float(b[1]))
 		for candidate: Array in candidates:
 			var peer:=int(candidate[0])
-			var take:=mini(int(record["amount"]),STORE.inventory_room(inventories[peer],int(record["kind"])))
+			var take:=mini(int(record["amount"]),_inventory_room(peer,int(record["kind"])))
 			if take<=0:continue
 			if int(record["kind"]) in STORE.TOOL_IDS:
 				if not _give_ground_tool(peer,int(record["kind"]),int(record["uses"]),take): continue
 				collected_tools[peer]=true
-			elif not _stock_add(peer,int(record["kind"]),take): continue
+			elif not _stock_add(peer,int(record["kind"]),take,false,true): continue
 			ground_item_total-=take
 			if take==int(record["amount"]):
 				ground_drops.erase(id)
@@ -1650,7 +1740,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		var support:=cell-STORE.torch_normal(mount)
 		game.ensure_dynamic_tree(game.sector_at(support))
 		if game.block_at(support) not in STORE.TORCH_SUPPORT: return
-		if not _stock_add(id,kind,-1): return
+		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 		_commit_structure_rows([[cell,32,mount]],id,32,-1)
 		return
 	if (placing and kind in [24,27,30,37,49,57]) or (not placing and old in ORIENTED and old not in [30,32]):
@@ -1821,7 +1911,7 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 			if game.block_at(cell+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65] or game.block_at(head+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65]: return
 			rows.append([head,38,turn])
 		elif not _room_for_edits([cell]): return
-		if not _stock_add(id,kind,-1): return
+		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 		_commit_structure_rows(rows,id,kind,-1)
 	else:
 		var base:=_door_base(cell,old)
@@ -2100,23 +2190,27 @@ func _broadcast_chest_view(cell: Vector3i,opened: bool) -> void:
 func _chest_view_sync(cell: Vector3i,opened: bool) -> void:
 	if game.has_method("lan_chest_view_sync"): game.lan_chest_view_sync(cell,opened)
 
-func request_chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i=Vector3i(0,-999,0)) -> void:
+func request_chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i=Vector3i(0,-999,0),hotbar_source:int=0) -> void:
 	if not ready_for_play: return
-	if hosting: _apply_chest_transfer(1,cell,kind,deposit,amount,source)
-	else: _chest_request.rpc_id(1,cell,kind,deposit,amount,source)
+	if hosting: _apply_chest_transfer(1,cell,kind,deposit,amount,source,hotbar_source)
+	else: _chest_request.rpc_id(1,cell,kind,deposit,amount,source,hotbar_source)
 
 @rpc("any_peer","call_remote","reliable")
-func _chest_request(cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i) -> void:
-	if multiplayer.is_server(): _apply_chest_transfer(multiplayer.get_remote_sender_id(),cell,kind,deposit,amount,source)
+func _chest_request(cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i,hotbar_source:int=0) -> void:
+	if multiplayer.is_server(): _apply_chest_transfer(multiplayer.get_remote_sender_id(),cell,kind,deposit,amount,source,hotbar_source)
 
-func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i=Vector3i(0,-999,0)) -> void:
+func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i=Vector3i(0,-999,0),hotbar_source:int=0) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or kind in STORE.TOOL_IDS or amount<1 or amount>STORE.CHEST_STACK: return
 	var group:=_chest_cells(cell)
 	if not deposit and source.y!=-999:
 		if source not in group: return
 		group=[source]
 	var own:=int(inventories[id].get(kind,0))
-	var requested:=mini(own,amount) if deposit else mini(STORE.inventory_room(inventories[id],kind),amount)
+	if hotbar_source>0:
+		var layout:=_profile_hotbar(id)
+		if not deposit or hotbar_source>6 or int(layout["slots"][hotbar_source-1])!=kind:return
+		own=int(layout["amounts"][hotbar_source-1])
+	var requested:=mini(own,amount) if deposit else mini(_inventory_room(id,kind),amount)
 	var moved:=0
 	var changes:Dictionary={}
 	var new_records:=0
@@ -2142,7 +2236,7 @@ func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount
 			changes[p]=items
 			moved+=count
 		if moved>=requested: break
-	if moved<=0 or not _stock_add(id,kind,-moved if deposit else moved): return
+	if moved<=0 or not _stock_add(id,kind,-moved if deposit else moved,false,false,hotbar_source): return
 	# No await, one authoritative stock debit/credit, both records atomically planned.
 	for p: Vector3i in changes:
 		var rows:=STORE.inventory_rows(changes[p])
@@ -2190,23 +2284,23 @@ func _apply_furnace_request(id: int,cell: Vector3i,start: bool,raw: int,fuel: in
 		return
 	_send_stock(id)
 
-func request_furnace_transfer(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,serial: int) -> void:
+func request_furnace_transfer(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,serial: int,hotbar_source:int=0) -> void:
 	if not ready_for_play: return
-	if hosting: _apply_furnace_transfer(1,cell,slot,deposit,kind,amount,serial)
-	else: _furnace_transfer_request.rpc_id(1,cell,slot,deposit,kind,amount,serial)
+	if hosting: _apply_furnace_transfer(1,cell,slot,deposit,kind,amount,serial,hotbar_source)
+	else: _furnace_transfer_request.rpc_id(1,cell,slot,deposit,kind,amount,serial,hotbar_source)
 
 @rpc("any_peer","call_remote","reliable")
-func _furnace_transfer_request(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,serial: int) -> void:
-	if multiplayer.is_server(): _apply_furnace_transfer(multiplayer.get_remote_sender_id(),cell,slot,deposit,kind,amount,serial)
+func _furnace_transfer_request(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,serial: int,hotbar_source:int=0) -> void:
+	if multiplayer.is_server(): _apply_furnace_transfer(multiplayer.get_remote_sender_id(),cell,slot,deposit,kind,amount,serial,hotbar_source)
 
-func _apply_furnace_transfer(id: int,cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,serial: int) -> void:
+func _apply_furnace_transfer(id: int,cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,serial: int,hotbar_source:int=0) -> void:
 	if not participants.has(id): return
 	var ok:=false
 	var previous: Dictionary=furnace_request_seen.get(id,{})
 	# Retransmitted or stale UI serials never mutate inventory twice.
 	if serial>0 and serial<2000000000 and serial>int(previous.get("serial",0)):
 		if _within_reach(id,cell) and game.block_at(cell)==31 and _rate_limit(id):
-			ok=_change_furnace_stack(id,cell,slot,deposit,kind,amount)
+			ok=_change_furnace_stack(id,cell,slot,deposit,kind,amount,hotbar_source)
 		furnace_request_seen[id]={"serial":serial,"cell":cell,"ok":ok}
 	elif serial==int(previous.get("serial",0)) and cell==previous.get("cell"):
 		ok=bool(previous.get("ok",false))
@@ -2217,7 +2311,7 @@ func _apply_furnace_transfer(id: int,cell: Vector3i,slot: int,deposit: bool,kind
 func _furnace_transfer_response(cell: Vector3i,serial: int,ok: bool) -> void:
 	if game.has_method("lan_furnace_transfer_result"): game.lan_furnace_transfer_result(cell,serial,ok)
 
-func _change_furnace_stack(id: int,cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int) -> bool:
+func _change_furnace_stack(id: int,cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,hotbar_source:int=0) -> bool:
 	if amount<1 or amount>FURNACE_QUEUE.LIMIT or slot not in [FURNACE_QUEUE.RAW,FURNACE_QUEUE.FUEL,FURNACE_QUEUE.RESULT]: return false
 	if not shared_furnaces.has(cell) and (not deposit or shared_furnaces.size()>=STORE.MAX_FURNACES): return false
 	var current: Dictionary=shared_furnaces.get(cell,FURNACE_QUEUE.blank())
@@ -2225,12 +2319,17 @@ func _change_furnace_stack(id: int,cell: Vector3i,slot: int,deposit: bool,kind: 
 	var inv: Dictionary=inventories[id]
 	if deposit:
 		if slot==FURNACE_QUEUE.RESULT or kind not in STORE.ITEMS: return false
-		var moved:=FURNACE_QUEUE.deposit(next,slot,kind,mini(amount,int(inv.get(kind,0))))
-		if moved<=0 or not _stock_add(id,kind,-moved): return false
+		var owned:=int(inv.get(kind,0))
+		if hotbar_source>0:
+			var layout:=_profile_hotbar(id)
+			if hotbar_source>6 or int(layout["slots"][hotbar_source-1])!=kind:return false
+			owned=int(layout["amounts"][hotbar_source-1])
+		var moved:=FURNACE_QUEUE.deposit(next,slot,kind,mini(amount,owned))
+		if moved<=0 or not _stock_add(id,kind,-moved,false,false,hotbar_source): return false
 	else:
 		var item:=FURNACE_QUEUE.slot_kind(next,slot)
 		if item==0: return false
-		var moved:=FURNACE_QUEUE.withdraw(next,slot,mini(amount,STORE.inventory_room(inv,item)))
+		var moved:=FURNACE_QUEUE.withdraw(next,slot,mini(amount,_inventory_room(id,item)))
 		if moved.y<=0 or not _stock_add(id,moved.x,moved.y): return false
 	_broadcast_furnace(cell,next)
 	_send_stock(id)
@@ -2295,13 +2394,18 @@ func _apply_bucket_request(id: int,cell: Vector3i,kind: int,serial: int) -> void
 			var inv: Dictionary=inventories[id]
 			var collect:=kind in [12,63]
 			var opposite:=int({12:13,13:12,63:64,64:63}.get(kind,0))
-			var remaining:=int(uses[0])-(0 if collect else 1) if not uses.is_empty() else -1
+			var source:=_selected_source(id,kind)
+			var use_index:=maxi(0,STORE.hotbar_tool_index(record.get("slots",[]),source,kind))
+			var remaining:=int(uses[use_index])-(0 if collect else 1) if use_index<uses.size() else -1
 			var dest: Array=tools.get(opposite,[])
 			game.ensure_dynamic_tree(game.sector_at(cell))
 			var offset: Vector3=eye_offsets.get(id,Vector3(0,1.52,0))
 			var eye:Vector3=positions[id]+offset
-			if not uses.is_empty() and uses.size()==int(inv.get(kind,0)) and dest.size()==int(inv.get(opposite,0)) and (remaining==0 or dest.size()<STORE.MAX_TOOL_STACK) and game.lan_bucket_reachable(eye,cell) and game.bucket_water_edit(cell,collect):
-				uses.pop_front()
+			if remaining>=0 and not uses.is_empty() and uses.size()==int(inv.get(kind,0)) and dest.size()==int(inv.get(opposite,0)) and (remaining==0 or dest.size()<STORE.MAX_TOOL_STACK) and game.lan_bucket_reachable(eye,cell) and game.bucket_water_edit(cell,collect):
+				uses.pop_at(use_index)
+				if source>0:
+					record["slots"][source-1]=0
+					record["hotbar_amounts"][source-1]=0
 				if uses.is_empty():
 					tools.erase(kind)
 					inv.erase(kind)
@@ -2309,7 +2413,11 @@ func _apply_bucket_request(id: int,cell: Vector3i,kind: int,serial: int) -> void
 					tools[kind]=uses
 					inv[kind]=uses.size()
 				if remaining>0:
-					dest.append(remaining)
+					if source>0:
+						record["slots"][source-1]=opposite
+						record["hotbar_amounts"][source-1]=1
+						dest.insert(STORE.hotbar_tool_index(record["slots"],source,opposite),remaining)
+					else:dest.append(remaining)
 					tools[opposite]=dest
 					inv[opposite]=dest.size()
 					next=opposite
@@ -2499,15 +2607,15 @@ static func craft_preview(cells: Array) -> Vector2i:
 						if cells[base_col+3]==material and cells[handle_col+3]==11 and cells[handle_col+6]==11: return Vector2i(20 if stone else 19,1)
 	return Vector2i.ZERO
 
-func request_craft(cells: Array,batches: int=1,bench:Vector3i=Vector3i(0,-999,0)) -> void:
+func request_craft(cells: Array,batches: int=1,bench:Vector3i=Vector3i(0,-999,0),debits:Array=[]) -> void:
 	if not ready_for_play or craft_pending: return
 	craft_pending=true
-	if hosting: _apply_craft(1,cells,batches,bench)
-	else: _craft_request.rpc_id(1,cells,batches,bench)
+	if hosting: _apply_craft(1,cells,batches,bench,false,debits)
+	else: _craft_request.rpc_id(1,cells,batches,bench,debits)
 
 @rpc("any_peer","call_remote","reliable")
-func _craft_request(cells: Array,batches: int,bench:Vector3i=Vector3i(0,-999,0)) -> void:
-	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches,bench)
+func _craft_request(cells: Array,batches: int,bench:Vector3i=Vector3i(0,-999,0),debits:Array=[]) -> void:
+	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches,bench,false,debits)
 
 # Book bulk is distinct from the ordinary 1..64 reserved-grid batches. The
 # host recomputes the maximum from its own stock and validates the bench.
@@ -2521,10 +2629,11 @@ func request_book_craft(cells: Array,bench: Vector3i) -> void:
 func _book_craft_request(cells: Array,bench: Vector3i) -> void:
 	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,0,bench,true)
 
-func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0,-999,0),maximum: bool=false) -> void:
+func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0,-999,0),maximum: bool=false,debits:Array=[]) -> void:
 	if not inventories.has(id): return
 	var recipe:=craft_preview(cells)
 	var result: Dictionary=inventories[id].duplicate()
+	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
 	if recipe.x in WOLF.ITEMS:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
@@ -2534,9 +2643,10 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 			var per_lot:Dictionary={}
 			for kind in cells:
 				if int(kind)!=0: per_lot[int(kind)]=int(per_lot.get(int(kind),0))+1
-			batches=STORE.inventory_recipe_limit(result,per_lot,recipe.x,recipe.y)
+			batches=STORE.inventory_recipe_limit(result,per_lot,recipe.x,recipe.y,1664,layout["slots"],layout["amounts"])
 	var ok:=permitted and batches>=1 and (maximum or batches<=64)
 	var produced:=recipe.y*batches if ok else 0
+	var debit_layout:Dictionary={}
 	if ok:
 		var needed: Dictionary={}
 		for kind in cells:
@@ -2546,15 +2656,20 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 				ok=false
 				break
 		if ok:
+			debit_layout=STORE.hotbar_debit_plan(result,layout["slots"],layout["amounts"],needed,debits)
+			ok=not debit_layout.is_empty()
+		if ok:
 			for kind: int in needed: result[kind]=int(result.get(kind,0))-int(needed[kind])
 		if int(result.get(recipe.x,0))+produced>(STORE.MAX_TOOL_STACK if recipe.x in STORE.TOOL_IDS else STORE.MAX_STOCK): ok=false
 		if ok:
 			var trial:=result.duplicate()
 			trial[recipe.x]=int(trial.get(recipe.x,0))+produced
-			if STORE.inventory_occupied(trial)>STORE.INVENTORY_SLOTS:ok=false
+			if not STORE.inventory_layout_fits(trial,debit_layout["slots"],debit_layout["amounts"]):ok=false
 	if ok:
 		result[recipe.x]=int(result.get(recipe.x,0))+produced
 		inventories[id]=result
+		profiles[participants[id]]["slots"]=debit_layout["slots"]
+		profiles[participants[id]]["hotbar_amounts"]=debit_layout["amounts"]
 		profiles[participants[id]]["inventory"]=STORE.inventory_rows(result)
 		if recipe.x in STORE.TOOL_IDS:
 			var tools:=STORE.tools_from_rows(profiles[participants[id]].get("tools",[]))
@@ -2563,16 +2678,17 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 			tools[recipe.x]=uses
 			profiles[participants[id]]["tools"]=STORE.tool_rows(tools)
 	var rows:=STORE.inventory_rows(inventories[id])
-	if id==1: _craft_response(ok,recipe.x,produced if ok else 0,batches if ok else 0,rows)
-	else: _craft_response.rpc_id(id,ok,recipe.x,produced if ok else 0,batches if ok else 0,rows)
+	var final_layout:=_profile_hotbar(id)
+	if id==1: _craft_response(ok,recipe.x,produced if ok else 0,batches if ok else 0,rows,final_layout["slots"],final_layout["amounts"],debits)
+	else: _craft_response.rpc_id(id,ok,recipe.x,produced if ok else 0,batches if ok else 0,rows,final_layout["slots"],final_layout["amounts"],debits)
 	if ok and recipe.x in STORE.TOOL_IDS: _send_tools(id)
 
 @rpc("authority","call_remote","reliable")
-func _craft_response(ok: bool,kind: int,amount: int,batches: int,rows: Array) -> void:
+func _craft_response(ok: bool,kind: int,amount: int,batches: int,rows: Array,slots:Array=[],amounts:Array=[],debits:Array=[]) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
 	craft_pending=false
 	if game.has_method("lan_craft_batch_result"):
-		game.lan_craft_batch_result(ok,kind,amount,batches,rows)
+		game.lan_craft_batch_result(ok,kind,amount,batches,rows,slots,amounts,debits)
 	else:
 		game.lan_apply_inventory(rows)
 		game.lan_craft_result(ok,kind,amount)
@@ -2596,7 +2712,7 @@ func _apply_sapling(id:int,planting:bool,cell:Vector3i) -> void:
 	if not game.has_method("lan_can_plant_sapling") or not _within_reach(id,cell) or not _rate_limit(id): return
 	if planting:
 		if game.plantings.size()>=STORE.MAX_SAPLINGS or not game.lan_can_plant_sapling(cell): return
-		if not _stock_add(id,9,-1): return
+		if not _stock_add(id,9,-1,false,false,_selected_source(id,9)): return
 		_send_sapling(cell,25.0)
 		_send_stock(id)
 	elif game.plantings.has(cell) and _can_spawn_ground(1):
@@ -2650,7 +2766,7 @@ func _apply_crop(id: int,planting: bool,cell: Vector3i,seed: int=44) -> void:
 	if planting:
 		if game.crop_growth.size()>=STORE.MAX_CROPS or game.crop_growth.has(cell) or game.block_at(cell)!=0 or game.solid_at(cell+Vector3i.DOWN) not in [1,2]: return
 		if game.has_method("lan_has_sapling") and game.lan_has_sapling(cell): return
-		if seed not in STORE.CROP_SEEDS or not _stock_add(id,seed,-1): return
+		if seed not in STORE.CROP_SEEDS or not _stock_add(id,seed,-1,false,false,_selected_source(id,seed)): return
 		_send_crop(cell,0.0,seed)
 	else:
 		if not game.crop_growth.has(cell): return
@@ -2661,7 +2777,8 @@ func _apply_crop(id: int,planting: bool,cell: Vector3i,seed: int=44) -> void:
 		var trial:=inventory.duplicate()
 		trial[seed]=int(trial.get(seed,0))+(2 if ripe else 1)
 		if ripe:trial[food]=int(trial.get(food,0))+1
-		if STORE.inventory_occupied(trial)>STORE.INVENTORY_SLOTS:return
+		var layout:=_profile_hotbar(id)
+		if not STORE.inventory_layout_fits(trial,layout["slots"],layout["amounts"]):return
 		# Validate room for the maximum possible harvest before rolling;
 		# a failed capacity check cannot reroll a standing wheat crop.
 		_stock_add(id,seed,STORE.harvest_seed_yield(seed,ripe))
@@ -2723,7 +2840,7 @@ func _apply_eat(id: int,kind: int=45) -> void:
 	var hp:=int(record["health"])
 	if id==1: hp=int(game.health)
 	var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
-	if food>=99.9 or not _stock_add(id,kind,-1): return
+	if food>=99.9 or not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 	var nutrition:=25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0))
 	food=minf(100.0,food+nutrition)
 	record["health"]=hp
@@ -2794,7 +2911,7 @@ func _apply_wolf_armor(id:int,kind:int,equip:bool)->bool:
 		armor[kind]=int(uses.pop_front())
 		inv[kind]=int(inv[kind])-1
 	else:
-		if not armor.has(kind) or STORE.inventory_room(inv,kind)<1:return false
+		if not armor.has(kind) or _inventory_room(id,kind)<1:return false
 		uses.append(int(armor[kind]))
 		armor.erase(kind)
 		inv[kind]=int(inv.get(kind,0))+1

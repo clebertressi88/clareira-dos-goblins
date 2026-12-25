@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.90" or game.get_window().title!="Reino Goblin 0.1.90" or menu_title.text!="Reino Goblin 0.1.90" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.90") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.91" or game.get_window().title!="Reino Goblin 0.1.91" or menu_title.text!="Reino Goblin 0.1.91" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.91") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1131,6 +1131,7 @@ func _run() -> void:
 		if game.durable_item(kind):game.equipment_items(kind).clear()
 		elif game.stock(kind)>0:game.change_stock(kind,-game.stock(kind))
 	game.slot_items.fill(game.AIR)
+	game.slot_amounts.fill(0)
 	var crop_cell:=Vector3i(2,20,2)
 	edits[crop_cell+Vector3i.DOWN]=2
 	game.set("seed_count",1)
@@ -1294,6 +1295,7 @@ func _run() -> void:
 		if game.durable_item(kind):game.equipment_items(kind).clear()
 		elif game.stock(kind)>0:game.change_stock(kind,-game.stock(kind))
 	game.slot_items.fill(game.AIR)
+	game.slot_amounts.fill(0)
 	game.set("iron_ingot_count",30)
 	game.set("stick_count",20)
 	game.set("plank_count",20)

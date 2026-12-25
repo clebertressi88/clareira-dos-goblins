@@ -35,7 +35,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		if not whole(v,0,2147483647): return false
 	for row in edits:
 		if not row is Array or row.size()!=4 or not valid_xyz(row) or not whole(row[3],0,255): return false
-	for key in ["apples","slots","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn","signs"]:
+	for key in ["apples","slots","hotbar_amounts","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn","signs"]:
 		if data.has(key) and not data[key] is Array: return false
 	for key in ["tool_durability","structure_counts","worn_armor","farm_stock"]:
 		if data.has(key) and not data[key] is Dictionary: return false
@@ -83,6 +83,11 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 				if not batch is Array or batch.size()!=2 or not whole(batch[0],1,2147483647) or not numeric(batch[1]): return false
 		if row.size()>=9 and not numeric(row[8]): return false
 		if row.size()>=10 and not numeric(row[9]): return false
+	if data.has("hotbar_amounts"):
+		if data["hotbar_amounts"].size()!=6 or data.get("slots",[]).size()!=6:return false
+		for i in range(6):
+			if not whole(data["hotbar_amounts"][i],0,64) or not whole(data["slots"][i],0,255):return false
+			if (int(data["slots"][i])==0)!=(int(data["hotbar_amounts"][i])==0):return false
 	for key in ["club_durability","sword_durability","slots","player_pose","bed_spawn"]:
 		for value in data.get(key,[]):
 			if not numeric(value): return false
