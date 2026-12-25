@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.82" or game.get_window().title!="Reino Goblin 0.1.82" or menu_title.text!="Reino Goblin 0.1.82" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.82") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.83" or game.get_window().title!="Reino Goblin 0.1.83" or menu_title.text!="Reino Goblin 0.1.83" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.83") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -669,8 +669,9 @@ func _run() -> void:
 		quit(1)
 		return
 	game.set("health",50)
-	if not game.call("eat_apple") or int(game.get("health"))!=70:
-		printerr("VOXEL FAIL: apple healing")
+	game.set("hunger",65.0)
+	if not game.call("eat_apple") or int(game.get("health"))!=50 or float(game.get("hunger"))!=90.0:
+		printerr("VOXEL FAIL: apple nutrition without instant healing")
 		quit(1)
 		return
 	var drop_id:=int(game.get("next_apple_id"))
@@ -1076,7 +1077,7 @@ func _run() -> void:
 		quit(1)
 		return
 	game.call("advance_survival",4.0,false,true,true)
-	if float(game.get("oxygen"))!=100.0 or float(game.get("hunger"))>=98.0:
+	if float(game.get("oxygen"))!=100.0 or float(game.get("hunger"))>=98.3:
 		printerr("VOXEL FAIL: breathing recovery and hunger drain")
 		quit(1)
 		return
@@ -1140,7 +1141,7 @@ func _run() -> void:
 		return
 	game.set("hunger",60.0)
 	game.set("health",88)
-	if not game.call("eat_carrot") or int(game.get("carrot_count"))!=0 or float(game.get("hunger"))!=80.0 or int(game.get("health"))!=100:
+	if not game.call("eat_carrot") or int(game.get("carrot_count"))!=0 or float(game.get("hunger"))!=80.0 or int(game.get("health"))!=88:
 		printerr("VOXEL FAIL: carrot nutrition")
 		quit(1)
 		return
@@ -1192,7 +1193,7 @@ func _run() -> void:
 	game.call("set_inventory",false)
 	game.set("hunger",40.0)
 	game.set("health",60)
-	if not game.call("eat_crop_food",61) or not game.call("eat_crop_food",62) or float(game.get("hunger"))!=86.0 or int(game.get("health"))!=86:
+	if not game.call("eat_crop_food",61) or not game.call("eat_crop_food",62) or float(game.get("hunger"))!=86.0 or int(game.get("health"))!=60:
 		printerr("VOXEL FAIL: potato and bread nutrition")
 		quit(1)
 		return
@@ -1476,7 +1477,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=56:
+	if visual_kinds.size()!=57:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1508,7 +1509,7 @@ func _run() -> void:
 			printerr("VOXEL FAIL: ground alignment for item ",kind)
 			quit(1)
 			return
-		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56,63,64]:
+		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56,63,64,66]:
 			var arrays:=visual.mesh.surface_get_arrays(0)
 			var colors: PackedColorArray=arrays[Mesh.ARRAY_COLOR]
 			var distinct: Dictionary={}
@@ -1540,8 +1541,8 @@ func _run() -> void:
 		quit(1)
 		return
 	for id: int in visual_ids.values(): game.call("remove_drop",id)
-	print("ITEM VISUAL OK: 56 actual dropped meshes, ground alignment, distinct ore atlas and full door")
-	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
+	print("ITEM VISUAL OK: 57 actual dropped meshes, ground alignment, distinct ore atlas and full door")
+	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple nutrition, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
 
