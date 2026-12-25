@@ -182,7 +182,7 @@ jobs:
           if ($extra -notmatch 'CROUCH SOLO OK') { throw 'Falhou: test_lan_crouch.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wheat_harvest.gd' (Join-Path $testRoot 'test_wheat_harvest')
           if ($extra -notmatch 'WHEAT HARVEST OK') { throw 'Falhou: test_wheat_harvest.' }
-          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wait_status.gd' (Join-Path $testRoot 'test_wait_status')
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wait_status.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'test_wait_status')
           if ($extra -notmatch 'WAIT STATUS OK') { throw 'Falhou: test_wait_status.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_orientation.gd' (Join-Path $testRoot 'test_chest_orientation')
           if ($extra -notmatch 'CHEST SOLO OK') { throw 'Falhou: test_chest_orientation.' }
