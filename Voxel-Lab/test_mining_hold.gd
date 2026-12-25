@@ -64,8 +64,8 @@ func run() -> void:
 	hit=game.mining_ray()
 	if not check(hit_cell(hit)==second,"real ray advances to second wood"): return
 	game.step_mining_hold(.016,true,hit)
-	if not check(game.mining_cell==second and game.mining_elapsed==0.0 and is_equal_approx(game.mining_seconds(game.WOOD,game.ITEM_STONE_AXE),1.0),"second block begins fresh with hand after tool break"): return
-	game.step_mining_hold(.99,true,hit)
+	if not check(game.mining_cell==second and game.mining_elapsed==0.0 and is_equal_approx(game.mining_seconds(game.WOOD,game.ITEM_STONE_AXE),3.0),"second block begins fresh with hand after tool break"): return
+	game.step_mining_hold(2.99,true,hit)
 	if not check(game.block_at(second)==game.WOOD and game.stock(game.WOOD)==wood and wood_drops(game)==ground_wood+1,"new hand timing not inherited or accelerated"): return
 	game.step_mining_hold(.02,true,hit)
 	if not check(game.block_at(second)==game.AIR and game.stock(game.WOOD)==wood and wood_drops(game)==ground_wood+2,"second block dropped once without second mouse click"): return
@@ -105,7 +105,7 @@ func run() -> void:
 	game.lan_apply_tools([])
 	game.step_mining_hold(.016,true,hit)
 	if not check(receiver.begins==[[first,game.ITEM_WOOD_AXE],[second,0]] and game.mining_elapsed==0.0 and game.mining_finish_pending.is_empty(),"next LAN ticket uses effective bare hand and fresh timer"): return
-	game.step_mining_hold(1.0,true,hit)
+	game.step_mining_hold(3.0,true,hit)
 	if not check(receiver.finishes.size()==1,"second LAN timer retains host duration+safety margin"): return
 	game.step_mining_hold(.14,true,hit)
 	if not check(receiver.finishes==[[first,game.ITEM_WOOD_AXE],[second,0]],"second finish exactly once"): return
@@ -144,7 +144,7 @@ func run() -> void:
 	await settle()
 	hit=game.mining_ray()
 	if not check(hit_cell(hit)==third and game.start_mining(third),"start timeout test"): return
-	game.step_mining_hold(1.14,true,hit)
+	game.step_mining_hold(3.14,true,hit)
 	var total_finishes:=receiver.finishes.size()
 	for i in range(6): game.step_mining_hold(.6,true,hit)
 	if not check(receiver.finishes.size()==total_finishes and not game.mining_hold_active and game.mining_finish_pending.is_empty(),"unconfirmed finish times out without repeat or fresh ticket"): return
