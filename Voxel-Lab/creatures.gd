@@ -136,6 +136,10 @@ func hurt_creature(body: Node3D,power: int,authority: bool=false) -> bool:
 	var id:=int(body.get_meta("creature_id",-1))
 	if (not authority and player_hit_timer>0.0) or not creatures.has(id) or power<=0: return false
 	var entry: Dictionary=creatures[id]
+	# A rabbit yields exactly one hide. Allocate before the lethal state
+	# transition so a full authoritative drop pool never loses loot.
+	if entry["species"]=="rabbit" and int(entry["hp"])<=power and game.has_method("drop_rabbit_hide"):
+		if not game.call("drop_rabbit_hide",body.position): return false
 	entry["hp"]=maxi(0,int(entry["hp"])-power)
 	player_hit_timer=.45
 	entry["hurt"]=.22
