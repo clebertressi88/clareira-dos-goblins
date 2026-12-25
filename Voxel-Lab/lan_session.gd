@@ -1051,7 +1051,9 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		visual.position=Vector3.ZERO
 		visual.rotation=Vector3.ZERO
 		tag.top_level=false
-		tag.position=Vector3(0,2.08,0)
+		# Snapshots must preserve the currently interpolated crouch label,
+		# including the frame before _advance_avatars runs again.
+		tag.position=Vector3(0,2.08-(1.0-visual.scale.y)*1.75,0)
 
 func _advance_avatars(dt: float) -> void:
 	for avatar: StaticBody3D in avatars.values():
