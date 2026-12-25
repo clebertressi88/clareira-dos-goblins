@@ -95,9 +95,10 @@ func run() -> void:
 			# Unloading a defeated actor must not shorten the original cooldown.
 			g.goblin.position=Vector3(1000,18,1000)
 			g.goblin_health=0
-			g.goblin_respawn_timer=g.GOBLIN_RESPAWN_SECONDS
+			g.goblin_death_cooldown=g.goblin_respawn_delay()
+			g.goblin_respawn_timer=g.goblin_death_cooldown
 			g.lan_advance_mobs(.02,{1:g.player.position})
-			if not check(g.goblin_health==0 and g.goblin_respawn_timer>g.GOBLIN_RESPAWN_SECONDS-.1,"unloaded defeat preserves respawn delay"): return
+			if not check(g.goblin_health==0 and g.goblin_respawn_timer>g.goblin_death_cooldown-.1,"unloaded defeat preserves respawn delay"): return
 			if not check(l.spawn_mob_club(Vector3i(80,18,80),17),"fixture uncollected durable club before host shutdown"): return
 		if not check(l.save_now(),"actual host save"): return
 		var data:Dictionary=STORE.load_recovery(l.world_path)["data"]
