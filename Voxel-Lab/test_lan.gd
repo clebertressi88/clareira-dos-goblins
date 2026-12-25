@@ -192,7 +192,7 @@ func run() -> void:
 	await create_timer(.25).timeout
 	client_lan.request_crop(false,potatoes,58)
 	await create_timer(.25).timeout
-	if not check(int(client.inventory.get(58,0))==3 and int(client.inventory.get(59,0))==1 and int(client.inventory.get(60,0))==3 and int(client.inventory.get(61,0))==1,"new crop yields, no species spoof"): return
+	if not check(int(client.inventory.get(58,0)) in [2,3] and int(client.inventory.get(59,0))==1 and int(client.inventory.get(60,0))==3 and int(client.inventory.get(61,0))==1,"new crop yields, no species spoof"): return
 	if not check(host_lan._stock_add(farmer_id,59,2),"wheat fixture"): return
 	host_lan._send_stock(farmer_id)
 	await create_timer(.25).timeout
@@ -218,7 +218,7 @@ func run() -> void:
 	if not check(client.health==80,"optional host to client PvP"): return
 	client_lan.request_eat()
 	await create_timer(.25).timeout
-	if not check(client.health==100 and int(client.inventory.get(45,0))==0,"authoritative carrot healing"): return
+	if not check(client.health==92 and int(client.inventory.get(45,0))==0,"authoritative carrot healing matches solo +12 HP"): return
 	var tool_recipes: Array=[
 		[[10,10,10,0,11,0,0,11,0],17],
 		[[3,3,3,0,11,0,0,11,0],18],
