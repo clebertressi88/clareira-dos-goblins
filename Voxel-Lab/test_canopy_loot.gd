@@ -47,7 +47,7 @@ func solo_count(game:Node,kind:int) -> int:
 func find_leaf(game:Node,kind:int) -> Vector3i:
 	for record:Dictionary in game.tree_records.values():
 		for leaf:Vector3i in record["leaves"]:
-			if game.block_at(leaf)==6 and kind in STORE.natural_leaf_loot(leaf): return leaf
+			if game.block_at(leaf)==6 and kind in game.natural_leaf_loot(leaf): return leaf
 	return Vector3i(0,999,0)
 func run() -> void:
 	prefix="user://canopy_loot_ci_"+STORE.token()
@@ -64,7 +64,7 @@ func run() -> void:
 	var expected:Dictionary={8:0,9:0}
 	for leaf:Vector3i in record["leaves"]:
 		if solo.block_at(leaf)!=6: continue
-		for k:int in STORE.natural_leaf_loot(leaf): expected[k]+=1
+		for k:int in solo.natural_leaf_loot(leaf): expected[k]+=1
 	var apple_start:=solo_count(solo,8)
 	var seed_start:=solo_count(solo,9)
 	for stem:Vector3i in record["trunks"]: solo.dig_block(stem,false)
@@ -105,7 +105,7 @@ func run() -> void:
 		var expected_tree:Dictionary={8:0,9:0}
 		for leaf:Vector3i in tree["leaves"]:
 			if host.game.block_at(leaf)!=6: continue
-			for k:int in STORE.natural_leaf_loot(leaf): expected_tree[k]+=1
+			for k:int in host.game.natural_leaf_loot(leaf): expected_tree[k]+=1
 		if expected_tree[8]>0 and expected_tree[9]>0:
 			target=tree
 			expected_lan=expected_tree
