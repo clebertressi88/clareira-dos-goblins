@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.79" or game.get_window().title!="Reino Goblin 0.1.79" or menu_title.text!="Reino Goblin 0.1.79" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.79") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.80" or game.get_window().title!="Reino Goblin 0.1.80" or menu_title.text!="Reino Goblin 0.1.80" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.80") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1476,7 +1476,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=53:
+	if visual_kinds.size()!=55:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1508,7 +1508,7 @@ func _run() -> void:
 			printerr("VOXEL FAIL: ground alignment for item ",kind)
 			quit(1)
 			return
-		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56]:
+		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56,63,64]:
 			var arrays:=visual.mesh.surface_get_arrays(0)
 			var colors: PackedColorArray=arrays[Mesh.ARRAY_COLOR]
 			var distinct: Dictionary={}
@@ -1540,7 +1540,7 @@ func _run() -> void:
 		quit(1)
 		return
 	for id: int in visual_ids.values(): game.call("remove_drop",id)
-	print("ITEM VISUAL OK: 53 actual dropped meshes, ground alignment, distinct ore atlas and full door")
+	print("ITEM VISUAL OK: 55 actual dropped meshes, ground alignment, distinct ore atlas and full door")
 	print("VOXEL LAB OK: 49 grouped chunks, layers, mining, building, hotbar, teleport, pond, trees, leaf decay, streaming, persistent edits, gradual bounded water, gradual drainage, construction protected, grass propagation, fall damage, respawn, swim controls, textured hotbar health, sliced streaming, edge safety, bridge overhang, water cushion, bridge placement, apple healing, underwater grass, inventory retained, sapling growth, configurable inventory, circular inventory grid")
 	quit(0)
 
