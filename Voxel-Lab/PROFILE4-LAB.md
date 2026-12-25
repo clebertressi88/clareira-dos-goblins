@@ -1,0 +1,22 @@
+# Perfil 4 — Biomas e vilas naturais (candidato .84)
+
+**Desenvolvimento isolado**, derivado do snapshot .83. Não é publicação, não altera/regera mapas existentes e não é um hotfix da .82/.83. O menu LAN mantém Clássico como primeira/default, e adiciona a escolha explícita `Biomas e vilas naturais (novo mapa separado)`. CLI de anfitrião: `--lan-host-vilas IP` e convidados usam `--lan-join IP` normalmente. Novo save LAN `voxel_lan_host_biomas_vilas_v1.json`. O anfitrião pode jogar sozinho em modo LAN, mas **não adicionamos um perfil solo novo** nesta etapa.
+
+## Geração
+
+- O perfil 4 tem contrato de semente fixa `840027`, sem campo para semente arbitrária. O host envia perfil e seed no descritor confiável ANTES de qualquer mapa/edição; o guest rejeita valores não reconhecidos. O seed também fica no save do perfil 4, e não é exigido/acrescentado nos saves 1–3. A versão do protocolo isolado passa de 18 para 19.
+- Altura mistura os pesos climáticos de planície, floresta, serra, deserto e campo gelado com smoothstep, arredondando só ao final. A região inicial usa transição radial perturbada, não uma caixa rígida em ±32. A cor da grama/folhas mistura pesos e as formas/quantidade de árvores variam de modo determinístico por célula. Areia e pedra aparecem em manchas de transição espacial coerentes, não dependem apenas de cor.
+- Mesma geometria determinística de água do perfil 3: três lagos, rio contínuo, 916 células-fonte, limites conhecidos e validados. Não significa água infinita em todas regiões; os limites das margens dos lagos continuam específicos do gerador de água.
+- Microvilas em oportunidades por região 128×128, com 4 ou 5 casas, entrada aberta de dois blocos de altura, teto, vidro, madeira e caminhos de pedra com desnível máximo 1, em áreas apropriadas. Plano depende de altura natural, bioma, pesos estáveis e margem de água, não das alterações do jogador. Um banco de trabalho existente por vila; não gera baús/estados de portas, inventário especial, NPC nem loot.
+- Ao invés de colocar edifícios em `changes` ou depender da ordem em que o chunk entrou em memória, a geometria natural de vilas é consultada por overlay puro (cache por 32 regiões/256 setores, inclusive regiões vazias). `changes` continua tendo primeira prioridade. Um bloco natural minerado não volta após recarregar, pois o AIR editado do anfitrião fica salvo. Candidatos de árvores naturais são rejeitados se estiverem nas reservas das vilas ou na margem da água. As árvores plantadas e edições explícitas têm a precedência usual.
+
+## Testes
+
+Em uma cópia isolada, use os scripts com `--headless --path . --script res://...`. Os testes LAN exigem perfis XDG_DATA_HOME/APPDATA separados por processo, e uma porta local livre. Não use os saves reais de nenhuma pessoa.
+
+- `test_lan_villages.gd -- --lan-host-vilas 127.0.0.1 initial`; espere `VILLAGES LAN HOST READY`, depois guest `-- --lan-join 127.0.0.1 initial`. Repetir os dois com `resume` usando os mesmos perfis temporários. Marcadores `VILLAGES TERRAIN OK`, `VILLAGES PLAN OK`, `VILLAGES LAN HOST OK`, `VILLAGES LAN GUEST OK`. Confere a geometria real nas coordenadas do paredão, água física/malha, geração antes/depois de descarregar, vilas, caminhos, árvo-reserva, banca real e mineração via pedido ENet de um bloco do edifício, persistência e três saves antigos byte-a-byte.
+- `test_old_profiles_fingerprint.gd` em .83 baseline e isolado: `-- --lan-host 127.0.0.1`, `-- --lan-host-cavernas 127.0.0.1`, `-- --lan-host-biomas 127.0.0.1`. Comparar a linha `OLD PROFILE FINGERPRINT`. A amostra de sete setores, incluindo negativos, regiões de biomas e água, teve hashes idênticos de blocos/alturas/bioma, vértices, cores e água dos perfis 1–3. Não é afirmação de inspeção de todos os 200 mil blocos possíveis.
+- `test_cavern_lan_guards.gd`: descritor, perfil desconhecido, seed errado, seed correto e quatro escolhas explícitas de mundo.
+- `test_lan_biome_bucket.gd -- --lan-host-vilas 127.0.0.1 initial vilas` e guest `-- --lan-join 127.0.0.1 initial vilas`; repetir `resume vilas` no mesmo perfil temporário: fontes separadas, autoridade e persistência da água de balde e desgaste.
+
+Nenhum FPS de hardware foi medido. Este patch não altera `project.godot`/updater/branding da versão principal. O responsável pela integração futura deve atualizar a versão .84 e os testes do pipeline ao publicar, depois de revisão completa; não deve rejogar ou migrar mapas antigos para o novo perfil automaticamente.
