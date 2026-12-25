@@ -1,4 +1,5 @@
 extends RefCounted
+const TUFTS=preload("res://grass_tufts.gd")
 const SEEDS=preload("res://world_seeds.gd")
 const TREE_LOOT=preload("res://tree_loot.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
@@ -18,6 +19,7 @@ static func valid_xyz(row: Array,start: int=0) -> bool:
 static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary: return false
 	if not TREE_LOOT.valid_rows(data.get("sapling_sites",[])): return false
+	if not TUFTS.valid_rows(data.get("removed_grass_tufts",[])):return false
 	if not whole(data.get("rabbit_hide_count",0),0,1000000) or not whole(data.get("wolf_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.

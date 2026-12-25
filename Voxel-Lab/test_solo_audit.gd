@@ -57,15 +57,15 @@ func _run() -> void:
 		return
 	game.call("advance_furnaces",2.0)
 	var crop:=Vector3i(4,20,8)
-	edits[crop+Vector3i.DOWN]=2
+	edits[crop+Vector3i.DOWN]=75
 	game.set("seed_count",2)
 	if not game.call("plant_seed",crop):
 		fail("crop planting")
 		return
 	var wheat_cell:=crop+Vector3i.RIGHT
 	var potato_cell:=crop+Vector3i.LEFT
-	edits[wheat_cell+Vector3i.DOWN]=2
-	edits[potato_cell+Vector3i.DOWN]=2
+	edits[wheat_cell+Vector3i.DOWN]=75
+	edits[potato_cell+Vector3i.DOWN]=75
 	game.call("change_stock",58,2)
 	game.call("change_stock",60,2)
 	game.call("change_stock",62,1)
