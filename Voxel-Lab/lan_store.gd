@@ -83,6 +83,14 @@ static func inventory_from_rows(rows: Array) -> Dictionary:
 	for row in rows: result[int(row[0])]=int(row[1])
 	return result
 
+# Immature harvest refunds one seed. Mature wheat yields one guaranteed seed
+# plus an independent 25% second seed; other crops retain their original two.
+# The LAN host is the only networked authority that calls the gameplay RNG.
+static func harvest_seed_yield(seed_kind: int,ripe: bool) -> int:
+	if not ripe: return 1
+	if seed_kind==58: return 2 if randi_range(1,4)==1 else 1
+	return 2
+
 # Preserve the original solo rule exactly for both worlds. Only call this
 # once for a natural leaf that is being removed, never for placed leaf blocks.
 static func natural_leaf_loot(cell: Vector3i) -> Array[int]:
@@ -152,12 +160,13 @@ static func valid_profile(record: Variant) -> bool:
 	if record.has("display_name") and (not record["display_name"] is String or clean_name(record["display_name"])!=record["display_name"]): return false
 	if record.has("preferred_slot") and not whole(record["preferred_slot"],1,8): return false
 	if not valid_pose(record.get("pose",null)) or not whole(record.get("health",null),1,100): return false
-	for field in ["oxygen","drown_timer"]:
+	for field in ["oxygen","drown_timer","hunger","starving_timer"]:
 		if record.has(field):
 			var value: Variant=record[field]
 			if not valid_number(value) or float(value)<0.0: return false
-			if field=="oxygen" and float(value)>100.0: return false
+			if field in ["oxygen","hunger"] and float(value)>100.0: return false
 			if field=="drown_timer" and float(value)>=1.0: return false
+			if field=="starving_timer" and float(value)>=5.0: return false
 	if not whole(record.get("selected",null),1,6): return false
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
@@ -232,7 +241,7 @@ static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 	if not furnace_rows is Array or furnace_rows.size()>MAX_FURNACES: return false
 	var furnace_seen: Dictionary={}
 	for row in furnace_rows:
-		if not row is Array or row.size() not in [5,10] or not valid_cell(row[0],row[1],row[2]): return false
+		if not row is Array or row.size() not in [5,10,11] or not valid_cell(row[0],row[1],row[2]): return false
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if furnace_seen.has(cell) or int(seen.get(cell,0))!=31 or FURNACE_QUEUE.from_wire(row.slice(3)).is_empty(): return false
 		furnace_seen[cell]=true
