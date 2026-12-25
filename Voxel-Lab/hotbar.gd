@@ -122,6 +122,12 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_line(p+Vector2(-4,1),p+Vector2(2,5),Color("#b9672b"),2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Sem. cenoura" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item==65 and amount>0:
+		var p:=center+Vector2(0,-2)
+		if atlas!=null: draw_texture_rect_region(atlas,Rect2(p-Vector2(20,20),Vector2(40,40)),Rect2(416,0,32,32))
+		else: draw_rect(Rect2(p-Vector2(20,20),Vector2(40,40)),Color("#c99a35"))
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Palha",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item in [58,59,60,61,62] and amount>0:
 		var p:=center+Vector2(0,-3)
 		var label: String=""
