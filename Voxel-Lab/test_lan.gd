@@ -216,9 +216,10 @@ func run() -> void:
 	host_lan.request_attack(client_id)
 	await create_timer(.25).timeout
 	if not check(client.health==80,"optional host to client PvP"): return
+	host_lan.profiles[host_lan.participants[client_id]]["hunger"]=60.0
 	client_lan.request_eat()
 	await create_timer(.25).timeout
-	if not check(client.health==92 and int(client.inventory.get(45,0))==0,"authoritative carrot healing matches solo +12 HP"): return
+	if not check(client.health==80 and int(client.inventory.get(45,0))==0,"authoritative carrot feeds without instant HP"): return
 	var tool_recipes: Array=[
 		[[10,10,10,0,11,0,0,11,0],17],
 		[[3,3,3,0,11,0,0,11,0],18],
