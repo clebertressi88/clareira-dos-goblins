@@ -281,7 +281,7 @@ func run() -> void:
 	await create_timer(.25).timeout
 	first.request_chest_transfer(chest,5,true,6)
 	await create_timer(.25).timeout
-	if not check(int(first.game.inventory.get(5,0))==6 and host_lan.shared_chests[chest][5]==64,"chest stack is bounded"): return
+	if not check(int(first.game.inventory.get(5,0))==0 and host_lan.shared_chests[chest][5]==70 and STORE.chest_occupied_slots(host_lan.shared_chests[chest])==2,"chest two physical stacks"): return
 	first.request_block(false,chest,30)
 	await create_timer(.25).timeout
 	if not check(host.changes.get(chest)==30,"cannot break nonempty chest"): return
@@ -289,7 +289,9 @@ func run() -> void:
 	guests[2].request_chest_transfer(chest,5,false,64)
 	await create_timer(.4).timeout
 	var withdrawn:=int(guests[1].game.inventory.get(5,0))+int(guests[2].game.inventory.get(5,0))
-	if not check(withdrawn==64 and not host_lan.shared_chests.has(chest),"concurrent withdrawals conserve exact inventory"): return
+	if not check(withdrawn==70 and not host_lan.shared_chests.has(chest),"concurrent withdrawals conserve exact inventory"): return
+	if not check(host_lan._stock_add(zico_id,5,6),"shared chest refill fixture"): return
+	host_lan._send_stock(zico_id)
 	first.request_chest_transfer(chest,5,true,6)
 	await create_timer(.25).timeout
 	for guest in guests:
@@ -479,7 +481,7 @@ func run() -> void:
 	malformed["orientations"]=[]
 	if not check(not STORE.valid_world(malformed),"save rejects unpaired or unoriented structure"): return
 	var bad_chest:Dictionary=data.duplicate(true)
-	bad_chest["chests"][0][3][0][1]=65
+	bad_chest["chests"][0][3][0][1]=STORE.CHEST_SAVE_MAX_SLOTS*STORE.CHEST_STACK+1
 	if not check(not STORE.valid_world(bad_chest),"save rejects invalid chest balances"): return
 	var bad_furnace:Dictionary=data.duplicate(true)
 	bad_furnace["furnaces"][0][3]=6.0
