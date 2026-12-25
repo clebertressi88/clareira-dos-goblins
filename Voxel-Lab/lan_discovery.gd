@@ -3,7 +3,7 @@ extends Node
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 13
+const PROTOCOL := 14
 const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000
@@ -19,6 +19,7 @@ var advert_pvp := false
 var advert_ready := false
 var advert_players := 1
 var advert_capacity := MAX_PLAYERS
+var advert_terrain_generation:=1
 
 static func private_address(address: String) -> bool:
 	var pieces:=address.split(".")
@@ -42,9 +43,10 @@ func stop_listening() -> void:
 	if receiver!=null: receiver.close(); receiver=null
 	if not hosts.is_empty(): hosts.clear(); hosts_changed.emit([])
 
-func start_advertising(address: String,pvp: bool,target: String="255.255.255.255") -> bool:
+func start_advertising(address: String,pvp: bool,target: String="255.255.255.255",terrain_generation: int=1) -> bool:
 	stop_advertising()
-	if not private_address(address): return false
+	if not private_address(address) or terrain_generation not in [1,2]: return false
+	advert_terrain_generation=terrain_generation
 	sender=PacketPeerUDP.new()
 	if sender.bind(0,address)!=OK:
 		sender.close(); sender=null
@@ -74,7 +76,7 @@ func set_available(available: bool,players: int=1,capacity: int=MAX_PLAYERS) -> 
 
 func broadcast_now() -> void:
 	if sender==null or not advertising or not advert_ready: return
-	var data: Dictionary={"app":MARKER,"protocol":PROTOCOL,"port":GAME_PORT,"address":advert_address,"pvp":advert_pvp,"players":advert_players,"capacity":advert_capacity}
+	var data: Dictionary={"app":MARKER,"protocol":PROTOCOL,"port":GAME_PORT,"address":advert_address,"pvp":advert_pvp,"players":advert_players,"capacity":advert_capacity,"terrain_generation":advert_terrain_generation}
 	sender.put_packet(JSON.stringify(data).to_utf8_buffer())
 
 func ingest(packet: PackedByteArray,source: String,time_ms: int) -> bool:
@@ -83,11 +85,13 @@ func ingest(packet: PackedByteArray,source: String,time_ms: int) -> bool:
 	if parser.parse(packet.get_string_from_utf8())!=OK: return false
 	var info: Variant=parser.data
 	if not info is Dictionary or info.get("app")!=MARKER or info.get("protocol")!=PROTOCOL or info.get("port")!=GAME_PORT or info.get("address")!=source or not info.get("pvp") is bool: return false
+	var terrain: Variant=info.get("terrain_generation",1)
+	if not (terrain is int or terrain is float) or not is_finite(float(terrain)) or int(terrain) not in [1,2] or float(terrain)!=float(int(terrain)): return false
 	var count: Variant=info.get("players")
 	if (not count is int and not count is float) or not is_finite(float(count)) or floorf(float(count))!=float(count) or int(count)<1 or int(count)>=MAX_PLAYERS or info.get("capacity")!=MAX_PLAYERS: return false
 	if not hosts.has(source) and hosts.size()>=MAX_HOSTS: return false
-	var changed: bool=not hosts.has(source) or bool(hosts[source]["pvp"])!=bool(info["pvp"]) or int(hosts[source]["players"])!=int(count)
-	hosts[source]={"address":source,"pvp":info["pvp"],"players":int(count),"capacity":MAX_PLAYERS,"seen":time_ms}
+	var changed: bool=not hosts.has(source) or bool(hosts[source]["pvp"])!=bool(info["pvp"]) or int(hosts[source]["players"])!=int(count) or int(hosts[source].get("terrain_generation",1))!=int(terrain)
+	hosts[source]={"address":source,"pvp":info["pvp"],"players":int(count),"capacity":MAX_PLAYERS,"terrain_generation":int(terrain),"seen":time_ms}
 	return changed
 
 func list_hosts() -> Array:
@@ -95,7 +99,7 @@ func list_hosts() -> Array:
 	addresses.sort()
 	var result: Array=[]
 	for address: String in addresses:
-		result.append({"address":address,"pvp":hosts[address]["pvp"],"players":hosts[address]["players"],"capacity":hosts[address]["capacity"]})
+		result.append({"address":address,"pvp":hosts[address]["pvp"],"players":hosts[address]["players"],"capacity":hosts[address]["capacity"],"terrain_generation":int(hosts[address].get("terrain_generation",1))})
 	return result
 
 func _process(dt: float) -> void:
