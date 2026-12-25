@@ -3,15 +3,19 @@ const LAN=preload("res://lan_session.gd")
 const STORE=preload("res://lan_store.gd")
 const DISCOVERY=preload("res://lan_discovery.gd")
 const V4=preload("res://biome_transition_prototype.gd")
+const SEEDS=preload("res://world_seeds.gd")
+const TEST_SEED:=939361
 
 class GuardWorld:
 	extends Node
 	var generation:=0
+	var seed:=0
 	var changes: Dictionary={}
 	var prepared:=0
-	func lan_prepare_generation(value: int) -> bool:
-		if generation!=0: return generation==value
+	func lan_prepare_generation(value: int,requested_seed:int=0) -> bool:
+		if generation!=0: return generation==value and seed==requested_seed
 		generation=value
+		seed=requested_seed
 		prepared+=1
 		return true
 	func ensure_dynamic_tree(_key: Vector2i) -> void: pass
@@ -43,7 +47,7 @@ func run() -> void:
 	l._snapshot([[cell,3,-1]])
 	l._snapshot_end(false,{},0.0)
 	if not check(g.changes.is_empty() and not l.ready_for_play and g.generation==0,"no snapshot edits or ready before descriptor"): return
-	l._snapshot_begin(5,world_id)
+	l._snapshot_begin(6,world_id)
 	l._snapshot_begin(2,world_id)
 	l._snapshot([[cell,3,-1]])
 	if not check(l.terrain_descriptor_rejected and not l.terrain_descriptor_received and g.generation==0 and g.changes.is_empty(),"unknown generation rejected; cannot relock same session"): return
@@ -65,29 +69,74 @@ func run() -> void:
 	l=valid_seed[0]; g=valid_seed[1]
 	l._snapshot_begin(4,world_id,V4.SEED)
 	if not check(l.terrain_descriptor_received and l.terrain_seed==V4.SEED and g.generation==4 and g.prepared==1,"seed and profile4 descriptor lock together"): return
+	# Profile 5 is valid only with a numeric seed in the supported range.
+	for bad_seed:int in [0,-1,SEEDS.MAX_SEED+1]:
+		var bad:=new_receiver()
+		l=bad[0];g=bad[1]
+		l._snapshot_begin(5,world_id,bad_seed)
+		l._snapshot_begin(5,world_id,TEST_SEED)
+		l._snapshot([[cell,3,-1]])
+		if not check(l.terrain_descriptor_rejected and not l.terrain_descriptor_received and g.prepared==0 and g.changes.is_empty(),"invalid unified seed fails closed without relock "+str(bad_seed)):return
+	var good:=new_receiver()
+	l=good[0];g=good[1]
+	l._snapshot_begin(5,world_id,TEST_SEED)
+	l._snapshot([[cell,3,-1]])
+	if not check(l.terrain_descriptor_received and l.terrain_seed==TEST_SEED and g.generation==5 and g.seed==TEST_SEED and g.prepared==1 and g.changes.get(cell)==3,"valid unified seed locks, generates and accepts snapshot"):return
+	l._snapshot_begin(5,world_id,TEST_SEED+1)
+	l._snapshot([[cell,5,-1]])
+	if not check(l.terrain_descriptor_rejected and g.seed==TEST_SEED and g.prepared==1 and g.changes.get(cell)==3,"duplicate descriptor cannot silently swap a unified seed"):return
 	# Discovery labels are only hints; unknown generation advertisements are ignored.
 	var discovery:=DISCOVERY.new()
 	root.add_child(discovery)
 	var info: Dictionary={"app":DISCOVERY.MARKER,"protocol":DISCOVERY.PROTOCOL,"port":DISCOVERY.GAME_PORT,"address":"192.168.1.10","pvp":false,"players":1,"capacity":8}
-	info["terrain_generation"]=5
+	info["terrain_generation"]=6
 	if not check(not discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",1),"unknown broadcast generation ignored"): return
+	info["terrain_generation"]=5
+	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==5,"unified generation discovery hint is valid"):return
+	info["terrain_generation"]=5.5
+	if not check(not discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==5,"fractional malformed generation rejected"):return
 	info["terrain_generation"]=2
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==2,"valid discovery label propagated"): return
 	info.erase("terrain_generation")
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",3) and discovery.list_hosts()[0]["terrain_generation"]==1,"legacy discovery label defaults to 1"): return
-	# UI default remains classic each time the player opens the host menu.
+	# New worlds are unified; older terrain styles only appear as existing
+	# saved worlds. Metadata (not transient menu numeric ID) is authoritative.
+	var paths:Array=[LAN.HOST_SAVE,LAN.HOST_CAVERN_SAVE,LAN.HOST_BIOMES_SAVE,LAN.HOST_VILLAGES_SAVE,SEEDS.path_for(TEST_SEED,true)]
+	for path:String in paths:
+		if not check(not SEEDS.exists(path),"test requires clean isolated LAN world fixtures"):return
 	var game: Node=load("res://lab.tscn").instantiate()
 	root.add_child(game)
 	game.set_physics_process(false)
 	await physics_frame
-	if not check(game.lan_world_choice.get_selected_id()==1 and game.lan_world_choice.item_count==4,"old map remains default, v2 explicit selection only"): return
-	game.lan_world_choice.select(1)
-	if not check(game.lan_world_choice.get_selected_id()==2,"v2 menu choice available"): return
-	game.lan_world_choice.select(2)
-	if not check(game.lan_world_choice.get_selected_id()==3,"new biome choice available"): return
-	game.lan_world_choice.select(3)
-	if not check(game.lan_world_choice.get_selected_id()==4 and "vilas naturais" in game.lan_world_choice.get_item_text(3),"profile4 explicit menu choice"): return
 	game.show_lan_menu(true)
-	if not check(game.lan_world_choice.get_selected_id()==1,"reopening host always defaults to current classic map"): return
-	print("CAVERN LAN GUARDS OK: descriptor required, unknown/duplicate version fail-closed, informational discovery, explicit menu choice")
+	if not check(game.lan_world_choice.item_count==1 and game.lan_world_choice.get_item_metadata(0)=={"profile":5,"seed":0} and game.lan_world_choice.get_item_text(0).contains("biomas + cavernas") and game.lan_seed_row.visible,"fresh host menu offers only new unified world"):return
+	# Create five genuinely valid independent saves. Their original bytes and
+	# generation/seed must not change when merely displaying the selector.
+	var files:Dictionary={}
+	for i in range(paths.size()):
+		var profile:=i+1
+		var seed:=TEST_SEED if profile==5 else (V4.SEED if profile==4 else 0)
+		var data:Dictionary={"format":STORE.FORMAT,"generation":1,"world_id":STORE.token(),"terrain_generation":profile,"day_clock":0.0,"edits":[],"crops":[],"profiles":{"host":{"pose":[.5,3.0,.5,0.0,0.0],"health":100,"selected":1,"slots":STORE.DEFAULT_SLOTS,"inventory":[]}}}
+		if profile in [4,5]:data["terrain_seed"]=seed
+		if not check(STORE.write_atomic(paths[i],data,false,profile,TEST_SEED if profile==5 else 0),"valid independent LAN fixture "+str(profile)):return
+		files[paths[i]]=FileAccess.get_file_as_bytes(paths[i])
+	game.show_lan_menu(true)
+	if not check(game.lan_world_choice.item_count==6 and game.lan_world_choice.get_item_metadata(0)=={"profile":5,"seed":0},"new unified default and five saved maps"):return
+	var choices:Dictionary={}
+	for i in range(1,game.lan_world_choice.item_count):
+		var metadata:Dictionary=game.lan_world_choice.get_item_metadata(i)
+		choices[int(metadata.profile)]=int(metadata.seed)
+		if int(metadata.profile)<5:
+			if not check(game.lan_world_choice.get_item_text(i).begins_with("Antigo"),"legacy maps shown only as saved worlds"):return
+		else:
+			if not check(game.lan_world_choice.get_item_text(i).begins_with("Continuar"),"saved seed offered as continuation"):return
+	if not check(choices=={1:0,2:0,3:0,4:0,5:TEST_SEED},"all existing legacy profiles and exact saved seed selectable"):return
+	game.lan_world_choice.select(1)
+	game.lan_world_choice.item_selected.emit(1)
+	if not check(not game.lan_seed_row.visible,"continuing existing save never asks for new seed"):return
+	game.show_lan_menu(true)
+	if not check(game.lan_world_choice.selected==0 and game.lan_seed_row.visible and game.lan_seed_input.text.is_empty(),"reopening host defaults to a new unified world"):return
+	for path:String in files:
+		if not check(FileAccess.get_file_as_bytes(path)==files[path],"menu leaves every saved world unchanged"):return
+	print("CAVERN LAN GUARDS OK: descriptor required, unknown/invalid/duplicate seed fail-closed, informational discovery, unified menu and preserved legacy saves")
 	quit(0)
