@@ -19,6 +19,17 @@ func key(value: Key,pressed: bool) -> void:
 func remote_scale(lan:Node,id:int) -> float:
 	if not lan.avatars.has(id): return -1.0
 	return lan.avatars[id].get_node("PlayerVisual").scale.y
+# Test-only barriers share the project's .godot directory, keyed by the fresh
+# host world and unique ENet guest peer. Never drive avatar state through these.
+# Both real clients must witness each phase before either releases/exits.
+func phase_marker(lan:Node,guest_id:int,phase:String,host:bool) -> String:
+	return "res://.godot/crouch-%s-%d-%s-%s" % [lan.world_id,guest_id,phase,"host" if host else "guest"]
+func phase_barrier(lan:Node,guest_id:int,phase:String,host:bool) -> bool:
+	var own:=FileAccess.open(phase_marker(lan,guest_id,phase,host),FileAccess.WRITE)
+	if own==null: return false
+	own.store_string(phase)
+	own.close()
+	return await wait_for(func(): return FileAccess.file_exists(phase_marker(lan,guest_id,phase,not host)),12)
 func run() -> void:
 	var args:=OS.get_cmdline_user_args()
 	var solo:=args.is_empty()
@@ -108,10 +119,13 @@ func run() -> void:
 		var stored:Dictionary=STORE.load_recovery(LAN.HOST_SAVE,false).get("data",{})
 		for record:Dictionary in stored.get("profiles",{}).values():
 			if not check(not record.has("crouching") and record["pose"].size()==5,"cosmetic never persisted"): return
+	var guest_id:int=other if host else lan.multiplayer.get_unique_id()
+	if not check(await phase_barrier(lan,guest_id,"crouched",host),"both peers observed real crouch before release"): return
 	await create_timer(1.0).timeout
 	key(KEY_SHIFT,false)
 	if not check(await wait_for(func(): return not game.lan_crouching),"local stands after Shift"): return
 	if not check(await wait_for(func(): return remote_scale(lan,other)>.99,8),"other peer visibly stands"): return
+	if not check(await phase_barrier(lan,guest_id,"standing",host),"both peers observed real stand before exit"): return
 	if host: await create_timer(2.0).timeout
 	else: await create_timer(.8).timeout
 	print("CROUCH LAN OK: "+("host" if host else "guest")+" true Shift, bidirectional smooth crouch/stand, collider fixed")
