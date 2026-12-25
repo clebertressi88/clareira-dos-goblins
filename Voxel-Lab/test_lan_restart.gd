@@ -38,6 +38,20 @@ func run() -> void:
 	if not bool(game.get("lan_mode")) or not is_instance_valid(lan):
 		fail("CLI did not activate actual LAN scene")
 		return
+	# The loaded host profile is applied synchronously during scene startup.
+	# Check it here, before live creature damage can legitimately change HP
+	# during the subsequent real networking handshake. Combat remains enabled.
+	if host and not first:
+		if not bool(previous.get("exists",false)):
+			fail("persistent local file missing on restart")
+			return
+		var saved_host: Dictionary=previous["data"]["profiles"]["host"]
+		if int(saved_host["health"])!=83 or int(saved_host["selected"])!=2:
+			fail("host checkpoint differs from fixture: hp=%s selected=%s" % [saved_host["health"],saved_host["selected"]])
+			return
+		if int(game.get("health"))!=83 or int(game.get("selected"))!=2 or lan.get("world_id")!=previous["data"]["world_id"]:
+			fail("host profile or world identity lost on load: hp=%s selected=%s world=%s" % [game.get("health"),game.get("selected"),lan.get("world_id")])
+			return
 	var host_cell:=Vector3i(1,int(game.call("height_at",1,0)),0)
 	var guest_cell:=Vector3i(4,int(game.call("height_at",4,3)),3)
 	var sign_cell:=Vector3i(2,int(game.call("height_at",2,-2))+1,-2)
@@ -205,7 +219,6 @@ func run() -> void:
 				return
 			game.call("cancel_mining")
 			print("LAN TOOLS SCENE OK: real crafting panel, hotbar, mining and wear")
-			game.set("health",83)
 			game.set("selected",2)
 			for i in range(100):
 				var profiles: Dictionary=lan.get("profiles")
@@ -302,8 +315,10 @@ func run() -> void:
 			return
 		print("LAN TOOLS RESTART OK: actual saved wear and inventory privacy")
 		if host:
-			if int(game.get("health"))!=83 or int(game.get("selected"))!=2 or lan.get("world_id")!=previous["data"]["world_id"]:
-				fail("host profile or world identity lost")
+			# Health was verified at restore, above; live mobs may hit during the
+			# handshake. Selection and world identity must still match.
+			if int(game.get("selected"))!=2 or lan.get("world_id")!=previous["data"]["world_id"]:
+				fail("host selection or world identity lost during handshake")
 				return
 			for i in range(150):
 				if lan.get("participants").size()==1: break
@@ -326,9 +341,17 @@ func run() -> void:
 			if not bool(lan.get("leave_finished")) or not bool(lan.get("leave_ok")):
 				fail("restart guest progress not acknowledged")
 				return
+	# Set the known host health fixture immediately before the real save.
+	# Earlier .81 mob hits are legitimate gameplay, not a persistence loss.
+	if first and host: game.set("health",83)
 	if not bool(game.call("save_lab")) or FileAccess.get_file_as_string(SOLO)!=SENTINEL:
 		fail("solo save overwritten")
 		return
+	if first and host:
+		var checkpoint:=STORE.load_recovery(HOST,false)
+		if not bool(checkpoint.get("exists",false)) or int(checkpoint["data"]["profiles"]["host"]["health"])!=83 or int(checkpoint["data"]["profiles"]["host"]["selected"])!=2:
+			fail("host checkpoint failed to persist exact health and selection")
+			return
 	if not host and FileAccess.file_exists(HOST):
 		fail("guest wrote host world save")
 		return
