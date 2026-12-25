@@ -1,7 +1,7 @@
 name: Prototipo voxel escavavel (isolado)
 on:
   push:
-    branches: [lab/terreno-voxel-mina]
+    branches: [lab/terreno-voxel-mina, lab/reino-goblin-085-areia-oxygen-fix]
     paths: ['Voxel-Lab/**', '.github/workflows/voxel-lab.yml']
   workflow_dispatch:
 permissions:
@@ -11,7 +11,7 @@ jobs:
     runs-on: windows-latest # fallback temporario: runner proprio indisponivel
     timeout-minutes: 55
     concurrency:
-      group: clareira-voxel-lab
+      group: ${{ github.ref_name == 'lab/terreno-voxel-mina' && 'clareira-voxel-lab' || 'clareira-voxel-lab-085-areia' }}
       cancel-in-progress: true
     defaults:
       run:
@@ -206,6 +206,26 @@ jobs:
           if ($extra -notmatch 'CHEST STACK SOLO OK') { throw 'Falhou: test_chest_stack_ui.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_bucket_solo.gd' (Join-Path $testRoot 'test_bucket_solo')
           if ($extra -notmatch 'BUCKET SOLO OK') { throw 'Falhou: test_bucket_solo.' }
+          $sand = Run-Godot '--headless --path Voxel-Lab --script res://test_sand_gravity.gd -- initial' (Join-Path $testRoot 'sand-solo')
+          if ($sand -notmatch 'SAND SOLO OK') { throw 'Gravidade da areia solo falhou.' }
+          $sand = Run-Godot '--headless --path Voxel-Lab --script res://test_sand_gravity.gd -- resume' (Join-Path $testRoot 'sand-solo')
+          if ($sand -notmatch 'SAND SOLO RESUME OK') { throw 'Recuperacao da areia solo falhou.' }
+          $sand = Run-Godot '--headless --path Voxel-Lab --script res://test_sand_budget.gd' (Join-Path $testRoot 'sand-budget')
+          if ($sand -notmatch 'SAND BUDGET OK') { throw 'Limites da areia falharam.' }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_sand_gravity.gd -- --lan-host-vilas 127.0.0.1 $phase" (Join-Path $testRoot 'sand-host')
+            Start-Sleep -Seconds 6
+            $guestA = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_sand_gravity.gd -- --lan-join 127.0.0.1 $phase guard" (Join-Path $testRoot 'sand-guard')
+            $guestB = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_sand_gravity.gd -- --lan-join 127.0.0.1 $phase other" (Join-Path $testRoot 'sand-other')
+            try {
+              $h = Wait-Godot $hostJob
+              $a = Wait-Godot $guestA
+              $b = Wait-Godot $guestB
+              if ($h -notmatch 'SAND LAN HOST OK' -or $a -notmatch 'SAND LAN GUEST OK guard' -or $b -notmatch 'SAND LAN GUEST OK other') { throw "Gravidade da areia LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestA,$guestB)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_craft_stacks.gd' (Join-Path $testRoot 'test_craft_stacks')
           if ($extra -notmatch 'CRAFT STACKS OK') { throw 'Falhou: test_craft_stacks.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_sapling_visual.gd' (Join-Path $testRoot 'test_sapling_visual')
@@ -741,6 +761,7 @@ jobs:
           "$hash  Clareira-Voxel-Lab.exe" | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
           Compress-Archive -Path (Join-Path $dist '*') -DestinationPath 'Clareira-Voxel-Lab-Windows.zip' -Force
       - name: Publicar somente prototipo
+        if: github.ref == 'refs/heads/lab/terreno-voxel-mina'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
