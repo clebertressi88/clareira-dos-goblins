@@ -102,6 +102,7 @@ func run() -> void:
 		game.lan_mode=false
 		game.cancel_mining()
 		game.selected=2
+		game.change_stock(game.selected_material(),-game.stock(game.selected_material()))
 		game.update_mining_view_pose(.05)
 		if arm_tool.visible:
 			fail("empty or non-tool slot should show the hand, not a phantom tool")
