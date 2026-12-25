@@ -176,6 +176,14 @@ jobs:
           if ($extra -notmatch 'FURNACE ENET QUEUE OK') { throw 'Falhou: test_furnace_lan_queue.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_oxygen.gd' (Join-Path $testRoot 'test_lan_oxygen')
           if ($extra -notmatch 'LAN OXYGEN OK') { throw 'Falhou: test_lan_oxygen.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_hunger.gd' (Join-Path $testRoot 'test_lan_hunger')
+          if ($extra -notmatch 'LAN HUNGER OK') { throw 'Falhou: test_lan_hunger.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_crouch.gd' (Join-Path $testRoot 'test_lan_crouch')
+          if ($extra -notmatch 'CROUCH SOLO OK') { throw 'Falhou: test_lan_crouch.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wheat_harvest.gd' (Join-Path $testRoot 'test_wheat_harvest')
+          if ($extra -notmatch 'WHEAT HARVEST OK') { throw 'Falhou: test_wheat_harvest.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wait_status.gd' (Join-Path $testRoot 'test_wait_status')
+          if ($extra -notmatch 'WAIT STATUS OK') { throw 'Falhou: test_wait_status.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_orientation.gd' (Join-Path $testRoot 'test_chest_orientation')
           if ($extra -notmatch 'CHEST SOLO OK') { throw 'Falhou: test_chest_orientation.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_torch_mounts.gd' (Join-Path $testRoot 'test_torch_mounts')
@@ -272,6 +280,16 @@ jobs:
             $h = Wait-Godot $hostJob
             $g = Wait-Godot $guestJob
             if ($h -notmatch 'CHEST VIEW OK' -or $g -notmatch 'CHEST VIEW OK') { throw 'Animacao de bau LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_lan_crouch.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'crouch-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_lan_crouch.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'crouch-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'CROUCH LAN OK' -or $g -notmatch 'CROUCH LAN OK') { throw 'Agachamento LAN falhou.' }
           } finally {
             foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
           }
