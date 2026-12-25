@@ -124,6 +124,32 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_line(p+Vector2(-4,1),p+Vector2(2,5),Color("#b9672b"),2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Sem. cenoura" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item in [67,68,69,70,71] and amount>0:
+		var p:=center+Vector2(0,-3)
+		var fur:=Color("#82766b")
+		var cuff:=Color("#d0c4b5")
+		if item==67:
+			draw_colored_polygon(PackedVector2Array([p+Vector2(-10,-25),p+Vector2(10,-25),p+Vector2(12,-13),p+Vector2(24,-11),p+Vector2(15,0),p+Vector2(21,14),p+Vector2(10,17),p+Vector2(4,26),p+Vector2(-5,24),p+Vector2(-10,16),p+Vector2(-23,14),p+Vector2(-15,0),p+Vector2(-23,-11),p+Vector2(-11,-13)]),fur)
+			draw_line(p+Vector2(0,-18),p+Vector2(0,19),cuff,6,true)
+		elif item==68:
+			draw_rect(Rect2(p+Vector2(-18,-17),Vector2(36,25)),fur)
+			draw_rect(Rect2(p+Vector2(-21,5),Vector2(42,8)),cuff)
+		elif item==69:
+			draw_rect(Rect2(p+Vector2(-13,-21),Vector2(26,43)),fur)
+			for side:float in [-1.0,1.0]:
+				draw_rect(Rect2(p+Vector2(side*18-5,-18),Vector2(10,32)),fur)
+				draw_rect(Rect2(p+Vector2(side*18-5,10),Vector2(10,5)),cuff)
+			draw_line(p+Vector2(0,-20),p+Vector2(0,20),cuff,3)
+		elif item==70:
+			draw_rect(Rect2(p+Vector2(-19,-22),Vector2(38,9)),cuff)
+			for side:float in [-1.0,1.0]:draw_rect(Rect2(p+Vector2(side*10-8,-13),Vector2(16,37)),fur)
+		else:
+			for side:float in [-1.0,1.0]:
+				draw_rect(Rect2(p+Vector2(side*11-8,-15),Vector2(16,26)),fur)
+				draw_rect(Rect2(p+Vector2(side*11-8,-15),Vector2(16,6)),cuff)
+				draw_rect(Rect2(p+Vector2(side*11-10,9),Vector2(20,9)),fur.darkened(.25))
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name:draw_string(font,center+Vector2(-38,54),["Couro lobo","Gorro","Jaqueta","Calça","Botas"][item-67],HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==66 and amount>0:
 		var p:=center+Vector2(0,-3)
 		var outer:=PackedVector2Array([p+Vector2(-8,-23),p+Vector2(8,-23),p+Vector2(11,-13),p+Vector2(21,-15),p+Vector2(20,-4),p+Vector2(12,-1),p+Vector2(21,12),p+Vector2(17,21),p+Vector2(8,16),p+Vector2(5,24),p+Vector2(-8,22),p+Vector2(-12,15),p+Vector2(-21,19),p+Vector2(-22,10),p+Vector2(-13,-2),p+Vector2(-21,-6),p+Vector2(-20,-15),p+Vector2(-11,-12)])

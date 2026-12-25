@@ -8,7 +8,8 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 22
+const PROTOCOL := 23
+const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -273,6 +274,7 @@ func _capture_host() -> void:
 	record.erase("crouching")
 	record["inventory"]=STORE.inventory_rows(inventories[1])
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
+	record["wolf_armor"]=profiles["host"].get("wolf_armor",[]).duplicate(true)
 	record["bed_spawn"]=profiles["host"].get("bed_spawn",[]).duplicate()
 	record["display_name"]="Anfitrião"
 	record["preferred_slot"]=1
@@ -666,8 +668,9 @@ func _process(dt: float) -> void:
 				crouch_states[id]=false
 			var held:=_held_item_kind(id)
 			var sleeping:Variant=sleep_votes.get(id,null)
-			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping])
-			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched,held,sleeping)
+			var wolf_mask:=WOLF.mask(profiles[participants[id]].get("wolf_armor",[]))
+			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping,wolf_mask])
+			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched,held,sleeping,wolf_mask)
 		var mob_rows: Array=game.lan_mob_rows() if game.has_method("lan_mob_rows") else [[],[]]
 		for id: int in participants:
 			if id!=1:
@@ -874,6 +877,7 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	if not STORE.valid_profile(trusted): return
 	var previous: Dictionary=profiles[participants[id]]
 	trusted["bed_spawn"]=previous.get("bed_spawn",[]).duplicate()
+	trusted["wolf_armor"]=previous.get("wolf_armor",[]).duplicate(true)
 	trusted["oxygen"]=float(previous.get("oxygen",100.0))
 	trusted["drown_timer"]=float(previous.get("drown_timer",0.0))
 	trusted["hunger"]=float(previous.get("hunger",100.0))
@@ -927,7 +931,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=11 or not row[8] is bool or not STORE.whole(row[9],0,66) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,71) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
@@ -939,7 +943,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 			continue
 		if row[1] is Vector3:
 			active[id]=true
-			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]),bool(row[8]),int(row[9]),row[10])
+			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]),bool(row[8]),int(row[9]),row[10],int(row[11]))
 	for id: int in avatars.keys():
 		if not active.has(id): _remove_avatar(id)
 	status="LAN: %d/%d jogadores | PvP %s | Você: %s" % [active.size()+1,MAX_PLAYERS,"ligado" if pvp else "desligado",local_label]
@@ -989,15 +993,21 @@ func _avatar_triangle(surface: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,tint
 	surface.add_vertex(c)
 	surface.add_vertex(b)
 
-func _avatar_mesh(slot: int) -> ArrayMesh:
-	var key:=clampi(slot-1,0,MAX_PLAYERS-1)
+func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
+	var color_index:=clampi(slot-1,0,MAX_PLAYERS-1)
+	var key:=color_index+wolf_mask*MAX_PLAYERS
 	if avatar_meshes.has(key): return avatar_meshes[key]
-	var shirt: Color=SLOT_COLORS[key]
+	var shirt: Color=SLOT_COLORS[color_index]
 	var skin:=Color("#d7ab7f")
 	var hair:=Color("#49342c")
 	var trousers:=Color("#37404b")
 	var boots:=Color("#242326")
 	var eyes:=Color("#27252a")
+	var fur:=Color("#82766b")
+	var cuffs:=Color("#d0c4b5")
+	if wolf_mask&2:shirt=fur
+	if wolf_mask&4:trousers=fur.darkened(.15)
+	if wolf_mask&8:boots=fur.darkened(.35)
 	var surface:=SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	# The player faces -Z, as does the camera. Limbs have a visible gap.
@@ -1007,12 +1017,18 @@ func _avatar_mesh(slot: int) -> ArrayMesh:
 		_avatar_beveled(surface,Vector3(side*.292,1.085,0),Vector3(.19,.25,.23),shirt,.04)
 		_avatar_beveled(surface,Vector3(side*.287,.87,0),Vector3(.155,.23,.19),shirt.darkened(.10),.029)
 		_avatar_beveled(surface,Vector3(side*.283,.70,-.012),Vector3(.145,.15,.18),skin,.032)
+		if wolf_mask&2:_avatar_box(surface,Vector3(side*.287,.79,0),Vector3(.17,.075,.21),cuffs)
+		if wolf_mask&8:_avatar_box(surface,Vector3(side*.118,.18,0),Vector3(.23,.07,.28),cuffs)
 	_avatar_beveled(surface,Vector3(0,.94,0),Vector3(.48,.62,.29),shirt,.065)
-	_avatar_box(surface,Vector3(0,.65,0),Vector3(.43,.06,.27),shirt.darkened(.30))
+	_avatar_box(surface,Vector3(0,.65,0),Vector3(.43,.06,.27),SLOT_COLORS[color_index].darkened(.30))
+	if wolf_mask&2:_avatar_box(surface,Vector3(0,1.20,-.02),Vector3(.36,.09,.33),cuffs)
 	_avatar_beveled(surface,Vector3(0,1.27,0),Vector3(.17,.13,.17),skin,.029)
 	_avatar_beveled(surface,Vector3(0,1.50,0),Vector3(.39,.41,.34),skin,.065)
 	_avatar_beveled(surface,Vector3(0,1.68,.01),Vector3(.40,.14,.35),hair,.039)
 	_avatar_beveled(surface,Vector3(0,1.57,.151),Vector3(.39,.21,.08),hair,.022)
+	if wolf_mask&1:
+		_avatar_beveled(surface,Vector3(0,1.73,0),Vector3(.45,.18,.40),fur,.05)
+		_avatar_box(surface,Vector3(0,1.65,0),Vector3(.46,.075,.41),cuffs)
 	for side in [-1.0,1.0]:
 		_avatar_box(surface,Vector3(side*.093,1.54,-.171),Vector3(.075,.042,.012),Color("#f2eee3"))
 		_avatar_box(surface,Vector3(side*.093,1.54,-.179),Vector3(.035,.036,.009),eyes)
@@ -1033,7 +1049,7 @@ func _held_item_kind(id:int) -> int:
 	var kind:int=int(slots[selected-1])
 	return kind if kind in STORE.ITEMS and int(inventories.get(id,{}).get(kind,0))>0 else 0
 
-func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false,held:int=0,sleeping:Variant=null) -> void:
+func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false,held:int=0,sleeping:Variant=null,wolf_mask:int=0) -> void:
 	var avatar: StaticBody3D
 	if not avatars.has(id):
 		avatar=StaticBody3D.new()
@@ -1051,7 +1067,8 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		avatar.add_child(collider)
 		var mesh:=MeshInstance3D.new()
 		mesh.name="PlayerVisual"
-		mesh.mesh=_avatar_mesh(slot)
+		mesh.mesh=_avatar_mesh(slot,wolf_mask)
+		avatar.set_meta("wolf_mask",wolf_mask)
 		var material:=StandardMaterial3D.new()
 		material.vertex_color_use_as_albedo=true
 		material.roughness=.9
@@ -1079,6 +1096,9 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
+	if int(avatar.get_meta("wolf_mask",-1))!=wolf_mask:
+		avatar.get_node("PlayerVisual").mesh=_avatar_mesh(slot,wolf_mask)
+		avatar.set_meta("wolf_mask",wolf_mask)
 	var item:MeshInstance3D=avatar.get_node_or_null("PlayerVisual/HeldItem")
 	if is_instance_valid(item) and is_instance_valid(game) and int(item.get_meta("held_kind",-1))!=held:
 		game.configure_held_visual(item,held,true)
@@ -1451,6 +1471,12 @@ func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
 	_publish_ground_drops(dirty,[])
 
 # Called only by the authoritative creature death transition, never by RPC.
+func spawn_wolf_hide(cell:Vector3i)->bool:
+	if not hosting or save_failed or not _can_spawn_ground(1):return false
+	if cell.y< -12 or cell.y>25 or not STORE.valid_cell(cell.x,clampi(cell.y,-11,24),cell.z):return false
+	_spawn_ground_materials(cell,[WOLF.HIDE])
+	return true
+
 func spawn_rabbit_hide(cell: Vector3i) -> bool:
 	if not hosting or save_failed or not _can_spawn_ground(1): return false
 	# On the topmost solid block a rabbit can stand at y=25. Ground
@@ -2393,6 +2419,9 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 static func craft_preview(cells: Array) -> Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
+	if n==9:
+		for k:int in WOLF.ITEMS:
+			if cells==WOLF.PATTERNS[k]:return Vector2i(k,1)
 	var cols:=2 if n==4 else 3
 	var filled:=0
 	var wood:=0
@@ -2401,7 +2430,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,66): return Vector2i.ZERO
+		if not STORE.whole(kind,0,71): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2470,15 +2499,15 @@ static func craft_preview(cells: Array) -> Vector2i:
 						if cells[base_col+3]==material and cells[handle_col+3]==11 and cells[handle_col+6]==11: return Vector2i(20 if stone else 19,1)
 	return Vector2i.ZERO
 
-func request_craft(cells: Array,batches: int=1) -> void:
+func request_craft(cells: Array,batches: int=1,bench:Vector3i=Vector3i(0,-999,0)) -> void:
 	if not ready_for_play or craft_pending: return
 	craft_pending=true
-	if hosting: _apply_craft(1,cells,batches)
-	else: _craft_request.rpc_id(1,cells,batches)
+	if hosting: _apply_craft(1,cells,batches,bench)
+	else: _craft_request.rpc_id(1,cells,batches,bench)
 
 @rpc("any_peer","call_remote","reliable")
-func _craft_request(cells: Array,batches: int) -> void:
-	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches)
+func _craft_request(cells: Array,batches: int,bench:Vector3i=Vector3i(0,-999,0)) -> void:
+	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches,bench)
 
 # Book bulk is distinct from the ordinary 1..64 reserved-grid batches. The
 # host recomputes the maximum from its own stock and validates the bench.
@@ -2497,6 +2526,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var recipe:=craft_preview(cells)
 	var result: Dictionary=inventories[id].duplicate()
 	var permitted:=recipe.x!=0 and _rate_limit(id)
+	if recipe.x in WOLF.ITEMS:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -2742,9 +2772,70 @@ func _apply_mob_attack(id: int,target: int) -> void:
 	last_hits[id]=now
 	if armed: _wear_authoritative_tool(id,kind)
 
+func request_wolf_armor(kind:int,equip:bool)->void:
+	if not ready_for_play:return
+	if hosting:_apply_wolf_armor(1,kind,equip)
+	else:_wolf_armor_request.rpc_id(1,kind,equip)
+
+@rpc("any_peer","call_remote","reliable")
+func _wolf_armor_request(kind:int,equip:bool)->void:
+	if multiplayer.is_server():_apply_wolf_armor(multiplayer.get_remote_sender_id(),kind,equip)
+
+func _apply_wolf_armor(id:int,kind:int,equip:bool)->bool:
+	if not hosting or not ready_for_play or save_failed or session_ending or kind not in WOLF.ITEMS or not participants.has(id) or not inventories.has(id):return false
+	if not _rate_limit(id):return false
+	var record:Dictionary=profiles[participants[id]]
+	var armor:=WOLF.as_dict(record.get("wolf_armor",[]))
+	var inv:Dictionary=inventories[id].duplicate()
+	var items:=STORE.tools_from_rows(record.get("tools",[]))
+	var uses:Array=items.get(kind,[])
+	if equip:
+		if armor.has(kind) or int(inv.get(kind,0))<1 or uses.is_empty():return false
+		armor[kind]=int(uses.pop_front())
+		inv[kind]=int(inv[kind])-1
+	else:
+		if not armor.has(kind) or STORE.inventory_room(inv,kind)<1:return false
+		uses.append(int(armor[kind]))
+		armor.erase(kind)
+		inv[kind]=int(inv.get(kind,0))+1
+	items[kind]=uses
+	inventories[id]=inv
+	record["inventory"]=STORE.inventory_rows(inv)
+	record["tools"]=STORE.tool_rows(items)
+	record["wolf_armor"]=WOLF.as_rows(armor)
+	_send_stock(id)
+	_send_tools(id)
+	_send_wolf_armor(id)
+	return true
+
+func _send_wolf_armor(id:int)->void:
+	var rows:Array=profiles[participants[id]].get("wolf_armor",[])
+	if id==1:_wolf_armor_sync(rows)
+	else:_wolf_armor_sync.rpc_id(id,rows)
+
+@rpc("authority","call_remote","reliable")
+func _wolf_armor_sync(rows:Array)->void:
+	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected):return
+	if WOLF.valid(rows) and game.has_method("lan_apply_wolf_armor"):game.lan_apply_wolf_armor(rows)
+
+func _wolf_armor_damage(id:int,amount:int)->int:
+	if amount<=0:return amount
+	var record:Dictionary=profiles[participants[id]]
+	var armor:=WOLF.as_dict(record.get("wolf_armor",[]))
+	if armor.is_empty():return amount
+	var rating:=0
+	for kind:int in armor.keys():
+		rating+=int(WOLF.PROTECTION[kind])
+		armor[kind]=int(armor[kind])-1
+		if int(armor[kind])<=0:armor.erase(kind)
+	record["wolf_armor"]=WOLF.as_rows(armor)
+	_send_wolf_armor(id)
+	return maxi(1,ceili(float(amount)*(1.0-float(rating)/100.0)))
+
 func mob_damage_player(id: int,amount: int,source: Vector3,reason: String) -> void:
 	if not hosting or not participants.has(id) or not positions.has(id) or not source.is_finite(): return
 	var hp:=int(game.health) if id==1 else int(profiles[participants[id]]["health"])
+	amount=_wolf_armor_damage(id,amount)
 	_apply_survival_damage(id,amount,reason)
 	if hp<=amount or reason!="Ataque do goblin": return
 	if id==1:
@@ -2778,7 +2869,7 @@ func _apply_attack(attacker: int,target: int) -> void:
 	var now:=Time.get_ticks_msec()
 	if now-int(last_hits.get(attacker,-1000))<450: return
 	last_hits[attacker]=now
-	_apply_survival_damage(target,20,"Golpe de jogador")
+	_apply_survival_damage(target,_wolf_armor_damage(target,20),"Golpe de jogador")
 
 @rpc("authority","call_remote","reliable")
 func _take_hit() -> void:
