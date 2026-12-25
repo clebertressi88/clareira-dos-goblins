@@ -34,6 +34,28 @@ func wait_ready(session:Node) -> bool:
 		if session.ready_for_play: return true
 		await create_timer(.1).timeout
 	return false
+func wait_until(predicate:Callable,seconds:float=5.0)->bool:
+	for tick in range(ceili(seconds*20.0)):
+		if predicate.call():return true
+		await create_timer(.05).timeout
+	return predicate.call()
+
+func host_has_pose(host:Node,id:int,pos:Vector3,under:bool)->bool:
+	if not host.positions.has(id) or Vector3(host.positions[id]).distance_to(pos)>.05:return false
+	var head:Vector3=Vector3(host.positions[id])+Vector3(host.eye_offsets.get(id,Vector3(0,1.52,0)))
+	return bool(host.game.in_water(head))==under
+
+# The test injects exact intervals into the authority clock; freeze neither
+# gameplay nor ENet. Begin each long simulated submersion at known full air
+# after the actual relocated guest pose has arrived instead of counting the
+# variable real transport delay as part of the simulated 12/14 seconds.
+func full_air_fixture(host:Node,identity:String)->void:
+	host.game.lan_set_oxygen(100.0)
+	host.game.drown_timer=0.0
+	host._capture_host()
+	host.profiles[identity]["oxygen"]=100.0
+	host.profiles[identity]["drown_timer"]=0.0
+
 func run() -> void:
 	prefix="user://oxygen_ci_"+STORE.token()
 	var host:=peer(true)
@@ -58,10 +80,17 @@ func run() -> void:
 	host.game.reset_survival()
 	host.game.player.position=sub
 	guest.game.player.position=sub
-	await create_timer(.3).timeout
+	var accepted:bool=await wait_until(func():return host_has_pose(host,id,sub,true) and host.game.in_water(host.game.camera.global_position))
+	if not check(accepted,"authority received actual submerged guest pose"):return
+	full_air_fixture(host,identity)
 	host._advance_oxygen(12.0)
-	await create_timer(.25).timeout
-	if not check(host.game.oxygen<25 and guest.game.oxygen<25 and host.game.health==100 and guest.game.health==100,"both drain without damage"): return
+	var authority_air:float=host.profiles[identity]["oxygen"]
+	if not check(is_equal_approx(host.game.oxygen,20.0) and is_equal_approx(float(host.profiles["host"]["oxygen"]),20.0) and is_equal_approx(authority_air,20.0) and host.game.health==100 and int(host.profiles[identity]["health"])==100,"exact 12s authoritative air drain without damage host=%s guest=%s" % [host.game.oxygen,authority_air]):return
+	# HUD air is delivered by the existing unreliable ordered pose stream.
+	# Wait for a distinct real authority sample, not arbitrary render frames.
+	print("OXYGEN AUTHORITY submerged host=",host.game.oxygen," guest=",authority_air," guest HUD before sample=",guest.game.oxygen)
+	var got_air:bool=await wait_until(func():return guest.game.oxygen<=authority_air+.01 and guest.game.oxygen>0.0 and guest.game.health==100,1.5)
+	if not check(got_air and host.game.oxygen<25 and guest.game.oxygen<25 and host.game.health==100 and guest.game.health==100,"both drain without damage host=%s authority=%s guest=%s hp=%s/%s" % [host.game.oxygen,host.profiles[identity]["oxygen"],guest.game.oxygen,host.game.health,guest.game.health]):return
 	var report:Dictionary=guest.game.lan_capture_profile()
 	report["oxygen"]=100.0
 	report["drown_timer"]=.99
@@ -70,29 +99,48 @@ func run() -> void:
 	if not check(host.profiles[identity]["oxygen"]==before and host.profiles[identity]["drown_timer"]<.9,"spoof rejected"): return
 	host.game.player.position=surface
 	guest.game.player.position=surface
-	await create_timer(.3).timeout
+	if not check(await wait_until(func():return host_has_pose(host,id,surface,false) and not host.game.in_water(host.game.camera.global_position)),"authority received actual surfaced guest pose"):return
 	host._advance_oxygen(4)
-	await create_timer(.25).timeout
-	if not check(host.game.oxygen==100 and guest.game.oxygen==100 and host.game.health==100 and guest.game.health==100,"surface restores"): return
+	if not check(host.game.oxygen==100 and float(host.profiles[identity]["oxygen"])==100 and host.game.health==100 and int(host.profiles[identity]["health"])==100,"exact authority surface refill"):return
+	if not check(await wait_until(func():return guest.game.oxygen==100 and guest.game.health==100,2.0) and host.game.health==100,"surface restores"):return
 	host.game.player.position=sub
 	guest.game.player.position=sub
-	await create_timer(.3).timeout
-	host._advance_oxygen(14)
-	await create_timer(.15).timeout
-	if not check(host.game.health==100 and guest.game.health==100,"no early damage"): return
-	host._advance_oxygen(2.0)
-	await create_timer(.25).timeout
-	if not check(host.game.oxygen<.01 and guest.game.oxygen<.01 and host.game.health==90 and guest.game.health==90 and int(host.profiles[identity]["health"])==90,"exactly one authoritative damage"): return
-	await create_timer(.2).timeout
-	if not check(guest.game.health==90 and int(host.profiles[identity]["health"])==90,"no stale overwrite"): return
+	if not check(await wait_until(func():return host_has_pose(host,id,sub,true) and host.game.in_water(host.game.camera.global_position)),"authority received submersion before drowning fixture"):return
+	full_air_fixture(host,identity)
+	host._advance_oxygen(14.0)
+	var expected_air:=100.0-14.0*(100.0/15.0)
+	if not check(is_equal_approx(host.game.oxygen,expected_air) and is_equal_approx(float(host.profiles[identity]["oxygen"]),expected_air) and host.game.health==100 and guest.game.health==100 and int(host.profiles[identity]["health"])==100,"no early damage after 14s, exact authority still has oxygen"):return
+	# Advance the next exact interval immediately, avoiding double-counting
+	# wall-clock time between manually injected intervals. +.05 is a margin
+	# for binary rounding at the one-second damage boundary, not another tick.
+	var old_report:Dictionary=guest.game.lan_capture_profile()
+	old_report["drown_ack"]=guest.local_drown_serial
+	host._advance_oxygen(2.05)
+	if not check(host.game.oxygen<.01 and float(host.profiles[identity]["oxygen"])<.01 and host.game.health==90 and int(host.profiles[identity]["health"])==90,"authority exactly one drowning damage"):return
+	# Deliberately arrive with the pre-damage real guest pose/ack in flight.
+	host._accept_profile(id,old_report)
+	if not check(int(host.profiles[identity]["health"])==90,"no stale overwrite before ack"):return
+	var damage_received:bool=await wait_until(func():return guest.game.oxygen<.01 and guest.game.health==90,.7)
+	if not check(damage_received and host.game.health==90 and int(host.profiles[identity]["health"])==90,"exactly one authoritative damage replicated hp=%s/%s guestair=%s" % [host.game.health,guest.game.health,guest.game.oxygen]):return
+	# Stop submersion immediately after the first confirmed damage, so a
+	# legitimate second one-second drowning tick cannot race the assertion.
 	guest.game.player.position=surface
 	host.game.player.position=dry
-	await create_timer(.3).timeout
-	host._advance_oxygen(1)
-	await create_timer(.15).timeout
-	if not check(guest.game.oxygen>20 and guest.game.oxygen<70 and guest.game.health==90,"partial refill"): return
+	if not check(await wait_until(func():return host_has_pose(host,id,surface,false)),"surface pose accepted after damage"):return
+	if not check(guest.game.health==90 and int(host.profiles[identity]["health"])==90,"no stale overwrite after ack"):return
+	# Start the controlled 1s partial refill from zero again after the pose
+	# transition; any real transport time spent resurfaced is not simulation.
+	var displayed_before:float=guest.game.oxygen
+	host.profiles[identity]["oxygen"]=0.0
+	host.profiles[identity]["drown_timer"]=0.0
+	host._advance_oxygen(1.0)
+	var partial:float=host.profiles[identity]["oxygen"]
+	if not check(is_equal_approx(partial,25.0) and int(host.profiles[identity]["health"])==90,"exact authority one-second partial refill"):return
+	print("OXYGEN AUTHORITY refill guest=",partial," guest HUD before sample=",guest.game.oxygen)
+	var refill_received:bool=await wait_until(func():return guest.game.oxygen>=partial-.01 and guest.game.oxygen<70 and absf(float(guest.game.oxygen)-displayed_before)>.01 and guest.game.health==90,1.5)
+	if not check(refill_received,"partial refill guest=%s authority=%s hp=%s" % [guest.game.oxygen,host.profiles[identity]["oxygen"],guest.game.health]):return
 	guest.game.player.position=sub
-	await create_timer(.25).timeout
+	if not check(await wait_until(func():return host_has_pose(host,id,sub,true)),"save pose accepted"):return
 	if not check(host.save_now(),"save"): return
 	var saved_air:float=host.profiles[identity]["oxygen"]
 	var saved:=STORE.load_recovery(prefix+"_host.json")
@@ -108,15 +156,13 @@ func run() -> void:
 	guest=peer(false)
 	if not check(guest!=null and await wait_ready(guest),"reconnect"): return
 	id=guest.multiplayer.get_unique_id()
-	await create_timer(.2).timeout
-	if not check(guest.game.oxygen<=saved_air+1 and guest.game.health==90,"reconnect air and health"): return
+	if not check(await wait_until(func():return guest.game.oxygen<=saved_air+1 and guest.game.health==90,2.0),"reconnect air and health"): return
 	host.profiles[identity]["oxygen"]=0.0
 	host.profiles[identity]["drown_timer"]=0.0
 	host.profiles[identity]["health"]=10
 	guest.game.health=10
 	host._apply_drowning(id,10)
-	await create_timer(.4).timeout
-	if not check(guest.game.health==100 and guest.game.oxygen==100 and guest.game.player.position.distance_to(dry)<.1 and int(host.profiles[identity]["health"])==100,"death respawn once"): return
+	if not check(await wait_until(func():return guest.game.health==100 and guest.game.oxygen==100 and guest.game.player.position.distance_to(dry)<.1 and int(host.profiles[identity]["health"])==100,3.0),"death respawn once"): return
 	await close_peer(guest)
 	await close_peer(host)
 	print("LAN OXYGEN OK: solo, natural pond, ENet, surface, authority, reconnect, death")
