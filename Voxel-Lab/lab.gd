@@ -7667,6 +7667,37 @@ func swim_vertical_target(rising: bool,fast_dive: bool) -> float:
 	if rising: return 2.8
 	return -4.0 if fast_dive else -2.0
 
+# Near a real bank, keep rising after the feet break the water surface.
+# The swim/air transition otherwise loses upward thrust while the capsule is
+# still blocked by the bank. No position snap or general air jump.
+func shallow_water_jump(pos: Vector3) -> bool:
+	var cell:=Vector3i(floori(pos.x),floori(pos.y+.15),floori(pos.z))
+	return block_at(cell)==WATER and block_at(cell+Vector3i.UP)!=WATER and surface_height(cell)<=.65
+
+func swim_shore_lip(pos: Vector3,direction: Vector3) -> float:
+	if direction.length_squared()<.01: return -INF
+	var water:=Vector3i(floori(pos.x),floori(pos.y+.15),floori(pos.z))
+	for offset in range(3):
+		var w:=water+Vector3i.DOWN*offset
+		if block_at(w)!=WATER: continue
+		if block_at(w+Vector3i.UP)==WATER: return -INF # rise normally in deep water
+		var surface:=float(w.y)+surface_height(w)
+		if pos.y<surface-.95 or pos.y>surface+1.19: return -INF
+		var ahead:=pos+Vector3(direction.x,0,direction.z).normalized()*.60
+		var cell:=Vector3i(floori(ahead.x),w.y,floori(ahead.z))
+		if cell.x==w.x and cell.z==w.z: return -INF
+		for y in range(floori(surface+1.12)-1,w.y-1,-1):
+			cell.y=y
+			var top:=float(y)+1.0
+			if pos.y>top+.10 or top<surface-.10: continue
+			var center:=Vector3(cell)+Vector3(.5,.99,.5)
+			if not suffocation_solid_point(center): continue
+			var landing:=center+Vector3.UP*.045
+			if not position_is_clear(landing) or in_water(landing+Vector3.UP*.15): continue
+			return top
+		return -INF
+	return -INF
+
 func goblin_ground(cell: Vector3i) -> bool:
 	return solid_at(cell)!=AIR and block_at(cell+Vector3i.UP)==AIR and block_at(cell+Vector3i.UP*2)==AIR
 
@@ -8610,7 +8641,16 @@ func _physics_process(dt: float) -> void:
 		player.velocity.x=player_knockback.x
 		player.velocity.z=player_knockback.z
 	if cautious: player.velocity=safe_edge_velocity(player.position,player.velocity,dt)
-	if swimming:
+	var shore_lip:float=-INF
+	if jump_pressed and not sneak_pressed and (swimming or not grounded) and player_knockback_timer<=0.0 and move.length_squared()>.01:
+		shore_lip=swim_shore_lip(player.position,direction)
+	if swimming and grounded and jump_pressed and not sneak_pressed and player_knockback_timer<=0.0 and shallow_water_jump(player.position):
+		# Standing on the bed of a shallow stream is a normal ground jump.
+		player.velocity.y=5.4
+	elif is_finite(shore_lip):
+		# Only until the capsule can cross the ledge, always through real physics.
+		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),2.8,dt*12.0)
+	elif swimming:
 		var target_y:=swim_vertical_target(jump_pressed,sneak_pressed)
 		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),target_y,dt*8.0)
 	elif not grounded:
