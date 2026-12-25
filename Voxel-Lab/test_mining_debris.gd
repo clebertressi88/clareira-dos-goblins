@@ -89,7 +89,7 @@ func run() -> void:
 	game.step_mining_hold(.55,true,game.mining_ray())
 	if not check(receiver.finishes==2,"second LAN request submitted"): return
 	game.confirm_mining_finish(3.01)
-	if not check(game.mining_debris_serial==2 and game.block_at(cell)==game.WOOD and not game.mining_hold_active,"denied/timed-out mining does not emit"): return
+	if not check(game.mining_debris_serial==2 and game.block_at(cell)==game.WOOD and game.mining_hold_active and game.mining_finish_pending.is_empty(),"denied/timed-out mining does not emit or replay"): return
 	game.lan_mode=false
 	game.lan=null
 	# Stress rapid alternating materials: caps are strict and previous nodes recycled.
