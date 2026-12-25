@@ -40,6 +40,7 @@ const ITEM_BREAD := 62
 const ITEM_IRON_BUCKET := 63
 const ITEM_IRON_WATER_BUCKET := 64
 const HAY_BLOCK := 65
+const ITEM_RABBIT_HIDE := 66
 const BUCKET_ITEMS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET]
 const CROP_SEEDS := [ITEM_SEED,ITEM_WHEAT_SEED,ITEM_POTATO_SEED]
 const NEW_FARM_ITEMS := [ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD]
@@ -60,6 +61,8 @@ var glass_material:=StandardMaterial3D.new()
 var seed_count := 0
 var carrot_count := 0
 var farm_stock: Dictionary={}
+var rabbit_hide_count:=0
+var rabbit_hide_mesh:ArrayMesh
 var crop_growth: Dictionary={}
 var crop_kinds: Dictionary={}
 var crop_variant_meshes: Dictionary={}
@@ -133,6 +136,7 @@ var furnace_states: Dictionary={}
 # Materials are escrowed in three shared/local stacks, each capped at 64.
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 const SUFFOCATION=preload("res://suffocation.gd")
+const HUNGER_RULES=preload("res://hunger_rules.gd")
 var furnace_input_slot: Button
 var furnace_fuel_slot: Button
 var furnace_output_slot: Button
@@ -191,6 +195,11 @@ var mining_cell:=Vector3i(0,-999,0)
 var mining_elapsed:=0.0
 var mining_item:=0
 var mining_network_tool:=0
+var mining_network_token:=0
+var mining_rebuild_ms:=-10000
+var mining_gap_elapsed:=0.0
+const MINING_RAY_GRACE_MS:=140
+const MINING_SAME_TICKET_RETRIES:=3
 var mining_kind:=0
 # A hold is armed only by an initial block-mining click. Reuse it after a
 # completed block; a new cell always starts a new independent timing ticket.
@@ -248,7 +257,7 @@ var craft_right_handled:=false
 var craft_left_handled:=false
 var craft_left_origin:=-1
 var craft_hotbar_shortcut:=false
-const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK]
+const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE]
 var craft_brush_kind:=AIR
 var craft_shift_click:=false
 var craft_icons: Array[Control]=[]
@@ -313,7 +322,8 @@ var grass_timer := 0.0
 var health := 100
 var hunger := 100.0
 # Local host activity is known directly; guest activity is derived from poses.
-var lan_hunger_activity:=.08
+var lan_hunger_activity:=HUNGER_RULES.IDLE
+var regeneration_timer:=-HUNGER_RULES.DAMAGE_DELAY
 # Cosmetic state follows the existing grounded Shift movement, never swimming.
 var lan_crouching:=false
 var lan_last_clear_position:=Vector3.INF
@@ -465,7 +475,17 @@ var goblin_palette: StandardMaterial3D
 var goblin_attack_timer := 0.0
 var goblin_player_hit_timer := 0.0
 var goblin_attack_flash := 0.0
+const GOBLIN_RESPAWN_SECONDS:=60.0
+const GOBLIN_SPAWN_MIN_DISTANCE:=20.0
+const GOBLIN_SPAWN_MAX_DISTANCE:=32.0
+const GOBLIN_SPAWN_TORCH_RADIUS:=8.0
+const GOBLIN_SPAWN_BUILD_RADIUS:=6
+const GOBLIN_SPAWN_FENCE_SCAN:=32
+const GOBLIN_SPAWN_RETRY_SECONDS:=5.0
 var goblin_respawn_timer := 0.0
+var goblin_waiting_spawn:=false
+var goblin_spawn_retry:=0.0
+var goblin_spawn_sequence:=0
 var goblin_chasing := false
 var goblin_swimming := false
 var goblin_entry_timer := 0.0
@@ -965,6 +985,7 @@ func change_stock(kind: int,delta: int) -> void:
 		ITEM_IRON_INGOT: iron_ingot_count+=delta
 		ITEM_ARROW: arrow_count=maxi(0,arrow_count+delta)
 		ITEM_CHARCOAL: charcoal_count+=delta
+		ITEM_RABBIT_HIDE: rabbit_hide_count=maxi(0,rabbit_hide_count+delta)
 		_: 
 			if kind in STRUCTURE_ITEMS: structure_counts[kind]=maxi(0,int(structure_counts.get(kind,0))+delta)
 
@@ -1176,6 +1197,19 @@ func make_small_drop(kind: int) -> ArrayMesh:
 	elif kind==ITEM_BREAD:
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.13,-.08),Vector2(.18,-.055),Vector2(.177,.034),Vector2(.115,.10)]),PackedColorArray([Color("#855329"),Color("#bd7f3e"),Color("#e3ab61")]),10,1.48,.04)
 		for x: float in [-.09,0,.09]: tool_box(st,Vector3(x,.086,0),Vector3(.015,.018,.115),Color("#efd0a0"))
+	elif kind==ITEM_RABBIT_HIDE:
+		# A flattened, irregular pelt with pale edge and four outward tabs.
+		var body:=PackedVector2Array([Vector2(-.09,-.16),Vector2(.065,-.17),Vector2(.12,-.095),Vector2(.10,.10),Vector2(.055,.17),Vector2(-.06,.16),Vector2(-.123,.07),Vector2(-.118,-.06)])
+		drop_prism(st,body,0.0,.035,Color("#8b5939"))
+		var inner:=PackedVector2Array()
+		for point:Vector2 in body: inner.append(point*.80)
+		drop_prism(st,inner,.019,.009,Color("#c49a6c"))
+		for side:float in [-1.0,1.0]:
+			for y:float in [-.085,.070]:
+				var tab:=PackedVector2Array([Vector2(side*.085,y-.045),Vector2(side*.18,y-.039),Vector2(side*.18,y+.025),Vector2(side*.085,y+.035)])
+				if side<0: tab.reverse()
+				drop_prism(st,tab,0.0,.028,Color("#a97750"))
+		drop_prism(st,PackedVector2Array([Vector2(-.035,-.13),Vector2(.032,-.11),Vector2(.025,.125),Vector2(-.028,.14)]),.027,.008,Color("#d6b48b"))
 	elif kind==ITEM_CHARCOAL:
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.065,-.10),Vector2(.14,-.055),Vector2(.158,.035),Vector2(.08,.105)]),PackedColorArray([Color("#2b2826"),Color("#3e3935"),Color("#655b52")]),7,.87,.16)
 	elif kind==ITEM_IRON_INGOT:
@@ -1315,6 +1349,7 @@ func prepare_dropped_blocks() -> void:
 	carrot_drop_mesh=make_small_drop(ITEM_CARROT)
 	for kind: int in NEW_FARM_ITEMS: farm_drop_meshes[kind]=make_small_drop(kind)
 	charcoal_mesh=make_small_drop(ITEM_CHARCOAL)
+	rabbit_hide_mesh=make_small_drop(ITEM_RABBIT_HIDE)
 	apple_mesh=make_small_drop(ITEM_APPLE)
 	torch_drop_mesh=make_small_drop(TORCH)
 	bed_drop_mesh=make_small_drop(BED)
@@ -1506,6 +1541,10 @@ func configure_item_visual(node: MeshInstance3D,kind: int) -> void:
 	elif kind==ITEM_IRON_INGOT:
 		node.mesh=iron_ingot_mesh
 		node.material_override=iron_ingot_material
+	elif kind==ITEM_RABBIT_HIDE:
+		node.mesh=rabbit_hide_mesh
+		node.material_override=seed_drop_material
+		node.rotation.x=PI/2.0
 	elif kind==ITEM_CHARCOAL:
 		node.mesh=charcoal_mesh
 		node.material_override=charcoal_material
@@ -2057,13 +2096,11 @@ func eat_carrot() -> bool:
 	return eat_crop_food(ITEM_CARROT)
 
 func eat_crop_food(kind: int) -> bool:
-	if kind not in EDIBLE_CROPS or stock(kind)<=0 or (health>=100 and hunger>=99.9): return false
+	if kind not in EDIBLE_CROPS or stock(kind)<=0 or hunger>=99.9: return false
 	change_stock(kind,-1)
 	var nutrition:=30.0 if kind==ITEM_BREAD else (16.0 if kind==ITEM_POTATO else 20.0)
-	var healing:=18 if kind==ITEM_BREAD else (8 if kind==ITEM_POTATO else 12)
 	hunger=minf(100.0,hunger+nutrition)
-	health=mini(100,health+healing)
-	update_health()
+	starving_timer=0.0
 	hit_text="Comeu "+item_name(kind).to_lower()+"."
 	return true
 
@@ -2071,14 +2108,13 @@ func eat_apple() -> bool:
 	if apple_count<=0:
 		hit_text="Sem maçãs."
 		return false
-	if health>=100 and hunger>=99.9:
-		hit_text="Vida e fome completas."
+	if hunger>=99.9:
+		hit_text="Fome completa."
 		return false
 	apple_count-=1
-	health=mini(100,health+20)
 	hunger=minf(100.0,hunger+25.0)
+	starving_timer=0.0
 	hit_text="Comeu uma maçã."
-	update_health()
 	return true
 
 func advance_decay(dt: float) -> void:
@@ -2850,6 +2886,10 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 
 func finish_sector(key: Vector2i,st: SurfaceTool,glass: SurfaceTool,torch: SurfaceTool,counts: Vector3i,elapsed_usec: int) -> void:
 	var final_start := Time.get_ticks_usec()
+	# Replacing a chunk's collision shape can transiently invalidate a ray
+	# despite the logically aimed block being unchanged.
+	if (mining_kind!=AIR and sector_at(mining_cell)==key) or (not mining_finish_pending.is_empty() and sector_at(mining_finish_pending["cell"])==key):
+		mining_rebuild_ms=Time.get_ticks_msec()
 	var body := sector_body(key)
 	var visual := body.get_node("Mesh") as MeshInstance3D
 	var collider := body.get_node("Collision") as CollisionShape3D
@@ -3439,6 +3479,7 @@ func stock(kind: int) -> int:
 		ITEM_WOOD_SWORD: return sword_durability.size()
 		ITEM_SEED: return seed_count
 		ITEM_CARROT: return carrot_count
+		ITEM_RABBIT_HIDE: return rabbit_hide_count
 		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: return int(farm_stock.get(kind,0))
 		COAL_ORE: return coal_ore_count
 		IRON_ORE: return iron_ore_count
@@ -3916,6 +3957,7 @@ func fall_damage(distance: float) -> int:
 
 func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if amount<=0: return
+	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	health=maxi(0,health-amount)
 	hit_flash=.55
 	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
@@ -3941,6 +3983,7 @@ func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	update_health()
 
 func reset_survival() -> void:
+	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	suffocation_timer=0.0
 	hunger=100.0
 	oxygen=100.0
@@ -3987,7 +4030,7 @@ func advance_suffocation(dt: float,embedded: bool) -> void:
 	suffocation_timer=result.x
 	if int(result.y)>0: apply_damage(int(result.y),"Sufocamento")
 
-func advance_survival(dt: float,head_under: bool,moving: bool,running: bool) -> void:
+func advance_survival(dt: float,head_under: bool,moving: bool,running: bool,embedded: bool=false) -> void:
 	if head_under:
 		oxygen=maxf(0.0,oxygen-dt*(100.0/15.0))
 		if oxygen<=0.0:
@@ -3998,7 +4041,7 @@ func advance_survival(dt: float,head_under: bool,moving: bool,running: bool) -> 
 	else:
 		oxygen=minf(100.0,oxygen+dt*25.0)
 		drown_timer=0.0
-	hunger=maxf(0.0,hunger-dt*(.50 if moving and running else (.22 if moving else .08)))
+	hunger=maxf(0.0,hunger-dt*HUNGER_RULES.activity(moving,running))
 	if hunger<=0.0:
 		starving_timer+=dt
 		if starving_timer>=5.0:
@@ -4006,6 +4049,14 @@ func advance_survival(dt: float,head_under: bool,moving: bool,running: bool) -> 
 			apply_damage(5,"Fome")
 	else:
 		starving_timer=0.0
+
+	# Food itself never heals. A safe, well-fed player recovers slowly.
+	var recovery:=HUNGER_RULES.regenerate(regeneration_timer,dt,health,hunger,not head_under and not embedded and oxygen>=99.99)
+	regeneration_timer=recovery.x
+	if recovery.y>0:
+		health=mini(100,health+int(recovery.y))
+		hunger=maxf(0.0,hunger-recovery.z)
+		update_health()
 
 func update_health() -> void:
 	if is_instance_valid(hotbar): hotbar.call("set_health",health)
@@ -4046,7 +4097,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.82"
+	title.text="Reino Goblin 0.1.83"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -4275,6 +4326,7 @@ func item_name(kind: int) -> String:
 		ITEM_BOW: return "Arco"
 		ITEM_ARROW: return "Flecha"
 	if kind==HAY_BLOCK: return "Bloco de palha"
+	if kind==ITEM_RABBIT_HIDE: return "Couro de coelho"
 	if kind==SAND: return "Areia"
 	if kind==GLASS: return "Vidro"
 	if kind==WOOD_SLAB: return "Laje de madeira"
@@ -4297,7 +4349,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE]
 
 func durable_item(kind: int) -> bool:
 	return kind==ITEM_CLUB or kind==ITEM_WOOD_SWORD or kind in NEW_TOOLS or kind in BUCKET_ITEMS
@@ -6145,10 +6197,10 @@ func craft_grid_result() -> Vector2i:
 		var new_gear:=gear_grid_result()
 		if new_gear.x!=0: return new_gear
 		if filled==6:
-			if (int(counts.get(LEAVES,0))==3 or int(counts.get(HAY_BLOCK,0))==3) and int(counts.get(PLANKS,0))==3:
+			if (int(counts.get(LEAVES,0))==3 or int(counts.get(HAY_BLOCK,0))==3 or int(counts.get(ITEM_RABBIT_HIDE,0))==3) and int(counts.get(PLANKS,0))==3:
 				for row in range(2):
 					var offset:int=row*3
-					if craft_cells[offset] in [LEAVES,HAY_BLOCK] and craft_cells[offset+1]==craft_cells[offset] and craft_cells[offset+2]==craft_cells[offset] and craft_cells[offset+3]==PLANKS and craft_cells[offset+4]==PLANKS and craft_cells[offset+5]==PLANKS: return Vector2i(BED,1)
+					if craft_cells[offset] in [LEAVES,HAY_BLOCK,ITEM_RABBIT_HIDE] and craft_cells[offset+1]==craft_cells[offset] and craft_cells[offset+2]==craft_cells[offset] and craft_cells[offset+3]==PLANKS and craft_cells[offset+4]==PLANKS and craft_cells[offset+5]==PLANKS: return Vector2i(BED,1)
 			if int(counts.get(PLANKS,0))==6:
 				for col in range(2):
 					var matched:=true
@@ -6232,6 +6284,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[ITEM_IRON_BUCKET,[ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,0,0,0]],
 		[HAY_BLOCK,[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT]],
 		[BED,[HAY_BLOCK,HAY_BLOCK,HAY_BLOCK,PLANKS,PLANKS,PLANKS,0,0,0]],
+		[BED,[ITEM_RABBIT_HIDE,ITEM_RABBIT_HIDE,ITEM_RABBIT_HIDE,PLANKS,PLANKS,PLANKS,0,0,0]],
 		[WOOD_LADDER,[ITEM_STICK,0,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,0,ITEM_STICK]],
 		[WOOD_STAIRS,[PLANKS,0,0,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS]]
 	])
@@ -6446,7 +6499,7 @@ func craft_recipe(item: int) -> bool:
 		change_stock(TORCH,4)
 		amount=4
 	elif item==BED and craft_at_bench:
-		var padding:=HAY_BLOCK if craft_cells.count(HAY_BLOCK)==3 or stock(LEAVES)<3 else LEAVES
+		var padding:=ITEM_RABBIT_HIDE if craft_cells.count(ITEM_RABBIT_HIDE)==3 else (HAY_BLOCK if craft_cells.count(HAY_BLOCK)==3 or stock(LEAVES)<3 else LEAVES)
 		if plank_count<3 or stock(padding)<3: return false
 		plank_count-=3
 		change_stock(padding,-3)
@@ -6613,7 +6666,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE] or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -6688,7 +6741,7 @@ func goblin_teleport(p: Vector3i) -> String:
 	var target:=Vector3(p)+Vector3(.5,.05,.5)
 	if target.distance_to(player.position)<.8:
 		return "Escolha um lugar ao lado do jogador."
-	if goblin_health<=0: goblin_reset()
+	if goblin_health<=0 or goblin_waiting_spawn:goblin_reset(target) # explicit solo admin command only
 	goblin.position=target
 	goblin_swimming=false
 	goblin_entry_timer=0.0
@@ -7069,6 +7122,7 @@ func lan_restore_profile(record: Dictionary) -> void:
 	fall_tracking=false
 	edge_anchor=false
 	health=clampi(int(record["health"]),1,100)
+	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	oxygen=clampf(float(record.get("oxygen",100.0)),0.0,100.0)
 	drown_timer=clampf(float(record.get("drown_timer",0.0)),0.0,.999999)
 	hunger=clampf(float(record.get("hunger",100.0)),0.0,100.0)
@@ -7108,7 +7162,8 @@ func lan_survival_event(hp: int,amount: int,dead: bool,spawn: Vector3,reason: St
 		hit_flash=.55
 		if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 		hit_text="%s: %d" % [reason,amount]
-	else: hit_text="LAN: alimento recuperou fome e vida."
+	elif reason=="Alimento": hit_text="LAN: alimento recuperou fome."
+	elif reason=="Regeneração": hit_text="Vida se recuperando."
 	if dead:
 		lan_crouching=false
 		reset_survival()
@@ -7129,7 +7184,7 @@ func lan_survival_event(hp: int,amount: int,dead: bool,spawn: Vector3,reason: St
 func lan_set_health(hp: int) -> void:
 	health=clampi(hp,1,100)
 	update_health()
-	hit_text="LAN: alimento recuperou vida."
+	hit_text="Vida se recuperando."
 
 func lan_render_crops() -> void:
 	for p: Vector3i in crop_nodes.keys():
@@ -7309,7 +7364,7 @@ func save_lab() -> bool:
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p],int(crop_kinds.get(p,ITEM_SEED))])
 	var signs:Array=[]
 	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
-	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
@@ -7434,6 +7489,7 @@ func load_lab(force_headless: bool=false) -> void:
 	health=clampi(int(data.get("health",100)),1,100)
 	seed_count=maxi(0,int(data.get("seed_count",0)))
 	carrot_count=maxi(0,int(data.get("carrot_count",0)))
+	rabbit_hide_count=clampi(int(data.get("rabbit_hide_count",0)),0,LAN_SESSION.STORE.MAX_STOCK)
 	var saved_farm: Variant=data.get("farm_stock",{})
 	if saved_farm is Dictionary:
 		for kind: int in NEW_FARM_ITEMS: farm_stock[kind]=maxi(0,int(saved_farm.get(str(kind),saved_farm.get(kind,0))))
@@ -7470,9 +7526,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
-			if not TORCH_RULES.whole(saved_slots[i],0,HAY_BLOCK): continue
+			if not TORCH_RULES.whole(saved_slots[i],0,ITEM_RABBIT_HIDE): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK]: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -7491,7 +7547,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -7518,7 +7574,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation==3 or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.82"
+	get_window().title = "Reino Goblin 0.1.83"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -7751,20 +7807,122 @@ func swim_shore_lip(pos: Vector3,direction: Vector3) -> float:
 func goblin_ground(cell: Vector3i) -> bool:
 	return solid_at(cell)!=AIR and block_at(cell+Vector3i.UP)==AIR and block_at(cell+Vector3i.UP*2)==AIR
 
+func goblin_spawn_players() -> Array[Vector3]:
+	var out:Array[Vector3]=[]
+	if is_instance_valid(player):out.append(player.position)
+	if lan_mode and is_instance_valid(lan) and lan.hosting:
+		# Include every accepted peer, even those beyond the host-loaded sectors.
+		for id:int in lan.positions:
+			if id!=1 and lan.participants.has(id):
+				var pos:Vector3=lan.positions[id]
+				if pos.is_finite():out.append(pos)
+	return out
+
+func goblin_spawn_safety() -> Dictionary:
+	# One snapshot per search (at most once per 5s with no candidate).
+	# Actual placed torches protect even when their visual light is culled.
+	var torches:Dictionary={}
+	var built:Dictionary={}
+	for p:Vector3i in torch_cells:
+		if block_at(p)!=TORCH:continue
+		var key:=sector_at(p)
+		if not torches.has(key):torches[key]=[]
+		torches[key].append(Vector3(p)+Vector3(.5,.5,.5))
+	for p:Vector3i in changes:
+		if int(changes[p]) in [AIR,TORCH]:continue
+		var column:=Vector2i(p.x,p.z)
+		if not built.has(column):built[column]=[]
+		built[column].append(p.y)
+	for key:Vector2i in dynamic_camps:
+		for p:Vector3i in dynamic_camps[key]:
+			if block_at(p)==AIR:continue
+			var column:=Vector2i(p.x,p.z)
+			if not built.has(column):built[column]=[]
+			built[column].append(p.y)
+	return {"torches":torches,"built":built}
+
+func goblin_spawn_column_built(built:Dictionary,column:Vector2i,ground_y:int) -> bool:
+	for y in built.get(column,[]):
+		if absi(int(y)-ground_y)<=4:return true
+	return false
+
+func goblin_spawn_near_build(cell:Vector3i,built:Dictionary) -> bool:
+	if built.is_empty():return false
+	var center:=Vector2i(cell.x,cell.z)
+	for dx in range(-GOBLIN_SPAWN_BUILD_RADIUS,GOBLIN_SPAWN_BUILD_RADIUS+1):
+		for dz in range(-GOBLIN_SPAWN_BUILD_RADIUS,GOBLIN_SPAWN_BUILD_RADIUS+1):
+			if dx*dx+dz*dz>GOBLIN_SPAWN_BUILD_RADIUS*GOBLIN_SPAWN_BUILD_RADIUS:continue
+			if goblin_spawn_column_built(built,center+Vector2i(dx,dz),cell.y):return true
+	# Open-roof fenced yards are also protected when a constructed
+	# perimeter is detected in all four cardinal directions.
+	var sides:=0
+	for d:Vector2i in [Vector2i.RIGHT,Vector2i.LEFT,Vector2i.UP,Vector2i.DOWN]:
+		for distance in range(GOBLIN_SPAWN_BUILD_RADIUS+1,GOBLIN_SPAWN_FENCE_SCAN+1):
+			if goblin_spawn_column_built(built,center+d*distance,cell.y):
+				sides+=1
+				break
+	return sides==4
+
+func goblin_spawn_near_torch(pos:Vector3,torches:Dictionary) -> bool:
+	if torches.is_empty():return false
+	var key:=sector_at(Vector3i(floori(pos.x),floori(pos.y),floori(pos.z)))
+	for x in range(-1,2):
+		for z in range(-1,2):
+			for torch:Vector3 in torches.get(key+Vector2i(x,z),[]):
+				if torch.distance_squared_to(pos+Vector3.UP*.8)<=GOBLIN_SPAWN_TORCH_RADIUS*GOBLIN_SPAWN_TORCH_RADIUS:return true
+	return false
+
+func goblin_spawn_candidate(cell:Vector3i,players:Array[Vector3],safety:Dictionary) -> bool:
+	if not chunks.has(sector_at(cell)) or cell.y+3>MAX_Y:return false
+	var pos:=Vector3(cell)+Vector3(.5,1.04,.5)
+	for p:Vector3 in players:
+		var flat:=Vector2(pos.x-p.x,pos.z-p.z)
+		if flat.length_squared()<GOBLIN_SPAWN_MIN_DISTANCE*GOBLIN_SPAWN_MIN_DISTANCE:return false
+	# Only natural surface, clear sky, no cave, roof, placed floor or water.
+	if changes.has(cell) or solid_at(cell) not in [GRASS,DIRT,STONE,SAND] or not goblin_ground(cell):return false
+	if not position_is_clear(pos):return false
+	for y in range(cell.y+1,MAX_Y+1):
+		if block_at(Vector3i(cell.x,y,cell.z))!=AIR:return false
+	if goblin_spawn_near_torch(pos,safety["torches"]) or goblin_spawn_near_build(cell,safety["built"]):return false
+	for d:Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
+		var near:=cell+d
+		near.y=height_at(near.x,near.z)
+		if chunks.has(sector_at(near)) and absi(near.y-cell.y)<=1 and goblin_ground(near):return true
+	return false
+
 func goblin_spawn() -> Vector3:
-	var origin:=Vector2i(floori(player.position.x),floori(player.position.z)) if lan_mode and is_instance_valid(player) else Vector2i.ZERO
-	for radius in range(5,15):
-		for z in range(-radius,radius+1):
-			for x in range(-radius,radius+1):
-				if maxi(absi(x),absi(z))!=radius: continue
-				var y:=height_at(x+origin.x,z+origin.y)
-				var cell:=Vector3i(x+origin.x,y,z+origin.y)
-				if lan_mode and not chunks.has(sector_at(cell)): continue
-				if not goblin_ground(cell): continue
-				for d: Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
-					if goblin_ground(cell+d):
-						return Vector3(cell)+Vector3(.5,1.04,.5)
-	return safe_spawn()+Vector3(2,0,0)
+	var players:=goblin_spawn_players()
+	if players.is_empty():return Vector3.INF
+	goblin_spawn_sequence+=1
+	var safety:=goblin_spawn_safety()
+	# Vary direction and radius without affecting combat/loot RNG.
+	for i in range(players.size()):
+		var origin:Vector3=players[posmod(i+goblin_spawn_sequence,players.size())]
+		if not chunks.has(sector_at(Vector3i(floori(origin.x),0,floori(origin.z)))):continue
+		var center:=Vector2i(floori(origin.x),floori(origin.z))
+		var phase:=float(posmod(hash(Vector3i(center.x,center.y,goblin_spawn_sequence)),4096))*TAU/4096.0
+		for attempt in range(96):
+			var angle:=phase+float(attempt)*2.39996323
+			var radius:=GOBLIN_SPAWN_MIN_DISTANCE+float(posmod(attempt*7+goblin_spawn_sequence*3,13))
+			var x:=center.x+roundi(cos(angle)*radius)
+			var z:=center.y+roundi(sin(angle)*radius)
+			var flat:=Vector2(float(x)+.5-origin.x,float(z)+.5-origin.z).length()
+			if flat<GOBLIN_SPAWN_MIN_DISTANCE or flat>GOBLIN_SPAWN_MAX_DISTANCE:continue
+			var cell:=Vector3i(x,height_at(x,z),z)
+			if goblin_spawn_candidate(cell,players,safety):return Vector3(cell)+Vector3(.5,1.04,.5)
+	return Vector3.INF # never fallback close to any player
+
+func goblin_wait_for_spawn(seconds:float) -> void:
+	goblin_waiting_spawn=true
+	goblin_spawn_retry=maxf(0.0,seconds)
+	goblin.visible=false
+	goblin.collision_layer=0
+	goblin.collision_mask=0
+	goblin.velocity=Vector3.ZERO
+	goblin_attack_pending=false
+	goblin_attack_flash=0.0
+	goblin_chasing=false
+	reset_goblin_route_memory()
 
 func setup_goblin() -> void:
 	goblin=CharacterBody3D.new()
@@ -7838,12 +7996,19 @@ func setup_goblin() -> void:
 		rounded_tip.position.y=.30
 		club.add_child(rounded_tip)
 	add_child(goblin)
-	goblin.position=goblin_spawn()
-	goblin_target=goblin.position
-	goblin_rethink=0
+	# Guests instantiate a hidden representation only; host chooses the
+	# first destination after authoritative participant list is available.
+	if lan_mode:goblin_wait_for_spawn(0.0)
+	else:goblin_reset()
 
-func goblin_reset() -> void:
-	goblin.position=goblin_spawn()
+func goblin_reset(target:Vector3=Vector3.INF) -> bool:
+	var pos:=target if target.is_finite() else goblin_spawn()
+	if not pos.is_finite():
+		goblin_wait_for_spawn(GOBLIN_SPAWN_RETRY_SECONDS)
+		return false
+	goblin.position=pos
+	goblin_waiting_spawn=false
+	goblin_spawn_retry=0.0
 	goblin_target=goblin.position
 	goblin.velocity=Vector3.ZERO
 	goblin_rethink=0.0
@@ -7861,10 +8026,20 @@ func goblin_reset() -> void:
 	goblin_attack_flash=0.0
 	if is_instance_valid(goblin_head): goblin_head.rotation=Vector3.ZERO
 	goblin.collision_layer=2
+	goblin.collision_mask=1
 	if is_instance_valid(goblin_model):
 		goblin_model.rotation=Vector3.ZERO
 		goblin_model.position=Vector3.ZERO
 	goblin.visible=true
+	return true
+
+func drop_rabbit_hide(pos: Vector3) -> bool:
+	if not pos.is_finite(): return false
+	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+	if lan_mode:
+		return is_instance_valid(lan) and lan.hosting and lan.spawn_rabbit_hide(cell)
+	drop_mined(cell,ITEM_RABBIT_HIDE)
+	return true
 
 func drop_goblin_club(roll: float) -> bool:
 	if roll>=.20: return false
@@ -7918,7 +8093,7 @@ func player_attack_goblin() -> bool:
 	return damage_goblin(20)
 
 func damage_goblin(amount: int,source: Vector3=Vector3.INF) -> bool:
-	if goblin_health<=0 or amount<=0: return false
+	if goblin_health<=0 or goblin_waiting_spawn or amount<=0:return false
 	goblin_health=maxi(0,goblin_health-amount)
 	goblin_hurt_timer=.22
 	goblin_attack_pending=false
@@ -7935,7 +8110,7 @@ func damage_goblin(amount: int,source: Vector3=Vector3.INF) -> bool:
 		goblin.visible=true
 		goblin.collision_layer=0
 		goblin.velocity=Vector3.ZERO
-		goblin_respawn_timer=15.0
+		goblin_respawn_timer=GOBLIN_RESPAWN_SECONDS
 		drop_goblin_club(randf())
 		hit_text="Goblin derrotado!"
 	return true
@@ -7970,9 +8145,8 @@ func lan_mob_damage_player(id: int,amount: int,source: Vector3,reason: String) -
 func lan_advance_mobs(dt: float,targets: Dictionary) -> void:
 	if not lan_mode or not is_instance_valid(lan) or not lan.hosting or targets.is_empty(): return
 	if not is_instance_valid(goblin): setup_goblin()
-	# Physics requires host-loaded collision sectors. Never spawn or step a
-	# mob in an unloaded remote player's chunk where it would fall through.
-	if goblin_health>0 and not chunks.has(sector_at(goblin_step_cell(goblin.position))): goblin_reset() # never shorten a defeated goblin's 15-second cooldown
+	# advance_goblin handles loss of the collision sector by hiding and
+	# waiting, never by instantly relocating next to the host.
 	var nearest:=1
 	var distance:=INF
 	for peer: int in targets:
@@ -7987,8 +8161,8 @@ func lan_advance_mobs(dt: float,targets: Dictionary) -> void:
 		reset_goblin_route_memory()
 	lan_goblin_target_id=nearest
 	lan_goblin_target_pos=targets.get(nearest,player.position)
-	goblin.collision_mask=1
-	if goblin_health>0: goblin.collision_layer=2
+	if not goblin_waiting_spawn:goblin.collision_mask=1
+	if goblin_health>0 and not goblin_waiting_spawn:goblin.collision_layer=2
 	advance_goblin(dt)
 	if is_instance_valid(mob_manager): mob_manager.advance(dt,targets)
 
@@ -8014,12 +8188,13 @@ func lan_mob_hit(id: int,amount: int,source: Vector3) -> bool:
 func lan_mob_rows() -> Array:
 	var gob: Array=[]
 	if is_instance_valid(goblin):
-		var fall:=smoothstep(0.0,.65,15.0-goblin_respawn_timer) if goblin_health<=0 else 0.0
+		var fall:=smoothstep(0.0,.65,GOBLIN_RESPAWN_SECONDS-goblin_respawn_timer) if goblin_health<=0 else 0.0
 		gob=[goblin.position,goblin.rotation.y,goblin_health,goblin.visible,Vector2(goblin.velocity.x,goblin.velocity.z).length()>.15,goblin_swimming,goblin_hurt_timer>0.0,goblin_attack_flash,fall]
 	return [gob,mob_manager.network_rows() if is_instance_valid(mob_manager) else []]
 
 func lan_sync_mob_rows(gob: Array,animals: Array) -> void:
 	if not lan_mode or not is_instance_valid(lan) or lan.hosting: return
+	var stale:=lan_mob_snapshot_age>1.2
 	lan_mob_snapshot_age=0.0
 	if is_instance_valid(mob_manager): mob_manager.sync_remote_rows(animals)
 	if gob.size()!=9 or not gob[0] is Vector3 or not gob[0].is_finite() or not is_finite(float(gob[1])) or int(gob[2])<0 or int(gob[2])>100:
@@ -8029,9 +8204,13 @@ func lan_sync_mob_rows(gob: Array,animals: Array) -> void:
 			goblin.collision_layer=0
 		return
 	if not is_instance_valid(goblin): setup_goblin()
-	if lan_goblin_remote.is_empty():
+	var new_life:bool=lan_goblin_remote.is_empty() or stale or (not bool(lan_goblin_remote[3]) and bool(gob[3])) or (int(lan_goblin_remote[2])<=0 and int(gob[2])>0)
+	if new_life:
+		# Hidden/dead mob's distant new spawn is not a 100ms dash through
+		# intervening blocks. Ordinary live snapshots stay interpolated.
 		goblin.position=gob[0]
 		goblin.rotation.y=float(gob[1])
+	goblin_waiting_spawn=false # remote representation is not an AI timer
 	lan_goblin_from=goblin.position
 	lan_goblin_to=gob[0]
 	lan_goblin_yaw_from=goblin.rotation.y
@@ -8418,7 +8597,16 @@ func advance_goblin_attack_motion() -> void:
 		goblin_arms[1].rotation.x=-1.30*sin(PI*progress)
 
 func advance_goblin(dt: float) -> void:
-	if not is_instance_valid(goblin): return
+	if not is_instance_valid(goblin):return
+	if goblin_waiting_spawn:
+		goblin_spawn_retry=maxf(0.0,goblin_spawn_retry-dt)
+		if goblin_spawn_retry<=0.0:goblin_reset()
+		return
+	# Retire a live mob whose actual collision sector unloaded, or who fell
+	# out of the world. Keep the death animation/cooldown independent.
+	if goblin_health>0 and (not chunks.has(sector_at(goblin_step_cell(goblin.position))) or goblin.position.y<MIN_Y-8):
+		goblin_wait_for_spawn(GOBLIN_RESPAWN_SECONDS)
+		return
 	goblin_nav_clock+=dt
 	goblin_player_hit_timer=maxf(0.0,goblin_player_hit_timer-dt)
 	goblin_attack_timer=maxf(0.0,goblin_attack_timer-dt)
@@ -8428,7 +8616,7 @@ func advance_goblin(dt: float) -> void:
 	if was_hurt and goblin_hurt_timer<=0.0 and is_instance_valid(goblin_palette): goblin_palette.emission_enabled=false
 	if goblin_health<=0:
 		goblin_respawn_timer-=dt
-		var elapsed:=15.0-goblin_respawn_timer
+		var elapsed:=GOBLIN_RESPAWN_SECONDS-goblin_respawn_timer
 		var fall:=smoothstep(0.0,.65,elapsed)
 		if elapsed<=3.0 and is_instance_valid(goblin_model) and (fall<1.0 or absf(goblin_model.rotation.x+PI*.5)>.001): pose_goblin_defeat(fall)
 		goblin.visible=elapsed<3.0 and goblin.position.distance_to(goblin_target_position())<36.0
@@ -8445,9 +8633,6 @@ func advance_goblin(dt: float) -> void:
 		animate_goblin(dt,false)
 		goblin_target=goblin.position
 		goblin_rethink=0.0
-		return
-	if goblin.position.y<MIN_Y-8:
-		goblin_reset()
 		return
 	var distance:=goblin.position.distance_to(goblin_target_position())
 	goblin_chasing=distance<20.0
@@ -8636,7 +8821,7 @@ func day_label() -> String:
 
 func _physics_process(dt: float) -> void:
 	advance_cave_light(dt)
-	lan_hunger_activity=.08
+	lan_hunger_activity=HUNGER_RULES.IDLE
 	lan_crouching=false
 	chest_lid_tick+=dt
 	if chest_lid_tick>=.25:
@@ -8676,7 +8861,7 @@ func _physics_process(dt: float) -> void:
 	if move_back: move.z+=1.0
 	if not ui_blocks_input and Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if not ui_blocks_input and Input.is_physical_key_pressed(KEY_D): move.x+=1.0
-	if move.length_squared()>.001: lan_hunger_activity=.50 if run_pressed else .22
+	if move.length_squared()>.001: lan_hunger_activity=HUNGER_RULES.activity(true,run_pressed)
 	var grounded := player.is_on_floor() or edge_anchor
 	if grounded: airborne_support_placed=false
 	var jumping := not grounded or jump_pressed
@@ -8761,8 +8946,9 @@ func _physics_process(dt: float) -> void:
 			fall_origin=previous_y
 	var head_under := in_water(camera.global_position)
 	if not lan_mode:
-		advance_survival(dt,head_under,move.length_squared()>.001,run_pressed)
-		advance_suffocation(dt,head_embedded_in_solid(survival_head_center(player.position,lan_crouching)))
+		var embedded:=head_embedded_in_solid(survival_head_center(player.position,lan_crouching))
+		advance_suffocation(dt,embedded)
+		advance_survival(dt,head_under,move.length_squared()>.001,run_pressed,embedded)
 	if is_instance_valid(water_overlay):
 		water_overlay.color=Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0)
 	var red_target := clampf((float(MIN_Y)-player.position.y)/14.0,0.0,1.0)*.7
@@ -8791,6 +8977,9 @@ func _physics_process(dt: float) -> void:
 	advance_torches(dt)
 	advance_signs(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
+		if lan_mode and is_instance_valid(lan) and not lan.hosting:
+			apply_damage(health,"Vazio")
+			return
 		player.position=respawn_position()
 		ensure_near(player.position)
 		player.velocity=Vector3.ZERO
@@ -9068,58 +9257,149 @@ func begin_mining_target(p: Vector3i,kind: int) -> bool:
 	mining_elapsed=0.0
 	mining_item=selected_material()
 	mining_kind=kind
+	mining_network_token=0
+	mining_rebuild_ms=-10000
+	mining_gap_elapsed=0.0
 	reset_mining_feedback()
 	if lan_mode and is_instance_valid(lan):
 		# Recompute the effective tool after every host-confirmed finish, including breakage.
 		mining_network_tool=mining_item if mining_item in LAN_SESSION.STORE.MINING_TOOL_IDS and stock(mining_item)>0 else 0
-		lan.call("request_mining_begin",p,mining_network_tool)
+		if lan.has_method("mining_feedback_for"):
+			mining_network_token=int(lan.call("request_mining_begin",p,mining_network_tool))
+		else:lan.call("request_mining_begin",p,mining_network_tool) # isolated legacy test façade
 	return true
 
 func cancel_mining(end_hold: bool=true) -> void:
-	if mining_kind!=AIR and lan_mode and is_instance_valid(lan): lan.call("request_mining_cancel")
+	if mining_kind!=AIR and lan_mode and is_instance_valid(lan):
+		if mining_network_token>0:lan.call("request_mining_cancel",mining_network_token)
+		else:lan.call("request_mining_cancel")
+	mining_network_token=0
 	mining_kind=AIR
 	mining_elapsed=0.0
 	if end_hold:
 		mining_hold_active=false
 		reset_mining_retry()
-	# A finish already submitted is not a live ticket: never cancel/replay it.
+		# Menus/release must cancel a still-live early FINISH ticket immediately.
+		# Keep pending confirmation until the host tells us whether it already
+		# committed (the reliable commit cannot be undone).
+		if not mining_finish_pending.is_empty() and is_instance_valid(lan):
+			var token:=int(mining_finish_pending.get("token",0))
+			if token>0 and not bool(mining_finish_pending.get("cancel_sent",false)):
+				var feedback:Dictionary=lan.call("mining_feedback_for",token)
+				if str(feedback.get("status","")) not in ["done","changed","denied","cancelled"]:
+					mining_finish_pending["cancel_sent"]=true
+					lan.call("request_mining_cancel",token)
+	# Already submitted successful finishes are confirmed, never replayed.
 	reset_mining_feedback()
 
-func confirm_mining_finish(dt: float) -> bool:
-	if mining_finish_pending.is_empty(): return true
-	var pending: Dictionary=mining_finish_pending
-	var cell: Vector3i=pending["cell"]
+func mining_retry_target(cell:Vector3i,kind:int) -> void:
+	if not mining_hold_active:
+		cancel_mining()
+		return
+	if mining_retry_cell!=cell or mining_retry_kind!=kind:
+		mining_retry_count=0
+		mining_retry_cell=cell
+		mining_retry_kind=kind
+	mining_retry_count+=1
+	mining_retry_cooldown=MINING_RETRY_COOLDOWN
+	cancel_mining(false)
+	hit_text="LAN: tentando novamente." if mining_retry_count<2 else "LAN: mire outro bloco para continuar."
+
+func mining_hit_matches(hit:Dictionary,cell:Vector3i) -> bool:
+	if hit.is_empty() or not is_instance_valid(hit.get("collider")):return false
+	var collider:Object=hit.collider
+	if collider==goblin or collider.has_meta("lan_peer") or collider.has_meta("sapling_cell") or collider.has_meta("crop_cell") or collider.has_meta("creature_id"):return false
+	var point:Vector3=hit.position-hit.normal*.015
+	return Vector3i(floori(point.x),floori(point.y),floori(point.z))==cell
+
+func mining_rebuild_gap(cell:Vector3i,kind:int,hit:Dictionary={}) -> bool:
+	if Time.get_ticks_msec()-mining_rebuild_ms>MINING_RAY_GRACE_MS or block_at(cell)!=kind:return false
+	var origin:=camera.global_position
+	var forward:Vector3=-camera.global_transform.basis.z
+	var intersection:Variant=AABB(Vector3(cell),Vector3.ONE).intersects_segment(origin,origin+forward*5.0)
+	if not intersection is Vector3:return false
+	if hit.is_empty() or not is_instance_valid(hit.get("collider")):return true
+	# A real ray may pass momentarily through the replaced shape and hit
+	# something BEHIND it; never delay an actual nearer/different aim.
+	var point:Vector3=hit.position
+	var toward:=point-origin
+	return toward.length()>.01 and toward.normalized().dot(forward)>.999 and toward.length()>origin.distance_to(intersection)+.05
+
+func mining_emit_confirmed(pending:Dictionary) -> void:
+	var cell:Vector3i=pending["cell"]
 	var tool:=int(pending["tool"])
-	var pending_kind:=int(pending["kind"])
-	var block_changed: bool=block_at(cell)!=pending_kind
-	# The reliable block commit can arrive before the reliable tool sync. Do not
-	# start a second ticket with the old tool, especially when its last use broke.
-	var tool_changed: bool=tool==0 or tool_remaining(tool)!=int(pending["uses"]) or stock(tool)!=int(pending["count"])
-	if block_changed and tool_changed:
-		# Only a confirmed authoritative removal may produce the local burst.
-		if block_at(cell)==AIR:
-			emit_mining_debris(cell,int(pending["kind"]),pending.get("normal",Vector3.UP))
-			if not LAN_SESSION.mining_yields(int(pending["kind"]),tool):
-				hit_text="LAN: quebrou "+item_name(int(pending["kind"])).to_lower()+". Sem material: use uma picareta."
-		mining_finish_pending.clear()
-		reset_mining_retry()
-		return true
+	if block_at(cell)==AIR:
+		emit_mining_debris(cell,int(pending["kind"]),pending.get("normal",Vector3.UP))
+		if not LAN_SESSION.mining_yields(int(pending["kind"]),tool):
+			hit_text="LAN: quebrou "+item_name(int(pending["kind"])).to_lower()+". Sem material: use uma picareta."
+
+func confirm_mining_finish(dt:float,held:bool=false,hit:Dictionary={}) -> bool:
+	if mining_finish_pending.is_empty():return true
+	var pending:Dictionary=mining_finish_pending
+	var cell:Vector3i=pending["cell"]
+	var tool:=int(pending["tool"])
+	var kind:=int(pending["kind"])
+	var token:=int(pending.get("token",0))
+	var block_changed:bool=block_at(cell)!=kind
+	var tool_changed:bool=tool==0 or tool_remaining(tool)!=int(pending["uses"]) or stock(tool)!=int(pending["count"])
+	if token>0 and is_instance_valid(lan) and lan.has_method("mining_feedback_for"):
+		var feedback:Dictionary=lan.call("mining_feedback_for",token)
+		var status:=str(feedback.get("status",""))
+		# A DONE acknowledgement follows the reliable block and tool commits.
+		# It distinguishes our own break from another player's identical edit.
+		if status=="done":
+			mining_emit_confirmed(pending)
+			mining_finish_pending.clear()
+			reset_mining_retry()
+			return true
+		if status=="cancelled":
+			mining_finish_pending.clear()
+			return true
+		if status=="changed" and block_changed:
+			mining_finish_pending.clear()
+			reset_mining_retry()
+			return true
+		if status=="denied" or status=="changed":
+			# A changed block can be received a frame after the feedback. The
+			# bounded cooldown prevents a new ticket against a stale collider.
+			mining_finish_pending.clear()
+			mining_retry_target(cell,kind)
+			return false
+		var matches:=held and mining_hold_active and mining_hit_matches(hit,cell)
+		var gap:=held and mining_hold_active and mining_rebuild_gap(cell,kind,hit)
+		if not matches and not gap and not bool(pending.get("cancel_sent",false)):
+			pending["cancel_sent"]=true
+			lan.call("request_mining_cancel",token)
+		if status=="early" and Time.get_ticks_msec()<int(feedback.get("ready_at",0)) and not bool(pending.get("cancel_sent",false)):
+			# The explicit host deadline bounds waiting even for a slow hand
+			# ticket; do not spend the lost-reply timeout while it is known live.
+			pending["elapsed"]=0.0
+		if status=="early" and matches and not bool(pending.get("cancel_sent",false)) and Time.get_ticks_msec()>=int(feedback.get("ready_at",0)):
+			var retries:=int(pending.get("retries",0))
+			if retries<MINING_SAME_TICKET_RETRIES:
+				pending["retries"]=retries+1
+				pending["elapsed"]=0.0
+				# Same live server ticket, never start another timer or spend
+				# anything until it confirms the original FINISH.
+				lan.call("request_mining_finish",cell,tool,token)
+			else:
+				lan.call("request_mining_cancel",token)
+				mining_finish_pending.clear()
+				mining_retry_target(cell,kind)
+				return false
+	else:
+		# Compatibility for isolated recording test façades; real peers use
+		# the serial acknowledgement above.
+		if block_changed and tool_changed:
+			mining_emit_confirmed(pending)
+			mining_finish_pending.clear()
+			reset_mining_retry()
+			return true
 	pending["elapsed"]=float(pending["elapsed"])+maxf(0.0,dt)
 	if pending["elapsed"]>=MINING_CONFIRM_TIMEOUT:
+		if token>0 and is_instance_valid(lan):lan.call("request_mining_cancel",token)
 		mining_finish_pending.clear()
-		if mining_hold_active:
-			# The host may have rejected the ticket, or another player may have
-			# broken the target without spending our tool. Leave the gesture armed.
-			if mining_retry_cell!=cell or mining_retry_kind!=pending_kind:
-				mining_retry_count=0
-			mining_retry_cell=cell
-			mining_retry_kind=pending_kind
-			mining_retry_count+=1
-			mining_retry_cooldown=MINING_RETRY_COOLDOWN
-			cancel_mining(false)
-			hit_text="LAN: tentando novamente." if mining_retry_count<2 else "LAN: mire outro bloco para continuar."
-		else:
-			cancel_mining()
+		mining_retry_target(cell,kind)
 	return false
 
 func mining_ray() -> Dictionary:
@@ -9138,11 +9418,14 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		cancel_mining()
 		confirm_mining_finish(dt)
 		return
-	if not confirm_mining_finish(dt) or not mining_hold_active: return
+	if not confirm_mining_finish(dt,held,hit) or not mining_hold_active:return
 	mining_retry_cooldown=maxf(0.0,mining_retry_cooldown-maxf(0.0,dt))
 	if hit.is_empty():
-		# Keep this gesture armed through empty sky; there is no active ticket.
-		if mining_kind!=AIR: cancel_mining(false)
+		# Pause only a recently rebuilt collider while our real aim still
+		# intersects the unchanged logical target; no progress during a gap.
+		if mining_kind!=AIR:
+			mining_gap_elapsed+=maxf(0.0,dt)
+			if mining_gap_elapsed>float(MINING_RAY_GRACE_MS)*.001 or not mining_rebuild_gap(mining_cell,mining_kind):cancel_mining(false)
 		return
 	if not is_instance_valid(hit.get("collider")) or hit.collider==goblin or hit.collider.has_meta("lan_peer") or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id"):
 		# Another actor can cross the ray during a held mining gesture; only
@@ -9155,6 +9438,9 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 	var cell:=Vector3i(floori(point.x),floori(point.y),floori(point.z))
 	var kind:=block_at(cell)
 	if mining_kind!=AIR and (mining_cell!=cell or kind!=mining_kind):
+		if mining_cell!=cell and mining_rebuild_gap(mining_cell,mining_kind,hit):
+			mining_gap_elapsed+=maxf(0.0,dt)
+			if mining_gap_elapsed<=float(MINING_RAY_GRACE_MS)*.001:return
 		# Never carry progress or the previous host ticket to another target.
 		cancel_mining(false)
 	if mining_kind==AIR:
@@ -9168,14 +9454,30 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 	if not mining_target_allowed(cell,kind):
 		cancel_mining(false)
 		return
+	mining_gap_elapsed=0.0
 	mining_elapsed+=dt
 	var duration:=mining_seconds(mining_kind,mining_item)
-	if lan_mode: duration=LAN_SESSION.mining_duration(mining_kind,mining_network_tool)+.12 # host verifies its own elapsed time
+	if lan_mode:duration=LAN_SESSION.mining_duration(mining_kind,mining_network_tool)+.12
+	if mining_network_token>0 and is_instance_valid(lan):
+		var feedback:Dictionary=lan.call("mining_feedback_for",mining_network_token)
+		var status:=str(feedback.get("status",""))
+		if status in ["denied","changed","cancelled"] or (status in ["","pending"] and mining_elapsed>maxf(duration,MINING_CONFIRM_TIMEOUT)):
+			mining_retry_target(mining_cell,mining_kind)
+			return
+		# Local physics may catch up faster than wall time during a mesh
+		# rebuild. Only finish after the host has acknowledged BEGIN and
+		# its measured duration has safely elapsed.
+		if status not in ["begun","early"] or Time.get_ticks_msec()<int(feedback.get("ready_at",0)):
+			var ratio:=minf(.99,mining_elapsed/duration)
+			update_mining_crack(ratio,hit.position,hit.normal)
+			hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*ratio)]
+			return
 	if mining_elapsed>=duration:
 		if lan_mode:
 			if is_instance_valid(lan):
-				mining_finish_pending={"cell":mining_cell,"kind":mining_kind,"tool":mining_network_tool,"uses":tool_remaining(mining_network_tool),"count":stock(mining_network_tool),"elapsed":0.0,"normal":hit.normal}
-				lan.call("request_mining_finish",mining_cell,mining_network_tool)
+				mining_finish_pending={"cell":mining_cell,"kind":mining_kind,"tool":mining_network_tool,"uses":tool_remaining(mining_network_tool),"count":stock(mining_network_tool),"elapsed":0.0,"normal":hit.normal,"token":mining_network_token,"retries":0}
+				if mining_network_token>0:lan.call("request_mining_finish",mining_cell,mining_network_tool,mining_network_token)
+				else:lan.call("request_mining_finish",mining_cell,mining_network_tool)
 			else: mining_hold_active=false
 			mining_kind=AIR
 			mining_elapsed=0.0
@@ -9480,7 +9782,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.82 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.83 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
