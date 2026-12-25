@@ -1232,12 +1232,23 @@ func _commit_structure_rows(rows: Array,id: int,kind: int,delta: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _structure_sync(rows: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
+	var door_bases: Dictionary={}
+	var door_cells: Dictionary={}
 	for row in rows:
 		var cell:Vector3i=row[0]
-		game.changes[cell]=int(row[1])
+		var next:=int(row[1])
+		var old:int=game.block_at(cell)
+		if old in [24,25,33,34] or next in [24,25,33,34]:
+			var base:=cell-Vector3i.UP if old in [33,34] or next in [33,34] else cell
+			door_bases[base]=true
+			door_cells[cell]=true
+		game.changes[cell]=next
 		_set_turn(cell,int(row[2]))
-		if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,int(row[1]))
-	for row in rows: game.rebuild_around(row[0])
+		if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,next)
+	for row in rows:
+		if not door_cells.has(row[0]) or not game.has_method("rebuild_door_neighborhood"): game.rebuild_around(row[0])
+	if game.has_method("rebuild_door_neighborhood"):
+		for base: Vector3i in door_bases: game.rebuild_door_neighborhood(base)
 	game.hud_update()
 
 func request_chest_view(cell: Vector3i,opened: bool) -> void:
