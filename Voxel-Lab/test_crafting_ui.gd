@@ -183,7 +183,7 @@ func _run() -> void:
 	root.add_child(game)
 	await process_frame
 	await physics_frame
-	for kind in [3,5,6,10,11,36,40,43,59]: game.call("change_stock",kind,200)
+	for kind in [3,5,6,10,11,36,40,43,59,66]: game.call("change_stock",kind,200)
 	await check_recipe("Areia de pedra",[3,0,0,0],46,2)
 	await check_recipe("Tábuas 2x2",[5,0,0,0],10,4)
 	await check_recipe("Gravetos 2x2 esquerda",[10,0,10,0],11,4)
@@ -227,6 +227,8 @@ func _run() -> void:
 	await check_recipe("Bloco de palha",[59,59,59,59,59,59,59,59,59],65,1)
 	game.call("change_stock",65,2)
 	await check_recipe("Cama de palha",[65,65,65,10,10,10,0,0,0],37,1)
+	await check_recipe("Cama de couro superior",[66,66,66,10,10,10,0,0,0],37,1)
+	await check_recipe("Cama de couro inferior",[0,0,0,66,66,66,10,10,10],37,1)
 	for mat: int in [10,3]:
 		var suffix: String="madeira" if mat==10 else "pedra"
 		var pick:=17 if mat==10 else 18
