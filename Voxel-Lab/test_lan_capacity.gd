@@ -185,29 +185,36 @@ func run() -> void:
 	for guest in guests:
 		if not check(guest.game.changes.get(mine)==0,"edit synchronized to all eight peers"): return
 	# Shared construction: resource use is validated by the host for all peers.
-	if not check(host_lan._stock_add(zico_id,10,5) and host_lan._stock_add(zico_id,11,3),"fixture resources"): return
+	if not check(host_lan._stock_add(zico_id,10,5) and host_lan._stock_add(zico_id,11,4) and host_lan._stock_add(zico_id,36,1) and host_lan._stock_add(zico_id,40,1),"fixture resources"): return
 	host_lan._send_stock(zico_id)
 	await create_timer(.15).timeout
 	first.request_craft([10,11,10,10,11,10,0,0,0])
 	await create_timer(.25).timeout
 	if not check(int(first.game.inventory.get(26,0))==3,"fence craft host accepted"): return
+	var old_torch_inventory: Dictionary=host_lan.inventories[zico_id].duplicate(true)
 	first.request_craft([10,11,0,0])
 	await create_timer(.25).timeout
-	if not check(int(first.game.inventory.get(32,0))==4,"torch craft host accepted"): return
+	if not check(host_lan.inventories[zico_id]==old_torch_inventory and int(first.game.inventory.get(32,0))==0,"plank torch recipe rejected without stock change"): return
+	first.request_craft([36,11,0,0])
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(32,0))==4 and not first.game.inventory.has(36),"charcoal torch craft host accepted"): return
+	first.request_craft([40,11,0,0])
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(32,0))==8 and not first.game.inventory.has(40),"mineral coal torch craft host accepted"): return
 	var fence:=Vector3i(2,1,2)
 	var torch:=Vector3i(3,1,2)
 	first.request_block(true,fence,26)
 	await create_timer(.25).timeout
 	first.request_block(true,torch,32)
 	await create_timer(.25).timeout
-	if not check(first.game.inventory.get(26)==2 and first.game.inventory.get(32)==3,"construction deducts exact stock"): return
+	if not check(first.game.inventory.get(26)==2 and first.game.inventory.get(32)==7,"construction deducts exact stock"): return
 	for guest in guests:
 		if not check(guest.game.changes.get(fence)==26 and guest.game.changes.get(torch)==32 and guest.game.torch_cells.has(torch),"fence and torch synchronized to all"): return
 	if not check(host.torch_cells.has(torch),"shared torch host registered"): return
 	first.request_block(false,torch,32)
 	await create_timer(.25).timeout
 	await collect_near(first,torch)
-	if not check(first.game.inventory.get(32)==4 and not host.torch_cells.has(torch),"torch removes and returns exactly one"): return
+	if not check(first.game.inventory.get(32)==8 and not host.torch_cells.has(torch),"torch removes and returns exactly one"): return
 	for guest in guests:
 		if not check(not guest.game.torch_cells.has(torch) and guest.game.changes.get(torch)==0,"shared extinguish synchronized"): return
 	first.request_block(true,torch,32)
