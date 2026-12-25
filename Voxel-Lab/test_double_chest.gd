@@ -47,7 +47,7 @@ func run()->void:
 		var room:int=game.inventory_room(5)
 		for i in range(ceili(float(room)/64.0)):
 			check(game.chest_transfer(b,5,false,64)>0,"withdraw from either half")
-		check(game.chest_transfer(b,5,false,64)==0 and total()+game.stock(5)==3585 and game.inventory_occupied()==20,"backpack cap and exact conservation")
+		check(game.chest_transfer(b,5,false,64)==0 and total()+game.stock(5)==3585 and game.inventory_occupied()==20 and game.inventory_room(5)==0,"backpack cap and exact conservation")
 		# Reset the test fixture only, after conserving all 3585 items.
 		game.chest_contents.erase(a);game.chest_contents.erase(b)
 		game.change_stock(5,-game.stock(5))

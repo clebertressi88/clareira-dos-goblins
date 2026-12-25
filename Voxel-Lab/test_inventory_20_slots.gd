@@ -68,9 +68,12 @@ func layout_test()->void:
 	check(game.inventory_page==0 and last_kind in visible_kinds(),"legacy hidden stock recoverable via search")
 	var target:Control=game.inventory_items.get_child(0)
 	var target_kind:int=target.get_child(0).inventory_id
-	game.slot_items[0]=game.ITEM_IRON_WATER_BUCKET # zero stock, valid LAN slot id
+	var slots_before:Array=game.slot_items.duplicate()
 	await click(target,MOUSE_BUTTON_RIGHT,true)
-	check(game.slot_items[0]==target_kind,"Shift+right from old excess searchable stock")
+	check(game.slot_items==slots_before,"Shift+right does not overwrite a full physical hotbar")
+	check(game.assign_slot(1,target_kind),"explicit swap from old excess searchable stock")
+	if game.lan_mode:check(await until(func():return not game.lan.hotbar_pending),"swap acknowledged")
+	check(game.slot_items[0]==target_kind,"legacy overflow remains recoverable by physical swap")
 	check(game.stock(target_kind)==before[target_kind],"shortcut does not consume stock")
 	game.inventory_search.text=""
 	game._inventory_search_changed("")

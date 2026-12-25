@@ -29,7 +29,7 @@ func run() -> void:
 	g.player.rotation=Vector3.ZERO
 	g.camera.rotation=Vector3.ZERO
 	g.grant_tool(g.ITEM_WOOD_PICK,1)
-	g.slot_items[0]=g.ITEM_WOOD_PICK
+	g.assign_slot(1,g.ITEM_WOOD_PICK)
 	g.selected=1
 	await settle()
 	var stock: int=g.stock(g.STONE)
@@ -54,6 +54,7 @@ func run() -> void:
 		if not check(g.player_dig_block(third)==kind and ground_count(g,kind)==prior and g.stock(kind)==ore_stock,"bare-hand ore yields no material"): return
 		g.changes[third]=kind
 		g.grant_tool(g.ITEM_WOOD_PICK,1)
+		if not check(g.assign_slot(1,g.ITEM_WOOD_PICK),"move fresh pick to physical slot"):return
 		if not check(g.player_dig_block(third)==kind and ground_count(g,kind)==prior+1,"valid pick yields ore"): return
 		g.wear_tool(g.ITEM_WOOD_PICK)
 	print("ROCK MINING SOLO OK: unchanged pickaxe speeds, hand 5.1s, no loot with bare/broken tool, debris and ore rules")

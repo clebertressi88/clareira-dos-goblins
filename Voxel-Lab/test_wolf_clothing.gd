@@ -53,7 +53,7 @@ func run()->void:
 	prior=g.next_apple_id
 	check(creature.hurt_creature_by_mob(id,70) and not creature.hurt_creature_by_mob(id,70) and int(g.drop_kinds[prior])==67,"goblin lethal drop once")
 	g.change_stock(67,62)
-	g.change_stock(g.GRASS,1216)
+	g.change_stock(g.GRASS,1600)
 	g.apple_drops[prior]=g.player.position
 	g.drop_pickup_delay[prior]=0.0
 	g.update_apples(0.0)
@@ -65,7 +65,7 @@ func run()->void:
 	g.update_apples(0.0)
 	check(g.stock(67)==64 and g.apple_drops.has(prior),"full backpack leaves physical drop intact")
 	g.remove_drop(prior)
-	g.change_stock(g.GRASS,-1216)
+	g.change_stock(g.GRASS,-1600)
 	g.change_stock(67,-51)
 	g.craft_at_bench=true
 	for k:int in WOLF.ITEMS:

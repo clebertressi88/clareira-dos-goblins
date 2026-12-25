@@ -160,6 +160,16 @@ jobs:
           if ($extra -notmatch 'MINING VISUAL OK') { throw 'Falhou: test_mining_visual.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mining_hold.gd' (Join-Path $testRoot 'test_mining_hold')
           if ($extra -notmatch 'MINING HOLD SOLO OK' -or $extra -notmatch 'MINING HOLD LAN OK') { throw 'Falhou: test_mining_hold.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_mining_break_lan.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'mining-break-host')
+          Start-Sleep -Seconds 5
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_mining_break_lan.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'mining-break-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'MINING BREAK LAN HOST OK' -or $g -notmatch 'MINING BREAK LAN GUEST OK') { throw 'Mineracao continua apos quebra real da ferramenta falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
           foreach ($testName in @('test_mining_ack','test_mining_ack_delayed')) {
             $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://$testName.gd -- --lan-host 127.0.0.1" (Join-Path $testRoot "$testName-host")
             Start-Sleep -Seconds 2

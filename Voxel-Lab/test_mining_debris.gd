@@ -42,7 +42,7 @@ func run() -> void:
 	game.player.rotation=Vector3.ZERO
 	game.camera.rotation=Vector3.ZERO
 	game.grant_tool(game.ITEM_WOOD_AXE,4)
-	game.slot_items[0]=game.ITEM_WOOD_AXE
+	game.assign_slot(1,game.ITEM_WOOD_AXE)
 	game.selected=1
 	await settle()
 	var hit: Dictionary=game.mining_ray()

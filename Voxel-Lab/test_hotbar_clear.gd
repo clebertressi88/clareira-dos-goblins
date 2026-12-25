@@ -31,23 +31,31 @@ func stock_snapshot()->Dictionary:
 	for kind:int in game.inventory_kinds():out[kind]=game.stock(kind)
 	return out
 func edit_test()->void:
-	game.slot_items.assign([1,2,3,5,6,10])
+	var kinds:=[1,2,3,5,6,10]
+	for i in range(6):
+		check(game.assign_slot(i+1,kinds[i]),"assign actual stack "+str(i))
+		if game.lan_mode:check(await until(func():return not game.lan.hotbar_pending),"host acknowledges stack")
 	game.selected=6;game.hud_update()
 	var before:=stock_snapshot()
 	check(game.slot_items.count(0)==0,"all six assigned")
 	game.set_inventory(true)
 	await process_frame;await process_frame
 	await move(hotpos(6));await mouse(MOUSE_BUTTON_RIGHT,true);await mouse(MOUSE_BUTTON_RIGHT,false)
+	if game.lan_mode:check(await until(func():return not game.lan.hotbar_pending),"clear acknowledged")
 	check(game.slot_items[5]==0 and game.selected==6 and game.selected_material()==0,"right click selected empty hand")
 	check(stock_snapshot()==before and not game.drop_selected(),"clear does not debit or drop")
-	check(game._hotbar_quick_assign(10) and game.slot_items[5]==10,"reassign cleared slot")
+	check(game._hotbar_quick_assign(10),"reassign cleared slot")
+	if game.lan_mode:check(await until(func():return not game.lan.hotbar_pending),"reassign acknowledged")
+	check(game.slot_items[5]==10,"physical stack returned")
 	# Real hotbar-origin drag to occupied player inventory tile.
+	game.selected=4;game.hud_update()
 	var from:=hotpos(4)
 	await move(from);await mouse(MOUSE_BUTTON_LEFT,true);await move(from+Vector2(20,0),true)
 	var data:Variant=root.gui_get_drag_data()
 	check(data is Dictionary and data.get("hotbar_slot")==4,"actual hotbar drag starts")
 	var target:Control=game.inventory_items.get_child(0)
 	await move(target.get_global_rect().get_center(),true);await mouse(MOUSE_BUTTON_LEFT,false)
+	if game.lan_mode:check(await until(func():return not game.lan.hotbar_pending),"drag acknowledged")
 	check(game.slot_items[3]==0 and game.selected_material()==0,"drop back clears fourth slot")
 	check(stock_snapshot()==before,"hotbar drag preserves inventory")
 	game.set_inventory(false)

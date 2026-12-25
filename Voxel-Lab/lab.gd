@@ -230,6 +230,7 @@ var mining_kind:=0
 # completed block; a new cell always starts a new independent timing ticket.
 var mining_hold_active:=false
 var mining_hold_item:=0
+var mining_hold_slot:=0
 var mining_finish_pending: Dictionary={}
 const MINING_CONFIRM_TIMEOUT:=3.0
 const MINING_RETRY_COOLDOWN:=.35
@@ -1221,6 +1222,7 @@ func wear_tool(kind: int) -> void:
 
 func drop_selected() -> bool:
 	var kind:=selected_material()
+	if mining_hold_active or mining_kind!=AIR:cancel_mining()
 	if stock(kind)<=0: return false
 	if lan_mode:
 		if not is_instance_valid(lan) or not lan.ready_for_play: return false
@@ -10760,6 +10762,7 @@ func reset_mining_retry() -> void:
 func arm_mining_hold() -> void:
 	mining_hold_active=true
 	mining_hold_item=selected_material()
+	mining_hold_slot=selected
 	reset_mining_retry()
 
 func start_mining(p: Vector3i) -> bool:
@@ -10804,6 +10807,7 @@ func cancel_mining(end_hold: bool=true) -> void:
 	mining_elapsed=0.0
 	if end_hold:
 		mining_hold_active=false
+		mining_hold_slot=0
 		reset_mining_retry()
 		# Menus/release must cancel a still-live early FINISH ticket immediately.
 		# Keep pending confirmation until the host tells us whether it already
@@ -10859,6 +10863,16 @@ func mining_emit_confirmed(pending:Dictionary) -> void:
 		if not LAN_SESSION.mining_yields(int(pending["kind"]),tool):
 			hit_text="LAN: quebrou "+item_name(int(pending["kind"])).to_lower()+". Sem material: use uma picareta."
 
+# A tool disappearing due to the pending mine's last use is not a user
+# selection change. Wait for the authoritative DONE, then continue bare-handed
+# in the same physical slot; dropping/selecting another slot still cancels.
+func mining_pending_break_candidate()->bool:
+	return mining_hold_active and selected==mining_hold_slot and selected_material()==AIR and int(mining_finish_pending.get("tool",0))==mining_hold_item and mining_hold_item in LAN_SESSION.STORE.MINING_TOOL_IDS and int(mining_finish_pending.get("uses",0))==1
+
+func mining_adopt_confirmed_break(pending:Dictionary)->void:
+	if mining_hold_active and selected==mining_hold_slot and selected_material()==AIR and int(pending.get("tool",0))==mining_hold_item and mining_hold_item in LAN_SESSION.STORE.MINING_TOOL_IDS and int(pending.get("uses",0))==1 and stock(mining_hold_item)==int(pending.get("count",0))-1:
+		mining_hold_item=AIR
+
 func confirm_mining_finish(dt:float,held:bool=false,hit:Dictionary={}) -> bool:
 	if mining_finish_pending.is_empty():return true
 	var pending:Dictionary=mining_finish_pending
@@ -10874,6 +10888,7 @@ func confirm_mining_finish(dt:float,held:bool=false,hit:Dictionary={}) -> bool:
 		# A DONE acknowledgement follows the reliable block and tool commits.
 		# It distinguishes our own break from another player's identical edit.
 		if status=="done":
+			mining_adopt_confirmed_break(pending)
 			mining_emit_confirmed(pending)
 			mining_finish_pending.clear()
 			reset_mining_retry()
@@ -10917,6 +10932,7 @@ func confirm_mining_finish(dt:float,held:bool=false,hit:Dictionary={}) -> bool:
 		# Compatibility for isolated recording test façades; real peers use
 		# the serial acknowledgement above.
 		if block_changed and tool_changed:
+			mining_adopt_confirmed_break(pending)
 			mining_emit_confirmed(pending)
 			mining_finish_pending.clear()
 			reset_mining_retry()
@@ -10940,11 +10956,15 @@ func advance_mining(dt: float) -> void:
 	step_mining_hold(dt,held,mining_ray() if held and mining_hold_active else {})
 
 func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
-	if not held or selected_material()!=mining_hold_item:
+	if not held or selected!=mining_hold_slot or (selected_material()!=mining_hold_item and not mining_pending_break_candidate()):
 		cancel_mining()
 		confirm_mining_finish(dt)
 		return
 	if not confirm_mining_finish(dt,held,hit) or not mining_hold_active:return
+	# Denied/cancelled/changed tickets never enable the new hand tool.
+	if selected!=mining_hold_slot or selected_material()!=mining_hold_item:
+		cancel_mining()
+		return
 	mining_retry_cooldown=maxf(0.0,mining_retry_cooldown-maxf(0.0,dt))
 	if hit.is_empty():
 		# Pause only a recently rebuilt collider while our real aim still
@@ -11013,7 +11033,11 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		if result!=AIR:
 			emit_mining_debris(mining_cell,mining_kind,hit.normal)
 			hit_text="Quebrou "+item_name(result).to_lower()+ (". Recolha no chão." if LAN_SESSION.mining_yields(result,mining_item if tool_remaining(mining_item)>0 else 0) else ". Sem material: use uma picareta.")
-			if mining_item in NEW_TOOLS and mining_item not in GEAR_ITEMS and tool_remaining(mining_item)>0: wear_tool(mining_item)
+			if mining_item in NEW_TOOLS and mining_item not in GEAR_ITEMS and tool_remaining(mining_item)>0:
+				var last_use:=tool_remaining(mining_item)==1
+				wear_tool(mining_item)
+				if last_use and mining_hold_active and selected==mining_hold_slot and selected_material()==AIR:
+					mining_hold_item=AIR
 		# Failed/blocked targets must not keep issuing mining attempts on a held click.
 		cancel_mining(result==AIR)
 	else:

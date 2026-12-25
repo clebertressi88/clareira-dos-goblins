@@ -37,7 +37,7 @@ func run() -> void:
 	game.player.rotation=Vector3.ZERO
 	game.camera.rotation=Vector3.ZERO
 	game.grant_tool(game.ITEM_WOOD_AXE,5)
-	game.slot_items[0]=game.ITEM_WOOD_AXE
+	game.assign_slot(1,game.ITEM_WOOD_AXE)
 	game.selected=1
 	var original_stock:int=game.stock(game.WOOD)
 	var mined_drop_id: int=game.next_apple_id

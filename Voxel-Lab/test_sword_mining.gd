@@ -16,7 +16,11 @@ func run()->void:
 	g.sword_durability.assign([30])
 	g.grant_tool(g.ITEM_STONE_SWORD,90)
 	for kind:int in [g.ITEM_WOOD_SWORD,g.ITEM_STONE_SWORD]:
-		g.slot_items[0]=kind
+		if g.lan_mode:
+			# Intentional forged local sword to test host rejects unsupported mining.
+			g.slot_items[0]=kind
+			g.slot_amounts[0]=1
+		else:g.assign_slot(1,kind)
 		g.selected=1
 		if not check(g.selected_material()==kind and not g.start_mining(p) and g.player_dig_block(p)==g.AIR and g.block_at(p)==g.DIRT,"sword cannot damage dirt"):return
 		if g.lan_mode:
@@ -29,6 +33,7 @@ func run()->void:
 			g.goblin_health=100
 			if not check(g.player_attack_goblin() and g.goblin_health==(75 if kind==g.ITEM_WOOD_SWORD else 65),"sword retains combat"):return
 	g.slot_items[0]=g.AIR
+	g.slot_amounts[0]=0
 	if not check(g.start_mining(p),"empty hand still mines dirt"):return
 	g.cancel_mining()
 	print("SWORD MINING OK ", "HOST" if g.lan_mode else "SOLO")
