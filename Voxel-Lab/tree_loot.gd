@@ -52,6 +52,30 @@ static func valid_rows(rows:Variant,max_records:int=100000) -> bool:
 			unique[p]=true
 	return true
 
+# Dense-tree shape is the accepted canopy at planting time. It is
+# persisted and sent by the host so later edits cannot change regeneration.
+static func valid_dense_canopy(origin:Vector2i,base:int,rows:Variant)->bool:
+	if not rows is Array or rows.size()>80 or base<=-12 or base>=18:return false
+	var top:=base+2+absi(hash(origin))%3
+	var seen:Dictionary={}
+	for row in rows:
+		if not row is Array or row.size()!=3 or not whole(row[0],origin.x-2,origin.x+2) or not whole(row[1],top-1,top+1) or not whole(row[2],origin.y-2,origin.y+2):return false
+		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		var edge:=absi(p.x-origin.x)+absi(p.z-origin.y)+absi(p.y-top)
+		if edge>3 or (edge==3 and absi(hash(p))%5==0) or (p.x==origin.x and p.z==origin.y and p.y<=top) or seen.has(p):return false
+		seen[p]=true
+	return true
+
+static func encode_canopy(cells:Array[Vector3i])->Array:
+	var rows:Array=[]
+	for p:Vector3i in cells:rows.append([p.x,p.y,p.z])
+	return rows
+
+static func decode_canopy(rows:Array)->Array[Vector3i]:
+	var cells:Array[Vector3i]=[]
+	for row:Array in rows:cells.append(Vector3i(int(row[0]),int(row[1]),int(row[2])))
+	return cells
+
 static func encode(records:Dictionary) -> Array:
 	var rows:Array=[]
 	for origin:Vector2i in records:

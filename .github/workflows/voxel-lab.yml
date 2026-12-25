@@ -473,6 +473,8 @@ jobs:
           if ($extra -notmatch 'QDROP LAN OK') { throw 'Q drop LAN falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_sapling_plant.gd' (Join-Path $testRoot 'sapling-plant')
           if ($extra -notmatch 'LAN SAPLING PLANT OK') { throw 'Plantio LAN falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_adjacent_saplings.gd' (Join-Path $testRoot 'adjacent-saplings')
+          if ($extra -notmatch 'ADJACENT TREE SOLO OK' -or $extra -notmatch 'ADJACENT TREE LAN OK') { throw 'Arvores adjacentes falharam.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_double_chest.gd' (Join-Path $testRoot 'double-chest-solo')
           if ($extra -notmatch 'DOUBLE CHEST SOLO errors=0') { throw 'Bau duplo solo falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_lan.gd' (Join-Path $testRoot 'bed-hay-solo')

@@ -44,7 +44,8 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	for key in ["plantings","planted","structure_orientation","crops","chest_contents","furnace_states"]:
 		for row in data.get(key,[]):
 			var expected:=3 if key=="planted" else 4
-			if not row is Array or (row.size()!=expected and not (key=="crops" and row.size()==5)) or not valid_xyz(row): return false
+			if not row is Array or (row.size()!=expected and not (key=="crops" and row.size()==5) and not (key=="planted" and row.size()==4)) or not valid_xyz(row): return false
+			if key=="planted" and row.size()==4 and not TREE_LOOT.valid_dense_canopy(Vector2i(int(row[0]),int(row[2])),int(row[1]),row[3]):return false
 			if key=="crops" and row.size()==5 and (not whole(row[4],1,62) or int(row[4]) not in [44,58,60]): return false
 			if key=="chest_contents" and not row[3] is Dictionary: return false
 			if key=="furnace_states" and not row[3] is Dictionary: return false

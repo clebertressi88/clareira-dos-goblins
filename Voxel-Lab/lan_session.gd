@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 21
+const PROTOCOL := 22
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -2573,16 +2573,17 @@ func _apply_sapling(id:int,planting:bool,cell:Vector3i) -> void:
 		_send_sapling(cell,-1.0)
 		_spawn_ground_materials(cell,[9])
 
-func _send_sapling(cell:Vector3i,state:float) -> void:
-	_sapling_state(cell,state)
+func _send_sapling(cell:Vector3i,state:float,shape:Array=[]) -> void:
+	_sapling_state(cell,state,shape)
 	for peer:int in participants:
-		if peer!=1: _sapling_state.rpc_id(peer,cell,state)
+		if peer!=1:_sapling_state.rpc_id(peer,cell,state,shape)
 
 @rpc("authority","call_remote","reliable")
-func _sapling_state(cell:Vector3i,state:float) -> void:
+func _sapling_state(cell:Vector3i,state:float,shape:Array=[]) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
 	if not STORE.valid_cell(cell.x,cell.y,cell.z) or cell.y>=18 or not is_finite(state) or (state<0.0 and state not in [-1.0,-2.0]) or state>25.0: return
-	if game.has_method("lan_apply_sapling_state"): game.lan_apply_sapling_state(cell,state)
+	if state==-2.0 and not STORE.TREE_LOOT.valid_dense_canopy(Vector2i(cell.x,cell.z),cell.y,shape):return
+	if game.has_method("lan_apply_sapling_state"):game.lan_apply_sapling_state(cell,state,shape)
 
 func _advance_saplings(dt:float) -> void:
 	if not hosting or save_failed or not game.has_method("lan_tree_space_free"): return
@@ -2595,13 +2596,14 @@ func _advance_saplings(dt:float) -> void:
 			continue
 		game.plantings[p]=maxf(0.0,float(game.plantings[p])-dt)
 		if float(game.plantings[p])>0.0 or grown>=2 or not game.lan_tree_space_free(p): continue
+		var shape:Array=game.dense_canopy_rows(p)
 		var blocked:=false
-		for cell:Vector3i in game.lan_tree_growth_cells(p):
+		for cell:Vector3i in game.dense_tree_growth_cells(p,shape):
 			if _occupied(cell):
 				blocked=true
 				break
 		if blocked: continue # Never grow solid blocks inside any player.
-		_send_sapling(p,-2.0)
+		_send_sapling(p,-2.0,shape)
 		grown+=1
 
 func request_crop(planting: bool,cell: Vector3i,seed: int=44) -> void:

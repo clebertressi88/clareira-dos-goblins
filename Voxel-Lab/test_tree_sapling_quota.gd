@@ -18,11 +18,14 @@ func owned(game:Node,origin:Vector2i)->Array[Vector3i]:
 func fell(game:Node,origin:Vector2i)->bool:
 	var leaves:=owned(game,origin)
 	var selected:Dictionary=game.tree_sapling_selection(origin)
-	var expected:int=selected["sites"].size()
-	if not check(expected>=1 and expected<=3,"quota 1..3 "+str(origin)): return false
+	var total:int=selected["sites"].size()
+	if not check(total>=1 and total<=3,"quota 1..3 "+str(origin)):return false
+	var expected:=0
 	var apples:=0
 	for p:Vector3i in leaves:
-		if absi(hash(p))%18==0: apples+=1
+		if game.lan_leaf_supported(p,origin):continue
+		if p in selected["sites"]:expected+=1
+		if absi(hash(p))%18==0:apples+=1
 	var before:=count_kind(game,game.ITEM_SAPLING)
 	var fruit_before:=count_kind(game,game.ITEM_APPLE)
 	var start:Vector3i=game.tree_records[origin]["trunks"][0]
@@ -51,7 +54,11 @@ func run()->void:
 		if not check(game.leaf_tree_owner[p]==a and p not in bb["sites"],"shared canopy ownership A"): return
 	for p:Vector3i in bb["sites"]:
 		if not check(game.leaf_tree_owner[p]==b,"shared canopy ownership B"): return
-	if not fell(game,a) or not fell(game,b): return
+	var pair_before:=count_kind(game,game.ITEM_SAPLING)
+	var pair_expected:int=aa["sites"].size()+bb["sites"].size()
+	if not fell(game,a) or not fell(game,b):return
+	for i in range(150):game.advance_decay(1.31)
+	if not check(count_kind(game,game.ITEM_SAPLING)-pair_before==pair_expected,"shared canopy exact total quota after final support dies"):return
 	# A partially harvested and replaced leaf retains the original entitlement.
 	var origin:=Vector2i(8,6)
 	var selection:Dictionary=game.tree_sapling_selection(origin).duplicate(true)

@@ -339,9 +339,9 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 		seen[p]=true
 	seen.clear()
 	for row in planted:
-		if not row is Array or row.size()!=3 or not valid_cell(row[0],row[1],row[2]) or int(row[1])>=18 or not whole(row[0],-99998,99997) or not whole(row[2],-99998,99997): return false
+		if not row is Array or row.size() not in [3,4] or not valid_cell(row[0],row[1],row[2]) or int(row[1])>=18 or not whole(row[0],-99998,99997) or not whole(row[2],-99998,99997): return false
 		var p:=Vector2i(int(row[0]),int(row[2]))
-		if seen.has(p): return false
+		if seen.has(p) or (row.size()==4 and not TREE_LOOT.valid_dense_canopy(p,int(row[1]),row[3])): return false
 		seen[p]=true
 	return true
 

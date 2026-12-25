@@ -410,6 +410,7 @@ var recipe_crafting_row: HBoxContainer
 var recipe_feedback: Label
 var recipe_patterns: Array=[]
 var planted_origins: Dictionary = {}
+var planted_canopies:Dictionary={} # Dense-tree accepted canopy (including shared cells); legacy rows omit it.
 var plantings: Dictionary = {}
 var sapling_nodes: Dictionary = {}
 var sprout_mesh: ArrayMesh
@@ -741,10 +742,52 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 			sapling_tree_sites[pos]={"base":base,"life":life,"sites":TREE_LOOT.select_sites(pos,base,life,leaves)}
 	queue_tree_decay(pos)
 
+# A trunk outranks a generated leaf. Canopy cells shared by planted
+# neighbours have one owner and one loot roll; earlier planted owner wins.
+# A planted canopy outranks a natural leaf, so unloading a natural sector
+# cannot remove a planted wall's shared foliage.
+func add_dense_tree_record(pos:Vector2i,base:int,canopy:Array[Vector3i],fresh:bool)->void:
+	var tall:=3+absi(hash(pos))%3
+	var trunks:Array[Vector3i]=[]
+	var leaves:Array[Vector3i]=[]
+	for y in range(base,base+tall):
+		var p:=Vector3i(pos.x,y,pos.y)
+		feature_blocks[p]=WOOD
+		trunk_tree_owner[p]=pos
+		leaf_tree_owner.erase(p)
+		if fresh and int(changes.get(p,-1))==AIR:changes.erase(p)
+		trunks.append(p)
+	for p:Vector3i in canopy:
+		if trunk_tree_owner.has(p):
+			# On a snapshot the natural tree may have been generated before
+			# replaying historical edits. The saved accepted shape proves the
+			# cell was clear at growth; an existing planted trunk never loses.
+			if fresh or planted_origins.has(trunk_tree_owner[p]):continue
+			trunk_tree_owner.erase(p)
+			feature_blocks.erase(p)
+		var previous:Variant=leaf_tree_owner.get(p)
+		if previous!=null and planted_origins.has(previous) and previous!=pos:continue
+		if feature_blocks.has(p) and previous==null:continue
+		feature_blocks[p]=LEAVES
+		leaf_tree_owner[p]=pos
+		if fresh and previous==null and int(changes.get(p,-1))==AIR:changes.erase(p)
+		leaves.append(p)
+	tree_records[pos]={"trunks":trunks,"leaves":leaves,"base":base}
+	var old:Dictionary=sapling_tree_sites.get(pos,{})
+	if fresh or old.is_empty() or int(old.get("base",-999))!=base or int(old.get("life",0))==0:
+		var life:=mini(2000000000,int(old.get("life",0))+1)
+		sapling_tree_sites[pos]={"base":base,"life":life,"sites":TREE_LOOT.select_sites(pos,base,life,leaves)}
+	queue_tree_decay(pos)
+
 func make_trees() -> void:
 	for pos: Vector2i in [Vector2i(-6,5),Vector2i(8,6),Vector2i(16,0),Vector2i(-20,8),Vector2i(8,-15),Vector2i(-17,-14),Vector2i(18,15),Vector2i(-21,21)]:
 		add_tree(pos)
-	for pos: Vector2i in planted_origins: add_tree(pos,int(planted_origins[pos]))
+	for pos: Vector2i in planted_origins:
+		if planted_canopies.has(pos):
+			var base:=int(planted_origins[pos])
+			lan_prepare_tree_space(Vector3i(pos.x,base,pos.y))
+			add_dense_tree_record(pos,base,planted_canopies[pos],false)
+		else:add_tree(pos,int(planted_origins[pos]))
 
 func is_camp_sector(key: Vector2i) -> bool:
 	if terrain_generation in [4,5]: return false # new world has microvillages, not scattered camps
@@ -866,7 +909,7 @@ func tree_has_live_trunk(pos: Vector2i) -> bool:
 	if not tree_records.has(pos): return false
 	var record: Dictionary=tree_records[pos]
 	for p: Vector3i in record["trunks"]:
-		if trunk_tree_owner.get(p)==pos and block_at(p)==WOOD: return true
+		if trunk_tree_owner.get(p)==pos and not changes.has(p) and block_at(p)==WOOD: return true
 	return false
 
 func remove_tree_record(pos: Vector2i) -> void:
@@ -891,18 +934,26 @@ func queue_tree_decay(pos: Vector2i) -> void:
 
 # LAN edits are authoritative. If a canopy overlaps a living neighbour, its
 # natural leaves belong to the combined canopy until that neighbour is cut too.
-func lan_leaf_supported(p: Vector3i) -> bool:
+func tree_canopy_contains(origin:Vector2i,p:Vector3i)->bool:
+	if planted_canopies.has(origin):return p in planted_canopies[origin]
+	if not tree_records.has(origin):return false
+	var trunks:Array=tree_records[origin]["trunks"]
+	if trunks.is_empty():return false
+	var top:Vector3i=trunks.back()
+	var horizontal:=absi(p.x-origin.x)+absi(p.z-origin.y)
+	var dy:=p.y-top.y
+	var conifer:=terrain_generation in [3,4,5] and not planted_origins.has(origin) and biome_at(origin.x,origin.y)==4
+	if conifer:
+		var radius:=0 if dy==1 else (1 if dy>=-1 else 2)
+		return dy>=-3 and dy<=1 and horizontal<=radius
+	var edge:=horizontal+absi(dy)
+	return absi(dy)<=1 and edge<=3 and not (edge==3 and absi(hash(p))%5==0)
+
+func lan_leaf_supported(p: Vector3i,except:Vector2i=Vector2i(2147483647,2147483647)) -> bool:
 	for x in range(p.x-2,p.x+3):
 		for z in range(p.z-2,p.z+3):
 			var origin:=Vector2i(x,z)
-			if not tree_records.has(origin): continue
-			var trunks: Array=tree_records[origin]["trunks"]
-			if trunks.is_empty(): continue
-			var top: Vector3i=trunks.back()
-			var dy:=absi(p.y-top.y)
-			var edge:=absi(p.x-x)+absi(p.z-z)+dy
-			if dy>1 or edge>3 or (edge==3 and absi(hash(p))%5==0): continue
-			if tree_has_live_trunk(origin): return true
+			if origin!=except and tree_canopy_contains(origin,p) and tree_has_live_trunk(origin):return true
 	return false
 
 func lan_queue_tree_decay_after_edit(cell: Vector3i) -> void:
@@ -915,11 +966,11 @@ func lan_queue_tree_decay_after_edit(cell: Vector3i) -> void:
 	var trunks: Array=tree_records.get(origin,{}).get("trunks",[])
 	if trunks.is_empty(): return
 	var top: Vector3i=trunks.back()
-	for dy in range(-1,2):
+	for dy in range(-3,2):
 		for dx in range(-2,3):
 			for dz in range(-2,3):
 				var leaf:=top+Vector3i(dx,dy,dz)
-				if not leaf_tree_owner.has(leaf) or changes.has(leaf) or decay_marked.has(leaf): continue
+				if not tree_canopy_contains(origin,leaf) or not leaf_tree_owner.has(leaf) or changes.has(leaf) or decay_marked.has(leaf): continue
 				if int(feature_blocks.get(leaf,AIR))!=LEAVES: continue
 				if tree_has_live_trunk(leaf_tree_owner[leaf]): continue
 				decay_marked[leaf]=true
@@ -1757,25 +1808,45 @@ func render_lan_ground_drops() -> void:
 			apple_nodes[id].queue_free()
 			apple_nodes.erase(id)
 
+func generated_tree_cell(p:Vector3i)->bool:
+	if changes.has(p):return false
+	var kind:=block_at(p)
+	return (kind==WOOD and trunk_tree_owner.has(p)) or (kind==LEAVES and leaf_tree_owner.has(p))
+
+func dense_trunk_cells(p:Vector3i)->Array[Vector3i]:
+	var cells:Array[Vector3i]=[]
+	var tall:=3+absi(hash(Vector2i(p.x,p.z)))%3
+	for y in range(tall):cells.append(p+Vector3i.UP*y)
+	return cells
+
 func tree_space_clear(p: Vector3i) -> bool:
-	if p.y>=MAX_Y-6 or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]: return false
-	for y in range(p.y,p.y+7):
-		for dx in range(-2,3):
-			for dz in range(-2,3):
-				if block_at(Vector3i(p.x+dx,y,p.z+dz))!=AIR: return false
+	lan_prepare_tree_space(p)
+	if p.x<MIN_X+2 or p.x>=MAX_X-2 or p.z<MIN_Z+2 or p.z>=MAX_Z-2 or p.y<=MIN_Y or p.y>=MAX_Y-6 or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT] or block_at(p)!=AIR:return false
+	# At sapling height an adjacent wall is forbidden, but adjacent saplings
+	# and natural tree material are not walls. Higher cliffs clip the canopy.
+	for side:Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
+		var cell:=p+side
+		if block_at(cell) not in [AIR,WATER] and not generated_tree_cell(cell):return false
+	for cell:Vector3i in dense_trunk_cells(p):
+		if crop_growth.has(cell) or (plantings.has(cell) and cell!=p) or custom_water_sources.has(cell) or water_target.has(cell):return false
+		if block_at(cell)!=AIR and not (block_at(cell)==LEAVES and generated_tree_cell(cell)):return false
+	return true
+
+func tree_origin_available(p:Vector3i)->bool:
+	var origin:=Vector2i(p.x,p.z)
+	for cell:Vector3i in plantings:
+		if cell.x==p.x and cell.z==p.z:return false
+	var record:Dictionary=tree_records.get(origin,{})
+	for cell:Vector3i in record.get("trunks",[]):
+		if trunk_tree_owner.get(cell)==origin and generated_tree_cell(cell):return false
+	for cell:Vector3i in record.get("leaves",[]):
+		if leaf_tree_owner.get(cell)==origin and generated_tree_cell(cell):return false
 	return true
 
 func plant_sapling(p: Vector3i) -> bool:
-	if sapling_count<=0 or plantings.has(p) or crop_growth.has(p) or not tree_space_clear(p):
-		hit_text="A muda precisa de terra/grama e espaço livre."
+	if sapling_count<=0 or crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p):
+		hit_text="A muda precisa de terra/grama, tronco livre e sem parede ao lado."
 		return false
-	var pos:=Vector2i(p.x,p.z)
-	if planted_origins.has(pos) or tree_records.has(pos):
-		var record: Dictionary=tree_records.get(pos,{})
-		for trunk: Vector3i in record.get("trunks",[]):
-			if solid_at(trunk)==WOOD: return false
-		for leaf: Vector3i in record.get("leaves",[]):
-			if solid_at(leaf)==LEAVES: return false
 	plantings[p]=25.0
 	sapling_count-=1
 	hit_text="Muda plantada!"
@@ -1830,7 +1901,10 @@ func lan_sapling_rows() -> Array:
 	var planted:Array=[]
 	# Preserve installation order to reproduce ownership when old, fully
 	# harvested planted trees overlapped a later life.
-	for pos:Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
+	for pos:Vector2i in planted_origins:
+		var row:Array=[pos.x,planted_origins[pos],pos.y]
+		if planted_canopies.has(pos):row.append(TREE_LOOT.encode_canopy(planted_canopies[pos]))
+		planted.append(row)
 	return [plants,planted]
 
 func lan_prepare_tree_space(p:Vector3i) -> void:
@@ -1853,43 +1927,54 @@ func lan_tree_growth_cells(p:Vector3i) -> Array[Vector3i]:
 				if leaf not in cells: cells.append(leaf)
 	return cells
 
-func lan_tree_space_free(p:Vector3i) -> bool:
-	lan_prepare_tree_space(p)
-	if not tree_space_clear(p): return false
-	for cell:Vector3i in crop_growth:
-		if absi(cell.x-p.x)<=2 and absi(cell.z-p.z)<=2 and cell.y>=p.y and cell.y<p.y+7: return false
-	for cell:Vector3i in plantings:
-		if cell==p: continue
-		if absi(cell.x-p.x)<=4 and absi(cell.z-p.z)<=4 and absi(cell.y-p.y)<7: return false
-	for cell:Vector3i in lan_tree_growth_cells(p):
-		if custom_water_sources.has(cell) or water_target.has(cell): return false
-	return true
-
-func lan_can_plant_sapling(p:Vector3i) -> bool:
-	if p.x<MIN_X+2 or p.x>=MAX_X-2 or p.z<MIN_Z+2 or p.z>=MAX_Z-2 or p.y<=MIN_Y or p.y>=MAX_Y-6: return false
-	if plantings.has(p) or crop_growth.has(p) or not lan_tree_space_free(p): return false
+func dense_canopy_rows(p:Vector3i)->Array:
+	var trunk:=dense_trunk_cells(p)
 	var origin:=Vector2i(p.x,p.z)
-	if not planted_origins.has(origin) and planted_origins.size()+plantings.size()>=LAN_SESSION.STORE.MAX_PLANTED_TREES: return false
-	var record:Dictionary=tree_records.get(origin,{})
-	for cell:Vector3i in record.get("trunks",[]):
-		if trunk_tree_owner.get(cell)==origin and solid_at(cell)==WOOD: return false
-	for cell:Vector3i in record.get("leaves",[]):
-		if leaf_tree_owner.get(cell)==origin and solid_at(cell)==LEAVES: return false
+	var accepted:Array[Vector3i]=[]
+	for cell:Vector3i in lan_tree_growth_cells(p):
+		if cell in trunk or crop_growth.has(cell) or plantings.has(cell) or custom_water_sources.has(cell) or water_target.has(cell):continue
+		var kind:=block_at(cell)
+		if kind==LEAVES and generated_tree_cell(cell):accepted.append(cell)
+		elif kind==AIR:
+			# Do not resurrect a harvested leaf or stem belonging to another
+			# tree merely because a new neighbouring canopy overlaps it.
+			if leaf_tree_owner.has(cell) and leaf_tree_owner[cell]!=origin:continue
+			if trunk_tree_owner.has(cell) and trunk_tree_owner[cell]!=origin:continue
+			accepted.append(cell)
+	return TREE_LOOT.encode_canopy(accepted)
+
+func dense_tree_growth_cells(p:Vector3i,rows:Array)->Array[Vector3i]:
+	var cells:=dense_trunk_cells(p)
+	cells.append_array(TREE_LOOT.decode_canopy(rows))
+	return cells
+
+func lan_tree_space_free(p:Vector3i)->bool:
+	return tree_space_clear(p)
+
+func lan_can_plant_sapling(p:Vector3i)->bool:
+	if crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p):return false
+	var origin:=Vector2i(p.x,p.z)
+	if not planted_origins.has(origin) and planted_origins.size()+plantings.size()>=LAN_SESSION.STORE.MAX_PLANTED_TREES:return false
 	return true
 
-func lan_install_planted_tree(p:Vector3i,clear_old_air:bool) -> void:
+func lan_install_planted_tree(p:Vector3i,clear_old_air:bool,shape:Variant=null) -> void:
 	lan_prepare_tree_space(p)
 	var origin:=Vector2i(p.x,p.z)
 	if tree_records.has(origin): remove_tree_record(origin)
 	planted_origins.erase(origin)
 	planted_origins[origin]=p.y
-	# Host validated free full canopy before growth. On snapshot/restart
-	# recreate that same canonical shape before replaying harvested AIR edits.
-	add_tree(origin,p.y,clear_old_air,true)
+	var cells:=lan_tree_growth_cells(p)
+	if shape is Array:
+		planted_canopies[origin]=TREE_LOOT.decode_canopy(shape)
+		add_dense_tree_record(origin,p.y,planted_canopies[origin],clear_old_air)
+		cells=dense_tree_growth_cells(p,shape)
+	else:
+		planted_canopies.erase(origin)
+		add_tree(origin,p.y,clear_old_air,true)
 	if clear_old_air:
-		if lan_mode: lan_resolve_new_blocks(lan_tree_growth_cells(p),false)
+		if lan_mode:lan_resolve_new_blocks(cells,false)
 		var dirty:Dictionary={}
-		for cell:Vector3i in lan_tree_growth_cells(p):
+		for cell:Vector3i in cells:
 			for offset:Vector3i in [Vector3i.ZERO,Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 				dirty[sector_at(cell+offset)]=true
 		if not stream_job.is_empty() and dirty.has(stream_job["key"]):
@@ -1901,20 +1986,20 @@ func lan_install_planted_tree(p:Vector3i,clear_old_air:bool) -> void:
 
 func lan_apply_planted_rows(rows:Array,plants:Array) -> void:
 	for row in rows:
-		lan_install_planted_tree(Vector3i(int(row[0]),int(row[1]),int(row[2])),false)
+		lan_install_planted_tree(Vector3i(int(row[0]),int(row[1]),int(row[2])),false,row[3] if row.size()==4 else null)
 	plantings.clear()
 	for row in plants:
 		plantings[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
 	lan_render_saplings()
 
-func lan_apply_sapling_state(p:Vector3i,remaining:float) -> void:
+func lan_apply_sapling_state(p:Vector3i,remaining:float,shape:Variant=null) -> void:
 	if remaining<0.0:
 		plantings.erase(p)
 		if sapling_nodes.has(p):
 			sapling_nodes[p].queue_free()
 			sapling_nodes.erase(p)
 		if remaining==-2.0:
-			lan_install_planted_tree(p,true)
+			lan_install_planted_tree(p,true,shape if shape is Array else dense_canopy_rows(p))
 			hit_text="Uma árvore cresceu!"
 	else:
 		plantings[p]=clampf(remaining,0.0,25.0)
@@ -1937,21 +2022,15 @@ func advance_plantings(dt: float) -> void:
 		ensure_sapling_node(p)
 		plantings[p]=maxf(0,float(plantings[p])-dt)
 		if float(plantings[p])>0.0 or not tree_space_clear(p): continue
-		var pos:=Vector2i(p.x,p.z)
-		if tree_records.has(pos):
-			remove_tree_record(pos)
-		planted_origins[pos]=p.y
-		add_tree(pos,p.y,true)
-		var dirty: Dictionary={}
-		var grown: Dictionary=tree_records[pos]
-		for b: Vector3i in grown["trunks"]: dirty[sector_at(b)]=true
-		for b: Vector3i in grown["leaves"]: dirty[sector_at(b)]=true
-		for key: Vector2i in dirty:
-			if chunks.has(key): build_sector(key)
-		plantings.erase(p)
-		sapling_nodes[p].queue_free()
-		sapling_nodes.erase(p)
-		hit_text="Uma árvore cresceu!"
+		var shape:=dense_canopy_rows(p)
+		var occupied:=false
+		if is_instance_valid(player):
+			for cell:Vector3i in dense_tree_growth_cells(p,shape):
+				if LAN_SESSION.player_body_box(player.position).intersects(AABB(Vector3(cell),Vector3.ONE)):
+					occupied=true
+					break
+		if occupied:continue
+		lan_apply_sapling_state(p,-2.0,shape)
 
 # Carrot: tall fern-like compound foliage and exposed orange root shoulder
 # only when harvest-ready. Potato: low branching stems with broad leaves
@@ -2236,7 +2315,7 @@ func advance_decay(dt: float) -> void:
 	decay_marked.erase(p)
 	if not leaf_tree_owner.has(p): return
 	var owner: Vector2i=leaf_tree_owner[p]
-	if tree_has_live_trunk(owner): return
+	if tree_has_live_trunk(owner) or lan_leaf_supported(p):return
 	if not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES:
 		changes[p]=AIR
 		maybe_drop_apple(p)
@@ -3726,7 +3805,7 @@ func player_dig_block(p: Vector3i) -> int:
 		if not changes.has(pos) and trunk_tree_owner.get(pos)==owner and solid_at(pos)==WOOD:
 			stems.append(pos)
 	for pos: Vector3i in record.get("leaves",[]):
-		if not changes.has(pos) and leaf_tree_owner.get(pos)==owner and solid_at(pos)==LEAVES:
+		if not changes.has(pos) and leaf_tree_owner.get(pos)==owner and solid_at(pos)==LEAVES and not lan_leaf_supported(pos,owner):
 			leaves.append(pos)
 	if stems.size()<2: return dig_block(p,true)
 	var pivot:=Vector3(p)+Vector3(.5,0.0,.5)
@@ -3753,6 +3832,7 @@ func player_dig_block(p: Vector3i) -> int:
 		for offset: Vector3i in [Vector3i.ZERO,Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 			dirty[sector_at(pos+offset)]=true
 	for pos: Vector3i in stems:
+		lan_queue_tree_decay_after_edit(pos)
 		detach_solo_torches(pos)
 		drop_mined(pos,WOOD)
 	for pos: Vector3i in leaves: maybe_drop_apple(pos)
@@ -3790,7 +3870,7 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 	if natural_leaf: maybe_drop_apple(p)
 	grass_after_edit(p)
 	rebuild_around(p)
-	if kind==WOOD and trunk_tree_owner.has(p): queue_tree_decay(trunk_tree_owner[p])
+	if kind==WOOD and trunk_tree_owner.has(p):lan_queue_tree_decay_after_edit(p)
 	# Without shears, manual leaf removal only rolls natural apples/saplings.
 	if yield_material and kind in [DIRT,STONE,GRASS,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]:
 		if to_ground or inventory_room(kind)<1: drop_mined(p,kind)
@@ -4437,7 +4517,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.88"
+	title.text="Reino Goblin 0.1.89"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -8063,7 +8143,10 @@ func save_lab() -> bool:
 	var plants:Array=[]
 	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
 	var planted:Array=[]
-	for pos: Vector2i in planted_origins: planted.append([pos.x,planted_origins[pos],pos.y])
+	for pos:Vector2i in planted_origins:
+		var row:Array=[pos.x,planted_origins[pos],pos.y]
+		if planted_canopies.has(pos):row.append(TREE_LOOT.encode_canopy(planted_canopies[pos]))
+		planted.append(row)
 	var water_sources: Array=[]
 	for p: Vector3i in custom_water_sources: water_sources.append([p.x,p.y,p.z])
 	var removed_sources: Array=[]
@@ -8257,8 +8340,10 @@ func load_lab(force_headless: bool=false) -> void:
 	var planted: Variant=data.get("planted",[])
 	if planted is Array:
 		for row in planted:
-			if row is Array and row.size()==3:
-				planted_origins[Vector2i(int(row[0]),int(row[2]))]=int(row[1])
+			if row is Array and row.size() in [3,4]:
+				var origin:=Vector2i(int(row[0]),int(row[2]))
+				planted_origins[origin]=int(row[1])
+				if row.size()==4:planted_canopies[origin]=TREE_LOOT.decode_canopy(row[3])
 	var fruits: Variant=data.get("apples",[])
 	if fruits is Array:
 		for row in fruits:
@@ -8316,7 +8401,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.88"
+	get_window().title = "Reino Goblin 0.1.89"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -10752,7 +10837,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.88 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.89 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
