@@ -74,6 +74,47 @@ func drag_inventory(kind: int,dest: Vector2) -> bool:
 	await process_frame
 	return ok
 
+func right_button(pos: Vector2,held: bool) -> void:
+	var e:=InputEventMouseButton.new()
+	e.position=pos
+	e.global_position=pos
+	e.button_index=MOUSE_BUTTON_RIGHT
+	e.button_mask=MOUSE_BUTTON_MASK_RIGHT if held else 0
+	e.pressed=held
+	Input.parse_input_event(e)
+
+func reserve_one(kind: int,dest: Vector2) -> bool:
+	var src: Control
+	for child in game.get("inventory_items").get_children():
+		if int(child.get_child(0).get("inventory_id"))==kind: src=child; break
+	if not is_instance_valid(src): return false
+	var scroll: ScrollContainer=game.get("inventory_items").get_parent()
+	scroll.ensure_control_visible(src)
+	await process_frame
+	await process_frame
+	var pos:=src.get_global_rect().get_center()
+	# Existing held cursor can be returned via left click on its item.
+	var held:=int(game.get("craft_cursor_kind"))
+	if held!=0 and held!=kind:
+		input_motion(pos,Vector2.ZERO,false)
+		input_button(pos,true)
+		await process_frame
+		input_button(pos,false)
+		await process_frame
+	if int(game.get("craft_cursor_kind"))==0:
+		input_motion(pos,Vector2.ZERO,false)
+		right_button(pos,true)
+		await process_frame
+		right_button(pos,false)
+		await process_frame
+	if int(game.get("craft_cursor_kind"))!=kind: return false
+	input_motion(dest,Vector2.ZERO,false)
+	right_button(dest,true)
+	await process_frame
+	right_button(dest,false)
+	await process_frame
+	return true
+
 func check_recipe(label: String,pattern: Array,result_kind: int,amount: int,durable: int=0) -> void:
 	cases+=1
 	var error_before:=errors
@@ -87,7 +128,7 @@ func check_recipe(label: String,pattern: Array,result_kind: int,amount: int,dura
 		var data={"inventory_item":kind}
 		if not game.call("_craft_accept",Vector2.ZERO,data,i): fail(label+" valid ingredient rejected")
 		var slot: Control=game.get("craft_grid").get_child(i)
-		if not await drag_inventory(kind,slot.get_global_rect().get_center()): fail(label+" mouse drag did not start")
+		if not await reserve_one(kind,slot.get_global_rect().get_center()): fail(label+" right-pick/one deposit did not succeed")
 		if int(game.get("craft_cells")[i])!=kind: fail(label+" drag callback did not set cell")
 		var icon: Control=game.get("craft_icons")[i]
 		if int(icon.get("inventory_id"))!=kind or int(icon.get("inventory_amount"))!=1: fail(label+" ingredient icon mismatch")
@@ -130,7 +171,7 @@ func _run() -> void:
 	await check_recipe("Tábuas 2x2",[5,0,0,0],10,4)
 	await check_recipe("Gravetos 2x2 esquerda",[10,0,10,0],11,4)
 	await check_recipe("Gravetos 2x2 direita",[0,10,0,10],11,4)
-	await check_recipe("Balde 2x2",[10,10,10,0],12,1)
+	await check_recipe("Balde 2x2",[10,10,10,0],12,1,4)
 	await check_recipe("Bancada 2x2",[10,10,10,10],15,1)
 	await check_recipe("Tábuas 3x3",[0,0,0,0,0,5,0,0,0],10,4)
 	await check_recipe("Gravetos 3x3 cima",[0,10,0,0,10,0,0,0,0],11,4)
@@ -139,8 +180,10 @@ func _run() -> void:
 	await check_recipe("Tocha tábua 2x2",[10,0,11,0],32,4)
 	await check_recipe("Tocha carvão vegetal 2x2",[36,0,11,0],32,4)
 	await check_recipe("Tocha minério de carvão 3x3",[0,40,0,0,11,0,0,0,0],32,4)
-	await check_recipe("Balde V superior",[10,0,10,0,10,0,0,0,0],12,1)
-	await check_recipe("Balde V inferior",[0,0,0,10,0,10,0,10,0],12,1)
+	await check_recipe("Balde V superior",[10,0,10,0,10,0,0,0,0],12,1,4)
+	await check_recipe("Balde V inferior",[0,0,0,10,0,10,0,10,0],12,1,4)
+	await check_recipe("Balde ferro V superior",[43,0,43,0,43,0,0,0,0],63,1,20)
+	await check_recipe("Balde ferro V inferior",[0,0,0,43,0,43,0,43,0],63,1,20)
 	await check_recipe("Porta esquerda",[10,10,0,10,10,0,10,10,0],24,1)
 	await check_recipe("Porta direita",[0,10,10,0,10,10,0,10,10],24,1)
 	await check_recipe("Cerca superior",[10,11,10,10,11,10,0,0,0],26,3)
