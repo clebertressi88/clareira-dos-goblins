@@ -129,6 +129,13 @@ const BED_HEAD := 38
 const NO_BED_SPAWN := Vector3i(0,-999,0)
 var bed_respawn := NO_BED_SPAWN
 var lan_sleeping:=false
+# Cosmetic only: sleep never overwrites canonical look_pitch or player pose.
+var sleep_overlay:ColorRect
+var sleep_visual_blend:=0.0
+var solo_sleep_visual_remaining:=0.0
+const SLEEP_VIEW_PITCH:=1.52
+const SLEEP_VIEW_ALPHA:=.72
+
 const ITEM_CHARCOAL := 36
 var charcoal_count:=0
 var chest_contents: Dictionary={}
@@ -475,17 +482,21 @@ var goblin_palette: StandardMaterial3D
 var goblin_attack_timer := 0.0
 var goblin_player_hit_timer := 0.0
 var goblin_attack_flash := 0.0
-const GOBLIN_RESPAWN_SECONDS:=60.0
-const GOBLIN_SPAWN_MIN_DISTANCE:=20.0
-const GOBLIN_SPAWN_MAX_DISTANCE:=32.0
+const GOBLIN_NIGHT_RESPAWN_SECONDS:=60.0
+const GOBLIN_DAY_RESPAWN_SECONDS:=180.0
+const GOBLIN_SPAWN_MIN_DISTANCE:=30.0
+const GOBLIN_SPAWN_MAX_DISTANCE:=40.0
+const GOBLIN_ACTIVITY_RADIUS:=44.0
 const GOBLIN_SPAWN_TORCH_RADIUS:=8.0
 const GOBLIN_SPAWN_BUILD_RADIUS:=6
 const GOBLIN_SPAWN_FENCE_SCAN:=32
 const GOBLIN_SPAWN_RETRY_SECONDS:=5.0
 var goblin_respawn_timer := 0.0
+var goblin_death_cooldown:=GOBLIN_NIGHT_RESPAWN_SECONDS
 var goblin_waiting_spawn:=false
 var goblin_spawn_retry:=0.0
 var goblin_spawn_sequence:=0
+var goblin_spawn_origin:=Vector3.INF
 var goblin_chasing := false
 var goblin_swimming := false
 var goblin_entry_timer := 0.0
@@ -531,13 +542,17 @@ const CAVERN_CACHE_LIMIT:=40000
 const CAVERN_TILE_CACHE_LIMIT:=1024
 var world_biomes := false
 const BIOME_WATER = preload("res://biome_water.gd")
+const BIOME_V4=preload("res://biome_transition_prototype.gd")
+const VILLAGE_GENERATOR=preload("res://village_generator.gd")
+var village_region_cache:Dictionary={}
+var village_sector_cache:Dictionary={}
 var biome_water_beds:Dictionary={}
 var biome_water_regions:Dictionary={}
 
 func prepare_biome_water() -> void:
 	biome_water_beds.clear()
 	biome_water_regions.clear()
-	if terrain_generation!=3: return
+	if terrain_generation not in [3,4]: return
 	var geometry:=BIOME_WATER.prepare()
 	biome_water_beds=geometry["beds"]
 	biome_water_regions=geometry["regions"]
@@ -576,15 +591,17 @@ func active_save_path() -> String:
 	return BIOMES_SAVE_PATH if world_biomes else SAVE_PATH
 
 func lan_prepare_generation(value: int) -> bool:
-	if not lan_mode or value not in [1,2,3]: return false
+	if not lan_mode or value not in [1,2,3,4]: return false
 	# A host has already selected and generated its explicit map before loading
 	# edits. A guest starts at 0: never change a previously configured world.
 	if terrain_generation==value: return true
 	if terrain_generation!=0 or not chunks.is_empty() or not changes.is_empty(): return false
 	terrain_generation=value
-	world_biomes=value==3
+	world_biomes=value in [3,4]
 	prepare_biome_water()
 	biome_cache.clear()
+	village_region_cache.clear()
+	village_sector_cache.clear()
 	height_cache.clear()
 	cavern_mask_cache.clear()
 	cavern_tile_cache.clear()
@@ -594,9 +611,14 @@ func lan_prepare_generation(value: int) -> bool:
 
 func biome_at(x: int,z: int) -> int:
 	# The classic profile always follows the original height, ore and tree generation.
-	if not world_biomes or (absi(x)<32 and absi(z)<32): return 0
+	if not world_biomes or (terrain_generation!=4 and absi(x)<32 and absi(z)<32): return 0
 	var pos:=Vector2i(x,z)
 	if biome_cache.has(pos): return int(biome_cache[pos])
+	if terrain_generation==4:
+		var current:int=BIOME_V4.dominant(x,z)
+		if biome_cache.size()>16000: biome_cache.clear()
+		biome_cache[pos]=current
+		return current
 	var warmth:=sin(float(x)*.007)+cos(float(z)*.008)
 	var moisture:=cos(float(x)*.012)+sin(float(z)*.009)
 	var kind:=0
@@ -609,7 +631,7 @@ func biome_at(x: int,z: int) -> int:
 	return kind
 
 func biome_name(kind: int) -> String:
-	if terrain_generation==3:
+	if terrain_generation in [3,4]:
 		return ["Planície","Floresta densa","Serra rochosa","Deserto","Campo gelado"][clampi(kind,0,4)]
 	return ["Planície","Floresta","Serra","Campo seco","Campo gelado"][clampi(kind,0,4)]
 
@@ -620,7 +642,9 @@ func height_at(x: int,z: int) -> int:
 	var p := Vector2i(x,z)
 	if height_cache.has(p): return int(height_cache[p])
 	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
-	if world_biomes:
+	if terrain_generation==4:
+		natural=BIOME_V4.smooth_height(x,z)
+	elif world_biomes:
 		match biome_at(x,z):
 			1: natural+=roundi(sin(float(x+z)*.09)*1.4)
 			2: natural+=3+roundi(sin(float(x)*.08)*2.5+cos(float(z)*.07)*2.5)
@@ -631,7 +655,7 @@ func height_at(x: int,z: int) -> int:
 	if d<2.7: result=mini(natural,-3)
 	elif d<4.8: result=mini(natural,-1)
 	elif d<6.0: result=maxi(natural,0)
-	if terrain_generation==3 and biome_water_beds.has(p): result=mini(result,int(biome_water_beds[p]))
+	if terrain_generation in [3,4] and biome_water_beds.has(p): result=mini(result,int(biome_water_beds[p]))
 	if height_cache.size()>16000: height_cache.clear()
 	height_cache[p]=result
 	return result
@@ -645,7 +669,7 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 			if int(changes[p])>AIR and absi(p.x-pos.x)<=3 and absi(p.z-pos.y)<=3 and p.y>=base-1 and p.y<=base+8:
 				suppressed_trees[pos]=true
 				return
-	var conifer:=terrain_generation==3 and not planted and biome_at(pos.x,pos.y)==4
+	var conifer:=terrain_generation in [3,4] and not planted and biome_at(pos.x,pos.y)==4
 	var tall := 5+absi(hash(pos))%2 if conifer else 3+absi(hash(pos))%3
 	if not planted:
 		# Natural streaming must never reclaim a later planted life.
@@ -694,6 +718,7 @@ func make_trees() -> void:
 	for pos: Vector2i in planted_origins: add_tree(pos,int(planted_origins[pos]))
 
 func is_camp_sector(key: Vector2i) -> bool:
+	if terrain_generation==4: return false # new world has microvillages, not scattered camps
 	if not world_biomes or (absi(key.x)<3 and absi(key.y)<3) or absi(hash(key+Vector2i(413,719)))%13!=0: return false
 	if terrain_generation==3:
 		# Do not generate a campground on a lakebed/river or its bank.
@@ -735,6 +760,33 @@ func ensure_dynamic_camp(key: Vector2i) -> void:
 	dynamic_camps[key]=cells
 	if feature_blocks.get(bench)==WORKBENCH: camp_centers[key]=bench
 
+# Profile4 village plans are pure base terrain, never edits/history. The
+# region cache includes absent villages; sector lookups avoid per-voxel planning.
+func village_wet_at(p:Vector2i) -> bool:
+	return biome_water_regions.has(p) or Vector2(p-POND).length()<7.0
+
+func village_plan(region:Vector2i) -> Dictionary:
+	if terrain_generation!=4: return {}
+	if not village_region_cache.has(region):
+		if village_region_cache.size()>=32:
+			village_region_cache.clear()
+			village_sector_cache.clear()
+		village_region_cache[region]=VILLAGE_GENERATOR.plan_region(region,height_at,village_wet_at,biome_at,BIOME_V4.stable_climate)
+	return village_region_cache[region]
+
+func village_sector_blocks(key:Vector2i) -> Dictionary:
+	if not village_sector_cache.has(key):
+		if village_sector_cache.size()>=256: village_sector_cache.clear()
+		var plan:=village_plan(VILLAGE_GENERATOR.sector_region(key))
+		village_sector_cache[key]=VILLAGE_GENERATOR.sector_blocks(plan,key)
+	return village_sector_cache[key]
+
+func village_kind_at(p:Vector3i,top:int) -> int:
+	if terrain_generation!=4 or p.y<top or p.y>top+10: return AIR
+	# This lookup is independent of which adjacent chunk was streamed first;
+	# generated blocks are never placed into `changes` or saved as edits.
+	return int(village_sector_blocks(sector_at(p)).get(p,AIR))
+
 func ensure_dynamic_tree(key: Vector2i) -> void:
 	if key.x>=-2 and key.x<2 and key.y>=-2 and key.y<2: return
 	if dynamic_trees.has(key): return
@@ -742,6 +794,17 @@ func ensure_dynamic_tree(key: Vector2i) -> void:
 	if world_biomes:
 		var region:=biome_at(key.x*SIZE+8,key.y*SIZE+8)
 		var positions: Array[Vector2i]=[]
+		if terrain_generation==4:
+			var plan:=village_plan(VILLAGE_GENERATOR.sector_region(key))
+			for dz in [3,12]:
+				for dx in [3,12]:
+					var origin:=Vector2i(key.x*SIZE+dx,key.y*SIZE+dz)
+					var roll:=posmod(hash(Vector3i(origin.x,BIOME_V4.SEED,origin.y)),10000)/10000.0
+					if roll<BIOME_V4.tree_density(origin.x,origin.y) and not village_wet_at(origin) and not VILLAGE_GENERATOR.reserves_tree(plan,origin): positions.append(origin)
+			dynamic_trees[key]=positions
+			for tree_pos:Vector2i in positions:
+				if not planted_origins.has(tree_pos): add_tree(tree_pos)
+			return
 		if is_camp_sector(key):
 			dynamic_trees[key]=positions
 			ensure_dynamic_camp(key)
@@ -2142,7 +2205,7 @@ func in_water(pos: Vector3) -> bool:
 # Remote underground generation: preserve the original spawn region and every saved edit.
 func deep_cavern(p: Vector3i,top: int) -> bool:
 	if terrain_generation==0: return false
-	if terrain_generation in [2,3]:
+	if terrain_generation in [2,3,4]:
 		if p.y<CAVERN_GENERATOR.MIN_AIR_Y or p.y>CAVERN_GENERATOR.MAX_AIR_Y or p.y>top-4 or (absi(p.x)<32 and absi(p.z)<32): return false
 		var key:=Vector3i(p.x,top,p.z)
 		if not cavern_mask_cache.has(key):
@@ -2192,8 +2255,15 @@ func solid_at(p: Vector3i) -> int:
 	if p.y==MIN_Y:
 		return BEDROCK
 	var top := height_at(p.x,p.z)
+	if terrain_generation==4:
+		var structure:=village_kind_at(p,top)
+		if structure!=AIR: return structure
 	if p.y>top:
 		return AIR
+	if terrain_generation==4 and p.y>=top-2:
+		if biome_water_beds.has(Vector2i(p.x,p.z)): return DIRT
+		var material_kind:int=BIOME_V4.surface_kind(p.x,p.z,top)
+		if material_kind in [SAND,STONE]: return material_kind
 	if terrain_generation==3 and p.y>=top-2:
 		var region:=biome_at(p.x,p.z)
 		if region==3: return SAND
@@ -2216,7 +2286,7 @@ func surface_height(p: Vector3i) -> float:
 # Geometry predicate remains true when the cell was drained by a bucket.
 func natural_water_source_cell(p: Vector3i) -> bool:
 	if p.y!=0 or height_at(p.x,p.z)>=0: return false
-	return Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 or (terrain_generation==3 and biome_water_beds.has(Vector2i(p.x,p.z)))
+	return Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 or (terrain_generation in [3,4] and biome_water_beds.has(Vector2i(p.x,p.z)))
 
 func is_natural_water_source(p: Vector3i) -> bool:
 	return natural_water_source_cell(p) and not removed_water_sources.has(p)
@@ -2224,7 +2294,7 @@ func is_natural_water_source(p: Vector3i) -> bool:
 func water_region(p: Vector3i) -> bool:
 	if p.y<=MIN_Y or p.y>MAX_Y: return false
 	if p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE: return true
-	if terrain_generation==3 and p.y<=0 and biome_water_regions.has(Vector2i(p.x,p.z)): return true
+	if terrain_generation in [3,4] and p.y<=0 and biome_water_regions.has(Vector2i(p.x,p.z)): return true
 	return p.y<=int(custom_water_columns.get(Vector2i(p.x,p.z),MIN_Y))
 
 func prepare_water_columns() -> void:
@@ -2389,7 +2459,7 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 				next_water[p]=true
 				levels[p]=0
 				queue.append(p)
-	if terrain_generation==3:
+	if terrain_generation in [3,4]:
 		for key:Vector2i in biome_water_beds:
 			var p:=Vector3i(key.x,0,key.y)
 			if is_natural_water_source(p) and solid_at(p)==AIR:
@@ -2868,7 +2938,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					var texture_kind:=voxel_texture_kind(kind,n)
 					var ore_tint:=Color.WHITE
 					if world_biomes and kind in [GRASS,LEAVES] and n.y>=0:
-						ore_tint=biome_tint(biome_at(p.x,p.z))
+						ore_tint=BIOME_V4.contrast_tint(p.x,p.z) if terrain_generation==4 else biome_tint(biome_at(p.x,p.z))
 					st.set_color(Color(variation,variation,variation,1.0)*ore_tint)
 					st.set_normal(normal)
 					var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
@@ -3281,6 +3351,8 @@ func set_bed_spawn(p: Vector3i) -> bool:
 		day_clock=0.0
 		apply_daylight()
 		hit_text="Você descansou. Amanheceu!"
+		# Solo still advances dawn instantly; this is only its local rest view.
+		solo_sleep_visual_remaining=1.25
 	return true
 
 func respawn_position() -> Vector3:
@@ -3957,6 +4029,7 @@ func fall_damage(distance: float) -> int:
 
 func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if amount<=0: return
+	if solo_sleep_visual_remaining>0.0: clear_sleep_presentation()
 	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	health=maxi(0,health-amount)
 	hit_flash=.55
@@ -4097,7 +4170,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.83"
+	title.text="Reino Goblin 0.1.84"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -4200,6 +4273,7 @@ func make_lan_menu(root: Control) -> void:
 	lan_world_choice.add_item("Mundo LAN clássico (save atual)",1)
 	lan_world_choice.add_item("Cavernas naturais (criar/continuar mapa separado)",2)
 	lan_world_choice.add_item("Biomas distintos (criar/continuar mapa separado)",3)
+	lan_world_choice.add_item("Biomas e vilas naturais (novo mapa separado)",4)
 	lan_world_choice.select(0)
 	lan_host_options.add_child(lan_world_choice)
 	lan_pvp_option=CheckBox.new()
@@ -4288,7 +4362,7 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 	for host: Dictionary in hosts:
 		var address: String=host["address"]
 		var profile:=int(host.get("terrain_generation",1))
-		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos"][clampi(profile,1,3)-1]
+		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais"][clampi(profile,1,4)-1]
 		lan_host_list.add_item("Reino Goblin · %s · %s · %d/%d · PvP %s" % [address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
@@ -4299,7 +4373,7 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 func start_lan_from_menu() -> void:
 	if lan_address_list.selected<0: return
 	var address:=lan_address_list.get_item_text(lan_address_list.selected)
-	var action: String=["host","host-cavernas","host-biomas"][clampi(lan_world_choice.get_selected_id(),1,3)-1]
+	var action: String=["host","host-cavernas","host-biomas","host-vilas"][clampi(lan_world_choice.get_selected_id(),1,4)-1]
 	var args:=PackedStringArray(["/lan",action,address])
 	if lan_pvp_option.button_pressed: args.append("pvp")
 	var result:=lan_command(args)
@@ -6710,7 +6784,7 @@ func make_command_panel(root: Control) -> void:
 	var box := VBoxContainer.new()
 	command_panel.add_child(box)
 	command_hint=Label.new()
-	command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn"
+	command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
 	box.add_child(command_hint)
 	command_entry=LineEdit.new()
 	command_entry.placeholder_text="/tp 5 3 10"
@@ -6727,7 +6801,7 @@ func set_command(open: bool) -> void:
 		command_entry.clear()
 		history_index=command_history.size()
 		history_draft=""
-		command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn"
+		command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
 		command_entry.call_deferred("grab_focus")
 	else:
 		command_entry.release_focus()
@@ -6753,7 +6827,7 @@ func goblin_teleport(p: Vector3i) -> String:
 	goblin_attack_pending=false
 	goblin_attack_flash=0.0
 	goblin_attack_timer=1.5
-	goblin.visible=target.distance_to(player.position)<36.0
+	goblin.visible=target.distance_to(player.position)<GOBLIN_ACTIVITY_RADIUS
 	return ""
 
 func goblin_teleport_to_player() -> String:
@@ -6818,6 +6892,22 @@ func world_command(parts: PackedStringArray) -> String:
 	get_tree().quit()
 	return ""
 
+func time_command(night: bool) -> String:
+	if lan_mode:
+		if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")):
+			return "Aguarde a sincronização do mundo."
+		if not lan.hosting: return "Apenas o anfitrião pode mudar a hora do mundo LAN."
+		if not lan.set_world_time(night): return "Não foi possível salvar a mudança de horário; a hora anterior foi mantida."
+	else:
+		var previous:=day_clock
+		day_clock=DAY_SECONDS if night else 0.0
+		if not save_lab():
+			day_clock=previous
+			return "Não foi possível salvar a mudança de horário; a hora anterior foi mantida."
+		apply_daylight()
+	hit_text="Anoiteceu! 18:00" if night else "Amanheceu! 06:00"
+	return ""
+
 func execute_command(raw: String) -> String:
 	var parts := raw.strip_edges().split(" ",false)
 	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))):
@@ -6829,7 +6919,10 @@ func execute_command(raw: String) -> String:
 		return lan_command(parts)
 	if lan_mode and parts.size()>=2 and parts[1].to_lower()=="goblin":
 		return "Goblin desativado na LAN experimental."
-	if parts.is_empty(): return "Digite /tp X Y Z ou /spawn"
+	if parts.is_empty(): return "Digite /tp X Y Z, /spawn, /dia ou /noite."
+	if parts[0].to_lower() in ["/dia","/noite"]:
+		if parts.size()!=1: return "Use /dia ou /noite, sem argumentos."
+		return time_command(parts[0].to_lower()=="/noite")
 	if parts[0].to_lower()=="/spawn" and parts.size()==1:
 		player.position=safe_spawn()
 		ensure_near(player.position)
@@ -6844,7 +6937,7 @@ func execute_command(raw: String) -> String:
 			if not parts[i].is_valid_int(): return "As coordenadas precisam ser inteiras."
 		return goblin_teleport(Vector3i(int(parts[2]),int(parts[3]),int(parts[4])))
 	if parts[0].to_lower()!="/tp" or parts.size()!=4:
-		return "Use /tp X Y Z (números inteiros) ou /spawn"
+		return "Use /tp X Y Z (números inteiros), /spawn, /dia ou /noite."
 	for i in range(1,4):
 		if not parts[i].is_valid_int(): return "As coordenadas precisam ser inteiras."
 	var x:=int(parts[1])
@@ -6864,7 +6957,7 @@ func execute_command(raw: String) -> String:
 	return ""
 
 func lan_command(parts: PackedStringArray) -> String:
-	var help: String="LAN: mapa compartilhado salvo no anfitrião; mundo solo preservado. Até 8 jogadores. Use /lan host IP [pvp], /lan host-cavernas IP [pvp], /lan host-biomas IP [pvp], /lan join IP [nome] ou /lan sair. IPs locais: "+", ".join(LAN_SESSION.local_addresses())
+	var help: String="LAN: mapa compartilhado salvo no anfitrião; mundo solo preservado. Até 8 jogadores. Use /lan host IP [pvp], /lan host-cavernas IP [pvp], /lan host-biomas IP [pvp], /lan host-vilas IP [pvp], /lan join IP [nome] ou /lan sair. IPs locais: "+", ".join(LAN_SESSION.local_addresses())
 	if parts.size()<2: return help
 	var action:=parts[1].to_lower()
 	if action=="sair":
@@ -6873,9 +6966,9 @@ func lan_command(parts: PackedStringArray) -> String:
 		call_deferred("leave_lan_session",true)
 		return ""
 	if lan_mode and (not lan_disconnected or action!="join"): return "Use /lan sair antes de abrir outra sessão."
-	if action not in ["host","host-cavernas","host-biomas","join"] or parts.size()<3 or parts.size()>4: return help
+	if action not in ["host","host-cavernas","host-biomas","host-vilas","join"] or parts.size()<3 or parts.size()>4: return help
 	if not LAN_SESSION.private_address(parts[2]): return "Digite um IPv4 privado válido."
-	var hosting: bool=action in ["host","host-cavernas","host-biomas"]
+	var hosting: bool=action in ["host","host-cavernas","host-biomas","host-vilas"]
 	if hosting and parts[2] not in LAN_SESSION.local_addresses() and parts[2]!="127.0.0.1":
 		return help
 	if parts.size()==4 and hosting and parts[3].to_lower()!="pvp": return help
@@ -6911,7 +7004,7 @@ func submit_command(raw: String) -> void:
 	remember_command(raw)
 	var error := execute_command(raw)
 	if error.is_empty():
-		hit_text="Comando executado!"
+		if raw.strip_edges().to_lower() not in ["/dia","/noite"]: hit_text="Comando executado!"
 		set_command(false)
 	else:
 		command_hint.text=error
@@ -6986,6 +7079,7 @@ func lan_connection_lost(reason:String) -> void:
 	cancel_mining()
 	mining_finish_pending.clear()
 	lan_sleeping=false
+	clear_sleep_presentation()
 	if is_instance_valid(sign_dialog): sign_dialog.hide()
 	set_inventory(false)
 	set_command(false)
@@ -7029,6 +7123,7 @@ func leave_lan_session(return_solo: bool) -> void:
 	if lan_exit_pending: return
 	cancel_mining()
 	lan_exit_pending=true
+	clear_sleep_presentation()
 	if is_instance_valid(lan):
 		lan.call("begin_leave")
 		for i in range(30):
@@ -7104,6 +7199,7 @@ func lan_apply_inventory(rows: Array) -> void:
 
 func lan_restore_profile(record: Dictionary) -> void:
 	lan_sleeping=false
+	clear_sleep_presentation()
 	restore_bed_spawn(record.get("bed_spawn",[]))
 	lan_crouching=false
 	lan_last_clear_position=Vector3.INF
@@ -7568,13 +7664,13 @@ func _notification(what: int) -> void:
 
 func _ready() -> void:
 	var lan_args:=OS.get_cmdline_user_args()
-	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-join"]
+	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-join"]
 	var pending_guest: bool=lan_mode and lan_args[0]=="--lan-join"
-	terrain_generation=0 if pending_guest else (3 if lan_mode and lan_args[0]=="--lan-host-biomas" else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1))
+	terrain_generation=0 if pending_guest else (4 if lan_mode and lan_args[0]=="--lan-host-vilas" else (3 if lan_mode and lan_args[0]=="--lan-host-biomas" else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1)))
 	get_tree().auto_accept_quit=false
-	world_biomes=terrain_generation==3 or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
+	world_biomes=terrain_generation in [3,4] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.83"
+	get_window().title = "Reino Goblin 0.1.84"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -7695,6 +7791,13 @@ void fragment() {
 	void_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	void_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	void_overlay.color=Color(.55,.04,.04,0)
+	sleep_overlay=ColorRect.new()
+	sleep_overlay.name="SleepView"
+	sleep_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(sleep_overlay)
+	sleep_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sleep_overlay.color=Color(0,0,0,0)
+	sleep_overlay.hide()
 	hud=Label.new()
 	hud.position=Vector2(15,12)
 	hud.add_theme_font_size_override("font_size",20)
@@ -7721,8 +7824,8 @@ void fragment() {
 		add_child(lan)
 		var lan_name: String=""
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
-		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas"]
-		var host_path: String=LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)
+		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas"]
+		var host_path: String=LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE))
 		var started:bool=lan.call("start",self,hosting,lan_args[1],lan_args.size()>=3 and lan_args[2]=="pvp",host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1)
 		if not started and not hosting: lan.call("_mark_guest_disconnected",str(lan.get("status")).trim_prefix("LAN: "))
 		hud_update()
@@ -7839,6 +7942,16 @@ func goblin_spawn_safety() -> Dictionary:
 			var column:=Vector2i(p.x,p.z)
 			if not built.has(column):built[column]=[]
 			built[column].append(p.y)
+	# Optional future profile 4 emits villages from a pure per-sector overlay,
+	# not dynamic_camps. Its roads/yards/houses count as constructions too.
+	if terrain_generation==4 and has_method("village_sector_blocks"):
+		for key:Vector2i in chunks:
+			var generated:Dictionary=call("village_sector_blocks",key)
+			for p:Vector3i in generated:
+				if block_at(p)==AIR:continue
+				var column:=Vector2i(p.x,p.z)
+				if not built.has(column):built[column]=[]
+				built[column].append(p.y)
 	return {"torches":torches,"built":built}
 
 func goblin_spawn_column_built(built:Dictionary,column:Vector2i,ground_y:int) -> bool:
@@ -7892,25 +8005,38 @@ func goblin_spawn_candidate(cell:Vector3i,players:Array[Vector3],safety:Dictiona
 
 func goblin_spawn() -> Vector3:
 	var players:=goblin_spawn_players()
-	if players.is_empty():return Vector3.INF
+	goblin_spawn_origin=Vector3.INF
+	var anchors:Array[Vector3]=[]
+	for p:Vector3 in players:
+		if chunks.has(sector_at(Vector3i(floori(p.x),0,floori(p.z)))):anchors.append(p)
 	goblin_spawn_sequence+=1
+	if anchors.is_empty():return Vector3.INF
 	var safety:=goblin_spawn_safety()
-	# Vary direction and radius without affecting combat/loot RNG.
-	for i in range(players.size()):
-		var origin:Vector3=players[posmod(i+goblin_spawn_sequence,players.size())]
-		if not chunks.has(sector_at(Vector3i(floori(origin.x),0,floori(origin.z)))):continue
+	# Rotate the eligible participants, not just the host. The per-anchor
+	# phase/radius vary on every life; no extra collision chunks are loaded.
+	# Unloaded participants remain in players for exclusion distance.
+	for i in range(anchors.size()):
+		var origin:Vector3=anchors[posmod(i+goblin_spawn_sequence,anchors.size())]
 		var center:=Vector2i(floori(origin.x),floori(origin.z))
 		var phase:=float(posmod(hash(Vector3i(center.x,center.y,goblin_spawn_sequence)),4096))*TAU/4096.0
 		for attempt in range(96):
 			var angle:=phase+float(attempt)*2.39996323
-			var radius:=GOBLIN_SPAWN_MIN_DISTANCE+float(posmod(attempt*7+goblin_spawn_sequence*3,13))
+			var radius:=GOBLIN_SPAWN_MIN_DISTANCE+float(posmod(attempt*7+goblin_spawn_sequence*3,roundi(GOBLIN_SPAWN_MAX_DISTANCE-GOBLIN_SPAWN_MIN_DISTANCE)+1))
 			var x:=center.x+roundi(cos(angle)*radius)
 			var z:=center.y+roundi(sin(angle)*radius)
 			var flat:=Vector2(float(x)+.5-origin.x,float(z)+.5-origin.z).length()
 			if flat<GOBLIN_SPAWN_MIN_DISTANCE or flat>GOBLIN_SPAWN_MAX_DISTANCE:continue
 			var cell:=Vector3i(x,height_at(x,z),z)
-			if goblin_spawn_candidate(cell,players,safety):return Vector3(cell)+Vector3(.5,1.04,.5)
+			if goblin_spawn_candidate(cell,players,safety):
+				goblin_spawn_origin=origin
+				return Vector3(cell)+Vector3(.5,1.04,.5)
 	return Vector3.INF # never fallback close to any player
+
+func goblin_respawn_delay() -> float:
+	# Choose once, at death/retirement; sunrise, sunset or /dia /noite
+	# never changes a pending cooldown or instantly creates a new actor.
+	var cycle:=fposmod(day_clock,DAY_SECONDS+NIGHT_SECONDS)
+	return GOBLIN_DAY_RESPAWN_SECONDS if cycle<DAY_SECONDS else GOBLIN_NIGHT_RESPAWN_SECONDS
 
 func goblin_wait_for_spawn(seconds:float) -> void:
 	goblin_waiting_spawn=true
@@ -8002,6 +8128,7 @@ func setup_goblin() -> void:
 	else:goblin_reset()
 
 func goblin_reset(target:Vector3=Vector3.INF) -> bool:
+	if target.is_finite():goblin_spawn_origin=Vector3.INF
 	var pos:=target if target.is_finite() else goblin_spawn()
 	if not pos.is_finite():
 		goblin_wait_for_spawn(GOBLIN_SPAWN_RETRY_SECONDS)
@@ -8110,7 +8237,8 @@ func damage_goblin(amount: int,source: Vector3=Vector3.INF) -> bool:
 		goblin.visible=true
 		goblin.collision_layer=0
 		goblin.velocity=Vector3.ZERO
-		goblin_respawn_timer=GOBLIN_RESPAWN_SECONDS
+		goblin_death_cooldown=goblin_respawn_delay()
+		goblin_respawn_timer=goblin_death_cooldown
 		drop_goblin_club(randf())
 		hit_text="Goblin derrotado!"
 	return true
@@ -8188,7 +8316,7 @@ func lan_mob_hit(id: int,amount: int,source: Vector3) -> bool:
 func lan_mob_rows() -> Array:
 	var gob: Array=[]
 	if is_instance_valid(goblin):
-		var fall:=smoothstep(0.0,.65,GOBLIN_RESPAWN_SECONDS-goblin_respawn_timer) if goblin_health<=0 else 0.0
+		var fall:=smoothstep(0.0,.65,goblin_death_cooldown-goblin_respawn_timer) if goblin_health<=0 else 0.0
 		gob=[goblin.position,goblin.rotation.y,goblin_health,goblin.visible,Vector2(goblin.velocity.x,goblin.velocity.z).length()>.15,goblin_swimming,goblin_hurt_timer>0.0,goblin_attack_flash,fall]
 	return [gob,mob_manager.network_rows() if is_instance_valid(mob_manager) else []]
 
@@ -8231,7 +8359,7 @@ func lan_advance_mob_visuals(dt: float) -> void:
 	if is_instance_valid(mob_manager):
 		mob_manager.advance_remote(dt,player.position)
 		if lan_mob_snapshot_age>1.2:
-			for e: Dictionary in mob_manager.creatures.values():
+			for e: Dictionary in mob_manager.creatures.values()+mob_manager.corpses.values():
 				e["body"].visible=false
 				e["body"].collision_layer=0
 	if not is_instance_valid(goblin) or lan_goblin_remote.is_empty(): return
@@ -8239,7 +8367,7 @@ func lan_advance_mob_visuals(dt: float) -> void:
 	var t:=lan_goblin_pose_elapsed/.10
 	goblin.position=lan_goblin_from.lerp(lan_goblin_to,t)
 	goblin.rotation.y=lerp_angle(lan_goblin_yaw_from,lan_goblin_yaw_to,t)
-	goblin.visible=lan_mob_snapshot_age<=1.2 and bool(lan_goblin_remote[3]) and goblin.position.distance_to(player.position)<36.0
+	goblin.visible=lan_mob_snapshot_age<=1.2 and bool(lan_goblin_remote[3]) and goblin.position.distance_to(player.position)<GOBLIN_ACTIVITY_RADIUS
 	goblin.collision_layer=2 if goblin.visible and goblin_health>0 else 0
 	if not goblin.visible: return
 	if goblin_health<=0:
@@ -8605,7 +8733,7 @@ func advance_goblin(dt: float) -> void:
 	# Retire a live mob whose actual collision sector unloaded, or who fell
 	# out of the world. Keep the death animation/cooldown independent.
 	if goblin_health>0 and (not chunks.has(sector_at(goblin_step_cell(goblin.position))) or goblin.position.y<MIN_Y-8):
-		goblin_wait_for_spawn(GOBLIN_RESPAWN_SECONDS)
+		goblin_wait_for_spawn(goblin_respawn_delay())
 		return
 	goblin_nav_clock+=dt
 	goblin_player_hit_timer=maxf(0.0,goblin_player_hit_timer-dt)
@@ -8616,13 +8744,18 @@ func advance_goblin(dt: float) -> void:
 	if was_hurt and goblin_hurt_timer<=0.0 and is_instance_valid(goblin_palette): goblin_palette.emission_enabled=false
 	if goblin_health<=0:
 		goblin_respawn_timer-=dt
-		var elapsed:=GOBLIN_RESPAWN_SECONDS-goblin_respawn_timer
+		var elapsed:=goblin_death_cooldown-goblin_respawn_timer
 		var fall:=smoothstep(0.0,.65,elapsed)
-		if elapsed<=3.0 and is_instance_valid(goblin_model) and (fall<1.0 or absf(goblin_model.rotation.x+PI*.5)>.001): pose_goblin_defeat(fall)
-		goblin.visible=elapsed<3.0 and goblin.position.distance_to(goblin_target_position())<36.0
+		if elapsed<=3.0:
+			goblin.collision_layer=0
+			goblin.collision_mask=1
+			goblin.velocity=Vector3(0,maxf(-24.0,goblin.velocity.y-18.0*dt),0)
+			if goblin.move_and_collide(goblin.velocity*dt)!=null: goblin.velocity=Vector3.ZERO
+			if is_instance_valid(goblin_model) and (fall<1.0 or absf(goblin_model.rotation.x+PI*.5)>.001): pose_goblin_defeat(fall)
+		goblin.visible=elapsed<3.0 and goblin.position.distance_to(goblin_target_position())<GOBLIN_ACTIVITY_RADIUS
 		if goblin_respawn_timer<=0.0: goblin_reset()
 		return
-	var nearby:=goblin.position.distance_to(goblin_target_position())<36.0
+	var nearby:=goblin.position.distance_to(goblin_target_position())<GOBLIN_ACTIVITY_RADIUS
 	goblin.visible=nearby
 	if not nearby: return
 	if goblin_hurt_timer>0.0:
@@ -8819,6 +8952,40 @@ func day_label() -> String:
 	minutes=posmod(minutes,1440)
 	return "%s %02d:%02d" % [label,floori(float(minutes)/60.0),minutes%60]
 
+# Presentation runs on rendered frames, independently of simulation pauses.
+# Sleeping targets the zenith; wake immediately restores the canonical aim
+# (so the first gameplay click is correct) while the veil fades away smoothly.
+func set_lan_sleeping(value:bool) -> void:
+	lan_sleeping=value
+	if not value and is_instance_valid(camera): camera.rotation.x=look_pitch
+
+func clear_sleep_presentation() -> void:
+	solo_sleep_visual_remaining=0.0
+	if sleep_visual_blend>0.0 and is_instance_valid(camera): camera.rotation.x=look_pitch
+	sleep_visual_blend=0.0
+	if is_instance_valid(sleep_overlay):
+		sleep_overlay.color=Color(0,0,0,0)
+		sleep_overlay.hide()
+
+func _process(dt:float) -> void:
+	if not is_instance_valid(camera) or not is_instance_valid(sleep_overlay): return
+	if lan_disconnected or lan_exit_pending:
+		if sleep_visual_blend>0.0 or solo_sleep_visual_remaining>0.0: clear_sleep_presentation()
+		return
+	if solo_sleep_visual_remaining>0.0:
+		if menu_open or inventory_open or command_open or Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_SPACE):
+			clear_sleep_presentation()
+			return
+		solo_sleep_visual_remaining=maxf(0.0,solo_sleep_visual_remaining-dt)
+	var resting:=lan_sleeping or solo_sleep_visual_remaining>.60
+	# No per-frame drawing or camera writes while the effect is inactive.
+	if not resting and sleep_visual_blend<=0.0: return
+	sleep_visual_blend=move_toward(sleep_visual_blend,1.0 if resting else 0.0,minf(dt,.1)*2.5)
+	var eased:=smoothstep(0.0,1.0,sleep_visual_blend)
+	camera.rotation.x=lerpf(look_pitch,SLEEP_VIEW_PITCH,eased) if resting else look_pitch
+	sleep_overlay.color=Color(0,0,0,SLEEP_VIEW_ALPHA*eased)
+	sleep_overlay.visible=sleep_visual_blend>0.0
+
 func _physics_process(dt: float) -> void:
 	advance_cave_light(dt)
 	lan_hunger_activity=HUNGER_RULES.IDLE
@@ -8846,7 +9013,7 @@ func _physics_process(dt: float) -> void:
 	if lan_mode and lan_sleeping and is_instance_valid(lan):
 		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_SPACE):
 			lan.request_wake()
-			lan_sleeping=false
+			set_lan_sleeping(false)
 		else:
 			player.velocity=Vector3.ZERO
 			hud_update()
@@ -9554,7 +9721,7 @@ func lan_right_click(shift: bool) -> void:
 	if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")): return
 	if lan_sleeping:
 		lan.request_wake()
-		lan_sleeping=false
+		set_lan_sleeping(false)
 		return
 	var origin:=camera.global_position
 	var query:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
@@ -9606,9 +9773,12 @@ func lan_right_click(shift: bool) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if lan_disconnected: return
+	# The solo rest animation is interruptible without consuming the input.
+	if solo_sleep_visual_remaining>0.0 and (event is InputEventMouseMotion or (event is InputEventMouseButton and event.pressed) or (event is InputEventKey and event.pressed)):
+		clear_sleep_presentation()
 	if lan_mode and lan_sleeping and event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT] and is_instance_valid(lan):
 		lan.request_wake()
-		lan_sleeping=false
+		set_lan_sleeping(false)
 		return
 	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and not event.pressed:
 		cancel_mining()
@@ -9661,6 +9831,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			hud_update()
 			return
 	if event is InputEventMouseMotion and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+		if lan_sleeping: return
 		player.rotate_y(-event.relative.x*.0025)
 		look_pitch=clampf(look_pitch-event.relative.y*.0025,-1.52,1.52)
 		camera.rotation.x=look_pitch
@@ -9782,7 +9953,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.83 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.84 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -9790,6 +9961,7 @@ func hud_update() -> void:
 		if terrain_generation==0: hud.text+="\nAguardando geração e mapa do anfitrião."
 		elif terrain_generation==2: hud.text+="\nCavernas naturais v2 · mundo LAN separado."
 		elif terrain_generation==3: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Mundo LAN com biomas"
+		elif terrain_generation==4: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Biomas e vilas naturais (mapa LAN separado)"
 	else:
 		hud.text+="\nCavernas naturais v2 · mundo solo separado" if terrain_generation==2 else "\nT: /lan para ver opções de jogo local"
 		if world_biomes:
