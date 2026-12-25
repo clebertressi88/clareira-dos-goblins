@@ -2,7 +2,7 @@ name: Prototipo voxel escavavel (isolado)
 on:
   push:
     branches: [lab/terreno-voxel-mina]
-    paths: ['Voxel-Lab/lab.gd']
+    paths: ['Voxel-Lab/**', '.github/workflows/voxel-lab.yml']
   workflow_dispatch:
 permissions:
   contents: write
