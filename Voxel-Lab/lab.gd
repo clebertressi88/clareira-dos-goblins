@@ -2601,7 +2601,8 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 	grass_after_edit(p)
 	rebuild_around(p)
 	if kind==WOOD and trunk_tree_owner.has(p): queue_tree_decay(trunk_tree_owner[p])
-	if yield_material and kind in [DIRT,STONE,GRASS,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS]:
+	# Without shears, manual leaf removal only rolls natural apples/saplings.
+	if yield_material and kind in [DIRT,STONE,GRASS,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS]:
 		if to_ground: drop_mined(p,kind)
 		else: change_stock(kind,1)
 	return kind
