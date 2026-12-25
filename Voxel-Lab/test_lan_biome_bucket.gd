@@ -18,15 +18,16 @@ func state(g:Node) -> bool:
 	return g.removed_water_sources.has(SOURCE) and not g.is_natural_water_source(SOURCE) and g.is_natural_water_source(NEIGHBOR) and g.custom_water_sources.has(DEST)
 func run() -> void:
 	var args:=OS.get_cmdline_user_args()
-	var host:=args[0]=="--lan-host-biomas"
+	var host:=args[0] in ["--lan-host-biomas","--lan-host-vilas"]
+	var profile:int=4 if args[0]=="--lan-host-vilas" or "vilas" in args else 3
 	var resume:bool="resume" in args
-	if not check(STORE.valid_water_rows([],[[114,0,-40]],3) and not STORE.valid_water_rows([],[[114,0,-40]],1) and not STORE.valid_water_rows([],[[114,0,-40]],2) and not STORE.valid_water_rows([],[[121,0,-40]],3),"bounded exact terrain-specific natural source validation"): return
+	if not check(STORE.valid_water_rows([],[[114,0,-40]],profile) and not STORE.valid_water_rows([],[[114,0,-40]],1) and not STORE.valid_water_rows([],[[114,0,-40]],2) and not STORE.valid_water_rows([],[[121,0,-40]],profile),"bounded exact terrain-specific natural source validation"): return
 	var g:Node=load("res://lab.tscn").instantiate()
 	root.add_child(g)
 	g.set_physics_process(false)
 	var l:Node=g.lan
 	if host:
-		if not check(g.terrain_generation==3 and (state(g) if resume else g.is_natural_water_source(SOURCE)),"host natural biome water at startup"): return
+		if not check(g.terrain_generation==profile and (state(g) if resume else g.is_natural_water_source(SOURCE)),"host natural biome water at startup"): return
 		print("BIOME BUCKET HOST READY")
 		if not check(await wait_for(func(): return l.participants.size()==2),"peer connected"): return
 		var id:=0
@@ -37,11 +38,11 @@ func run() -> void:
 			l._send_stock(id)
 		if not check(await wait_for(func(): return l.participants.size()==1,45),"guest left"): return
 		if not check(state(g) and l.save_now(),"only chosen natural source removed; custom source saved"): return
-		var data:Dictionary=STORE.load_recovery(l.world_path,false,3).get("data",{})
+		var data:Dictionary=STORE.load_recovery(l.world_path,false,profile).get("data",{})
 		if not check(not data.is_empty() and data.get("removed_water_sources",[]).any(func(row): return Vector3i(int(row[0]),int(row[1]),int(row[2]))==SOURCE) and data.get("water_sources",[]).any(func(row): return Vector3i(int(row[0]),int(row[1]),int(row[2]))==DEST),"source rows persisted"): return
 		print("BIOME BUCKET HOST OK")
 	else:
-		if not check(await wait_for(func(): return l.ready_for_play),"guest ready"): return
+		if not check(await wait_for(func(): return l.ready_for_play) and g.terrain_generation==profile,"guest ready with expected generation"): return
 		if not resume:
 			if not check(await wait_for(func(): return g.stock(43)==3),"iron materials"): return
 			l.request_craft([43,0,43,0,43,0,0,0,0])
