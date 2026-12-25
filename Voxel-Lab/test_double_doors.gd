@@ -24,6 +24,17 @@ func local_bounds(game: Node,cell: Vector3i,turn: int,neighbors: bool=true) -> A
 	for v:Vector3 in verts:
 		box=box.expand((v-Vector3(cell)-center).rotated(Vector3.UP,-float(turn)*PI*.5)+center)
 	return box
+func check_closed_pair(game: Node,left: Vector3i,turn: int) -> bool:
+	var right: Vector3i=left+RIGHT[turn]
+	if not check(game.block_at(left)==game.DOOR and game.block_at(right)==game.DOOR,"both closed"): return false
+	for dy in [0,1]:
+		var l:=local_bounds(game,left+Vector3i.UP*dy,turn)
+		var r:=local_bounds(game,right+Vector3i.UP*dy,turn)
+		if not check(absf(l.end.x-1.0)<.0001 and absf(r.position.x)<.0001,"closed panel halves meet with no overlap or hole "+str([turn,dy,l,r])): return false
+		if not check(absf(l.position.x-.02)<.0001 and absf(r.end.x-.98)<.0001,"old external clearance unchanged"): return false
+		if not check(absf(l.position.z-.035)<.0001 and absf(r.position.z-.035)<.0001,"same door plane"): return false
+	return true
+
 func check_pair(game: Node,left: Vector3i,turn: int) -> bool:
 	var right: Vector3i=left+RIGHT[turn]
 	if not check(game.door_pair_hinge(left,turn)==-1 and game.door_pair_hinge(right,turn)==1,"external hinges "+str(turn)): return false
@@ -38,7 +49,7 @@ func collision_check(game:Node,left:Vector3i,turn:int,closed:bool) -> bool:
 	await physics_frame
 	await physics_frame
 	var space:PhysicsDirectSpaceState3D=game.get_world_3d().direct_space_state
-	for x in [.7,1.3]:
+	for x in [.7,.9999,1.0,1.0001,1.3]:
 		var from:=local_to_world(left,turn,Vector3(x,.8,-.35))
 		var to:=local_to_world(left,turn,Vector3(x,.8,1.3))
 		var hit:=space.intersect_ray(PhysicsRayQueryParameters3D.create(from,to,1,[game.player.get_rid()]))
@@ -66,7 +77,8 @@ func run() -> void:
 			if not check(game.place_block(left,game.DOOR) and game.door_pair_hinge(left,turn)==0,"single first placement"): return
 			if not check(local_bounds(game,left,turn)==local_bounds(game,left,turn,false),"single mesh untouched"): return
 			if not check(game.place_block(right,game.DOOR),"second placement"): return
-			if not check(await collision_check(game,left,turn,true),"closed collision"): return
+			if not check(check_closed_pair(game,left,turn),"closed seam"): return
+			if not check(await collision_check(game,left,turn,true),"closed collision including exact seam"): return
 			if not check(game.toggle_structure(left) and game.block_at(right)==game.DOOR and game.toggle_structure(right),"independent open"): return
 			if not check(check_pair(game,left,turn),"paired mesh"): return
 			if not check(await collision_check(game,left,turn,false),"both open collision"): return
@@ -93,7 +105,7 @@ func run() -> void:
 		for turn in range(4):
 			if not check(check_pair(game,pairs[turn],turn),"restored paired orientation"): return
 		if not check(game.player_dig_block(pairs[0]+Vector3i.RIGHT)==game.DOOR and game.door_pair_hinge(pairs[0],0)==0 and local_bounds(game,pairs[0],0)==local_bounds(game,pairs[0],0,false),"existing single restored when partner removed"): return
-		print("DOUBLE DOOR SOLO OK: four orientations, same-room mirrored leaves, real collider/capsule, chunk seam, independent opening and save")
+		print("DOUBLE DOOR SOLO OK: four closed seams, four orientations, same-room mirrored leaves, real collider/capsule, chunk seam, independent opening and save")
 		quit(0); return
 	var lan:Node=game.lan
 	if not check(await wait_for(func(): return lan.ready_for_play and (lan.participants.size()==2 if host else lan.avatars.has(1)),20),"real LAN ready"): return
@@ -119,7 +131,7 @@ func run() -> void:
 			await create_timer(.12).timeout
 			lan.request_block(true,right,game.DOOR)
 			if not check(await wait_for(func(): return game.block_at(right)==game.DOOR),"guest second door"): return
-			if not check(await collision_check(game,left,0,true),"guest closed collision"): return
+			if not check(check_closed_pair(game,left,0) and await collision_check(game,left,0,true),"guest closed mesh seam and collision"): return
 			lan.request_toggle(left)
 			if not check(await wait_for(func(): return game.block_at(left)==game.DOOR_OPEN) and game.block_at(right)==game.DOOR,"independent LAN open"): return
 			await create_timer(.12).timeout
