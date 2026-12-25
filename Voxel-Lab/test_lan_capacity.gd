@@ -343,7 +343,7 @@ func run() -> void:
 	guests[2].request_furnace(furnace,false)
 	await create_timer(.4).timeout
 	var ingots:=int(guests[1].game.inventory.get(43,0))+int(guests[2].game.inventory.get(43,0))
-	if not check(ingots==1 and not host_lan.shared_furnaces.has(furnace),"concurrent collection conserves one ingot"): return
+	if not check(ingots==1 and host_lan.shared_furnaces.has(furnace) and int(host_lan.shared_furnaces[furnace].fuel_uses)==7,"concurrent collection conserves one ingot"): return
 	# Glass progression: crushed stone to sand, a real shared furnace and placed transparent block.
 	if not check(host_lan._stock_add(zico_id,3,1) and host_lan._stock_add(zico_id,10,1),"glass fixture"): return
 	host_lan._send_stock(zico_id)
