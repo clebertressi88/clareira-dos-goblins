@@ -86,6 +86,10 @@ func run() -> void:
 		if not check(remote_scale(manager,99)<1.0 and remote_scale(manager,99)>.9,"remote smooth intermediate height"): return
 		manager._advance_avatars(.3)
 		if not check(is_equal_approx(remote_scale(manager,99),.9) and is_equal_approx(avatar.get_child(0).shape.height,1.65),"remote visual crouch, fixed full capsule"): return
+		# A normal repeated network pose must not reset the name above the
+		# crouched visual between _advance_avatars frames (bed integration).
+		manager._update_avatar(99,Vector3.ZERO,0.0,1,"Teste",true)
+		if not check(is_equal_approx(avatar.get_node("PlayerLabel").position.y,2.08-.10*1.75),"crouched label stays anchored immediately after new pose"): return
 		manager._update_avatar(99,Vector3.ZERO,0.0,1,"Teste",false)
 		manager._advance_avatars(.2)
 		if not check(is_equal_approx(remote_scale(manager,99),1.0),"remote animated stand"): return
