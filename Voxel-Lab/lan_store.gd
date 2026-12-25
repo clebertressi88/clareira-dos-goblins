@@ -24,6 +24,7 @@ const BUCKET_IDS := [12,13,63,64]
 const TOOL_IDS := [12,13,14,17,18,19,20,21,22,63,64]
 const MAX_WATER_SOURCES := 32
 const BIOME_WATER=preload("res://biome_water.gd")
+const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
 const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66]
@@ -256,8 +257,8 @@ static func valid_profile(record: Variant) -> bool:
 	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1) -> bool:
-	if terrain_generation not in [1,2,3]: return false
-	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation==3 else 0)
+	if terrain_generation not in [1,2,3,4]: return false
+	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4] else 0)
 	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
 	for index: int in range(2):
 		var rows: Array=custom if index==0 else removed
@@ -267,7 +268,7 @@ static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			if seen.has(cell): return false
 			seen[cell]=true
-			if index==1 and not (cell.y==0 and (Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8 or (terrain_generation==3 and BIOME_WATER.natural_source_cell(cell)))): return false
+			if index==1 and not (cell.y==0 and (Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8 or (terrain_generation in [3,4] and BIOME_WATER.natural_source_cell(cell)))): return false
 	return true
 
 static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
@@ -289,8 +290,9 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2,3] or not whole(data.get("terrain_generation",1),1,3) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation not in [1,2,3,4] or not whole(data.get("terrain_generation",1),1,4) or int(data.get("terrain_generation",1))!=terrain_generation: return false
 	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
+	if terrain_generation==4 and not whole(data.get("terrain_seed",null),BIOME_V4.SEED,BIOME_V4.SEED): return false
 	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation): return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
