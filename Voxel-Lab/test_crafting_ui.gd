@@ -207,6 +207,9 @@ func _run() -> void:
 	await check_recipe("Fornalha",[3,3,3,3,0,3,3,3,3],31,1)
 	await check_recipe("Cama superior",[6,6,6,10,10,10,0,0,0],37,1)
 	await check_recipe("Cama inferior",[0,0,0,6,6,6,10,10,10],37,1)
+	await check_recipe("Bloco de palha",[59,59,59,59,59,59,59,59,59],65,1)
+	game.call("change_stock",65,2)
+	await check_recipe("Cama de palha",[65,65,65,10,10,10,0,0,0],37,1)
 	for mat: int in [10,3]:
 		var suffix: String="madeira" if mat==10 else "pedra"
 		var pick:=17 if mat==10 else 18
