@@ -137,6 +137,17 @@ func run() -> void:
 	await create_timer(.25).timeout
 	if not check(not host.changes.has(extra) and not client.changes.has(extra),"no stock duplication"): return
 	client_lan.request_block(false,wood,5)
+	await create_timer(.2).timeout
+	if not check(host.changes.get(wood)==5,"untimed trunk break rejected"): return
+	client_lan.request_mining_begin(wood,0)
+	await create_timer(1.1).timeout
+	client_lan.request_mining_finish(wood,0)
+	await create_timer(.2).timeout
+	if not check(host.changes.get(wood)==5,"old hand trunk speed rejected"): return
+	if not check(is_equal_approx(LAN.mining_duration(5,19),.42) and is_equal_approx(LAN.mining_duration(5,20),.24) and is_equal_approx(LAN.mining_duration(5,17),3.0),"axe normal and wrong pick slow"): return
+	client_lan.request_mining_begin(wood,0)
+	await create_timer(LAN.mining_duration(5,0)+.2).timeout
+	client_lan.request_mining_finish(wood,0)
 	await create_timer(.25).timeout
 	await collect_near(client_lan,wood)
 	client_lan.request_craft([5,0,0,0])
