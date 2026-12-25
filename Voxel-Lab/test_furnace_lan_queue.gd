@@ -111,7 +111,7 @@ func run() -> void:
 	if not check(first_ready and second_ready,"real ENet peers ready"): return
 	var first_id:int=first.multiplayer.get_unique_id()
 	var second_id:int=second.multiplayer.get_unique_id()
-	if not check(host._stock_add(first_id,31,1) and host._stock_add(first_id,41,70) and host._stock_add(first_id,40,70),"fixture inventory"): return
+	if not check(host._stock_add(first_id,31,1) and host._stock_add(first_id,41,70) and host._stock_add(first_id,40,8),"fixture inventory"): return
 	host._send_stock(first_id)
 	await create_timer(.15).timeout
 	var furnace:=Vector3i(2,0,1)
@@ -123,10 +123,10 @@ func run() -> void:
 	if not check(first.game.acknowledgements.get(1,false) and int(first.game.inventory.get(41,0))==6 and int(host.shared_furnaces[furnace]["raw_count"])==64 and int(second.game.furnace_states[furnace]["raw_count"])==64,"remote escrow and replicated input"): return
 	first.request_furnace_transfer(furnace,QUEUE.FUEL,true,40,64,2)
 	await create_timer(.25).timeout
-	if not check(first.game.acknowledgements.get(2,false) and int(first.game.inventory.get(40,0))==6 and int(host.shared_furnaces[furnace]["raw_count"])==63 and int(second.game.furnace_states[furnace]["fuel_count"])==63 and float(second.game.furnace_states[furnace]["remaining"])>0.0,"remote auto-start and exact consumption"): return
+	if not check(first.game.acknowledgements.get(2,false) and int(first.game.inventory.get(40,0))==0 and int(host.shared_furnaces[furnace]["raw_count"])==63 and int(second.game.furnace_states[furnace]["fuel_count"])==7 and QUEUE.fuel_uses(second.game.furnace_states[furnace])==7 and float(second.game.furnace_states[furnace]["remaining"])>0.0,"remote auto-start and exact consumption"): return
 	first.request_furnace_transfer(furnace,QUEUE.FUEL,true,40,1,2)
 	await create_timer(.25).timeout
-	if not check(int(first.game.inventory.get(40,0))==6,"replayed serial didn't spend again"): return
+	if not check(int(first.game.inventory.get(40,0))==0,"replayed serial didn't spend again"): return
 	# Fast forward authority clock (still one job per five seconds).
 	host._advance_shared_furnaces(5.0)
 	await create_timer(.2).timeout
@@ -163,7 +163,7 @@ func run() -> void:
 	second=create_peer(false,"two")
 	first_ready=await wait_ready(first)
 	second_ready=await wait_ready(second)
-	if not check(first_ready and second_ready and int(first.game.furnace_states[furnace]["raw_count"])==62 and int(second.game.furnace_states[furnace]["fuel_count"])==62,"host restart restored queued ingredients for all"): return
+	if not check(first_ready and second_ready and int(first.game.furnace_states[furnace]["raw_count"])==62 and int(second.game.furnace_states[furnace]["fuel_count"])==7 and QUEUE.fuel_uses(second.game.furnace_states[furnace])==6,"host restart restored queued ingredients for all"): return
 	host._advance_shared_furnaces(330.0)
 	await create_timer(.25).timeout
 	if not check(int(first.game.furnace_states[furnace]["output_count"])==63 and float(second.game.furnace_states[furnace]["remaining"])==0.0,"resume queued jobs after host restart"): return
@@ -172,7 +172,31 @@ func run() -> void:
 	await create_timer(.35).timeout
 	var total:=int(first.game.inventory.get(43,0))+int(second.game.inventory.get(43,0))
 	if not check(total==64 and not host.shared_furnaces.has(furnace) and not first.game.furnace_states.has(furnace) and not second.game.furnace_states.has(furnace),"all 64 outputs collected, no duplicates after restart"): return
-	if not check(int(first.game.inventory.get(41,0))==6 and int(first.game.inventory.get(40,0))==6,"no repeated deduction on restart"): return
+	if not check(int(first.game.inventory.get(41,0))==6 and int(first.game.inventory.get(40,0))==0,"no repeated deduction on restart"): return
+	# With one fresh mineral coal, a single job leaves seven paid uses.
+	first_id=first.multiplayer.get_unique_id()
+	if not check(host._stock_add(first_id,40,1),"one additional mineral coal fixture"): return
+	host._send_stock(first_id)
+	await create_timer(.15).timeout
+	first.request_furnace_transfer(furnace,QUEUE.RAW,true,41,1,2)
+	await create_timer(.2).timeout
+	first.request_furnace_transfer(furnace,QUEUE.FUEL,true,40,1,3)
+	await create_timer(.2).timeout
+	host._advance_shared_furnaces(5.1)
+	await create_timer(.2).timeout
+	first.request_furnace_transfer(furnace,QUEUE.RESULT,false,0,64,4)
+	second.request_furnace_transfer(furnace,QUEUE.RESULT,false,0,64,2)
+	await create_timer(.25).timeout
+	if not check(int(first.game.inventory.get(43,0))+int(second.game.inventory.get(43,0))==65 and QUEUE.fuel_uses(host.shared_furnaces[furnace])==7 and not QUEUE.has_contents(host.shared_furnaces[furnace]) and QUEUE.fuel_uses(second.game.furnace_states[furnace])==7,"real peers see idle heat after exactly one additional output"): return
+	if not check(host.save_now(),"actual idle heat save"): return
+	var idle_save:=STORE.load_recovery(test_prefix+"_host.json")["data"] as Dictionary
+	if not check(QUEUE.fuel_uses(QUEUE.from_wire(idle_save["furnaces"][0].slice(3)))==7,"actual save preserves all seven unused units"): return
+	var v2:=idle_save.duplicate(true)
+	v2["furnaces"][0]=[furnace.x,furnace.y,furnace.z,2.0,43,41,2,40,1,0]
+	if not check(STORE.valid_world(v2) and QUEUE.fuel_uses(QUEUE.from_wire(v2["furnaces"][0].slice(3)))==0,"old v2 row accepted without free credit"): return
+	first.request_block(false,furnace,31)
+	await create_timer(.3).timeout
+	if not check(host.game.block_at(furnace)==0 and not host.shared_furnaces.has(furnace) and not first.game.furnace_states.has(furnace) and not second.game.furnace_states.has(furnace) and int(first.game.inventory.get(40,0))==0,"break idle furnace clears heat on all peers and no coal refunded"): return
 	await close_peer(first)
 	await close_peer(second)
 	await close_peer(host)
