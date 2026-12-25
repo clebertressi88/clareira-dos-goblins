@@ -68,15 +68,15 @@ func _run() -> void:
 	for raw: int in [5,41,46]:
 		for fuel: int in [10,36,40]:
 			var output:=36 if raw==5 else 43 if raw==41 else 47
-			game.call("change_stock",raw,2)
-			game.call("change_stock",fuel,2)
+			game.call("change_stock",raw,2-int(game.call("stock",raw)))
+			game.call("change_stock",fuel,2-int(game.call("stock",fuel)))
 			var raw_before: int=game.call("stock",raw)
 			var fuel_before: int=game.call("stock",fuel)
 			var output_before: int=game.call("stock",output)
 			game.call("open_storage",furnace,31)
 			var sources: Dictionary=game.get("furnace_available_buttons")
 			var take_button: Button=game.get("furnace_output_slot")
-			# One-at-a-time placement via the right-button control.
+			# Right click takes half of each fresh two-item test stack.
 			var right:=InputEventMouseButton.new()
 			right.pressed=true
 			right.button_index=MOUSE_BUTTON_RIGHT
