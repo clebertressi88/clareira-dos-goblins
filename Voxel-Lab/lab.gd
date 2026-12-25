@@ -2899,7 +2899,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
 				var kind := block_at(p)
-				if kind==AIR or kind==WATER:
+				if kind==AIR or kind==WATER or (kind==SAND and sand_visuals.has(p)):
 					continue
 				if kind==GLASS:
 					for face: Array in FACE_DATA:
@@ -3089,6 +3089,8 @@ func build_water_sector(key: Vector2i) -> void:
 		water_meshes[key].mesh=null
 
 func unload_sector(key: Vector2i) -> void:
+	for p:Vector3i in sand_visuals.keys():
+		if sector_at(p)==key: sand_end_visual(p,false)
 	if chunks.has(key):
 		chunks[key].queue_free()
 		chunks.erase(key)
@@ -3278,7 +3280,222 @@ func lan_next_grass_change(dt: float) -> Variant:
 func rebuild_door_neighborhood(base: Vector3i) -> void:
 	rebuild_around(base,2)
 
+# Sand gravity. Logical terrain always commits both cells together; falling
+# cubes are cosmetic. A temporary destination collider preserves the physical
+# settled block while its normal mesh is hidden for the short falling effect.
+const SAND_SCAN_LIMIT:=24
+const SAND_TRACKED_LIMIT:=20000
+const SAND_STEPS_PER_TICK:=1 # one terrain rebuild transaction per 0.10 s
+const SAND_VISUAL_LIMIT:=8
+var sand_pending:Dictionary={} # sector -> unique columns
+var sand_pending_count:=0
+var sand_restore_scan:Array=[]
+var sand_restore_index:=0
+var sand_restore_retry:=false
+var sand_sector_cursor:=0
+var sand_tick:=0.0
+var sand_visuals:Dictionary={} # destination -> transient node/proxy only
+
+func sand_authority() -> bool:
+	# A LAN input façade never owns world state. Only the real session may
+	# inspect host authority and authorize a gravity transaction.
+	return not lan_mode or (is_instance_valid(lan) and lan is LAN_SESSION and lan.hosting and lan.ready_for_play and not lan.save_failed and not lan.session_ending)
+
+func sand_resume_edits() -> void:
+	# A save during a cascade already includes all committed blocks. Rescan
+	# edited supports lazily on restart, so any still unsupported sand resumes.
+	sand_restore_scan=changes.keys()
+	sand_restore_index=0
+	sand_restore_retry=false
+
+func sand_mark_column(cell:Vector3i) -> void:
+	if not sand_authority() or cell.y<MIN_Y or cell.y>MAX_Y: return
+	var key:=sector_at(cell)
+	var column:=Vector2i(cell.x,cell.z)
+	var columns:Dictionary=sand_pending.get(key,{})
+	if columns.has(column): return
+	if sand_pending_count>=SAND_TRACKED_LIMIT:
+		sand_restore_retry=true
+		return
+	columns[column]=true
+	sand_pending[key]=columns
+	sand_pending_count+=1
+
+func sand_note_edit(p:Vector3i) -> void:
+	if not sand_authority(): return
+	if solid_at(p)==SAND or (p.y<MAX_Y and solid_at(p+Vector3i.UP)==SAND): sand_mark_column(p)
+
+func sand_candidate(column:Vector2i) -> Vector3i:
+	# Lowest unsupported sand first; stacked grains settle bottom-up.
+	for y in range(MIN_Y+1,MAX_Y+1):
+		var p:=Vector3i(column.x,y,column.y)
+		if solid_at(p)==SAND and solid_at(p+Vector3i.DOWN)==AIR: return p
+	return Vector3i(column.x,MIN_Y,column.y)
+
+func sand_target(source:Vector3i) -> Vector3i:
+	if source.y<=MIN_Y or solid_at(source)!=SAND: return source
+	var destination:=source
+	for y in range(source.y-1,MIN_Y,-1):
+		var next:=Vector3i(source.x,y,source.z)
+		# Only air/water can be displaced. Other materials, including
+		# protective structures, are never destroyed by sand gravity.
+		if solid_at(next)!=AIR: break
+		destination=next
+	return destination
+
+func sand_path_clear(source:Vector3i,destination:Vector3i) -> bool:
+	if destination.y>=source.y or destination.x!=source.x or destination.z!=source.z: return false
+	# A user-placed bucket source is protected exactly as during LAN block
+	# placement. Sand can still fall through ordinary/natural water cells.
+	if custom_water_sources.has(destination) or crop_growth.has(destination) or plantings.has(destination): return false
+	for y in range(destination.y,source.y):
+		var p:=Vector3i(source.x,y,source.z)
+		if lan_mode:
+			if not sand_authority() or lan._occupied(p): return false
+		else:
+			if is_instance_valid(player) and LAN_SESSION.player_body_box(player.position).intersects(AABB(Vector3(p),Vector3.ONE)): return false
+			if is_instance_valid(mob_manager) and mob_manager.call("occupies",p): return false
+			if is_instance_valid(goblin) and goblin_health>0 and AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58)).intersects(AABB(Vector3(p),Vector3.ONE)): return false
+	return true
+
+func sand_active_sectors() -> Dictionary:
+	var active:Dictionary={}
+	for key:Vector2i in chunks: active[key]=true
+	if lan_mode and sand_authority():
+		# The host can authorize guest edits far from its own camera without
+		# meshing that remote terrain. Limit activity to their local vicinity.
+		for id:int in lan.positions:
+			var pos:Vector3=player.position if id==1 else lan.positions[id]
+			var key:=sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
+			for dz in range(-1,2):
+				for dx in range(-1,2): active[key+Vector2i(dx,dz)]=true
+	return active
+
+func advance_sand_authority(dt:float) -> void:
+	if not sand_authority(): return
+	sand_tick+=dt
+	if sand_tick<.10: return
+	sand_tick=0.0
+	# Discover old unsupported columns using only saved edits, without a full
+	# terrain scan. A full queue can request another bounded scan later.
+	if sand_restore_retry and sand_pending_count<SAND_TRACKED_LIMIT/2 and sand_restore_scan.is_empty(): sand_resume_edits()
+	var end:=mini(sand_restore_index+SAND_SCAN_LIMIT,sand_restore_scan.size())
+	while sand_restore_index<end:
+		var edited:Vector3i=sand_restore_scan[sand_restore_index]
+		# Do not evaluate unloaded remote terrain just to rediscover a column.
+		# Actual solids are queried only when an edited air/sand column is active.
+		if int(changes.get(edited,-1)) in [AIR,SAND]: sand_mark_column(edited)
+		sand_restore_index+=1
+	if sand_restore_index>=sand_restore_scan.size(): sand_restore_scan.clear(); sand_restore_index=0
+	if sand_pending_count==0: return
+	var keys:Array=sand_active_sectors().keys()
+	if keys.is_empty(): return
+	var attempted:=0
+	for i in range(keys.size()):
+		var idx:=posmod(sand_sector_cursor+i,keys.size())
+		var key:Vector2i=keys[idx]
+		if not sand_pending.has(key): continue
+		var columns:Dictionary=sand_pending[key]
+		if columns.is_empty(): sand_pending.erase(key); continue
+		var column:Vector2i=columns.keys()[0]
+		# Rotate blocked columns instead of starving other work in this sector.
+		columns.erase(column)
+		var from:=sand_candidate(column)
+		var keep:=from.y>MIN_Y
+		if keep:
+			var to:=sand_target(from)
+			if to!=from:
+				if lan_mode: lan.commit_sand_move(from,to)
+				elif sand_path_clear(from,to): sand_apply_final(from,to)
+			# Revisit one column per tick until all of its sand settles; if it
+			# was obstructed by a body, retry only while its sector is active.
+		if keep: columns[column]=true
+		else: sand_pending_count-=1
+		if columns.is_empty(): sand_pending.erase(key)
+		attempted+=1
+		if attempted>=SAND_STEPS_PER_TICK:
+			sand_sector_cursor=idx+1
+			return
+	sand_sector_cursor+=1
+
+func sand_end_visual(cell:Vector3i,rebuild:bool=true) -> void:
+	if not sand_visuals.has(cell): return
+	var view:Dictionary=sand_visuals[cell]
+	sand_visuals.erase(cell)
+	if is_instance_valid(view["node"]): view["node"].queue_free()
+	if is_instance_valid(view["proxy"]): view["proxy"].queue_free()
+	if rebuild and chunks.has(sector_at(cell)): build_sector(sector_at(cell))
+
+func sand_begin_visual(source:Vector3i,destination:Vector3i) -> void:
+	if not chunks.has(sector_at(destination)) or sand_visuals.size()>=SAND_VISUAL_LIMIT or not dropped_block_meshes.has(SAND): return
+	var node:=MeshInstance3D.new()
+	node.name="AreiaCaindo"
+	node.mesh=dropped_block_meshes[SAND]
+	node.material_override=material
+	node.scale=Vector3.ONE/.32
+	node.position=Vector3(source)+Vector3.ONE*.5
+	node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	var proxy:=StaticBody3D.new()
+	proxy.name="AreiaColisaoTemporaria"
+	proxy.position=Vector3(destination)+Vector3.ONE*.5
+	proxy.collision_layer=1
+	proxy.collision_mask=0
+	var collider:=CollisionShape3D.new()
+	var box:=BoxShape3D.new()
+	box.size=Vector3.ONE
+	collider.shape=box
+	proxy.add_child(collider)
+	add_child(proxy)
+	sand_visuals[destination]={"node":node,"proxy":proxy,"origin":node.position,"end":proxy.position,"elapsed":0.0,"duration":clampf(sqrt(float(source.y-destination.y)/12.0),.18,.65)}
+
+func advance_sand_visuals(dt:float) -> void:
+	var reveal_budget:=1 # do not rebuild many chunks on a single late frame
+	for p:Vector3i in sand_visuals.keys():
+		var view:Dictionary=sand_visuals[p]
+		if not chunks.has(sector_at(p)) or solid_at(p)!=SAND:
+			sand_end_visual(p,chunks.has(sector_at(p)))
+			continue
+		view["elapsed"]=float(view["elapsed"])+dt
+		var t:=clampf(float(view["elapsed"])/float(view["duration"]),0.0,1.0)
+		var node:MeshInstance3D=view["node"]
+		if is_instance_valid(node): node.position=Vector3(view["origin"]).lerp(Vector3(view["end"]),t*t)
+		if t>=1.0 and reveal_budget>0:
+			reveal_budget-=1
+			sand_end_visual(p)
+
+func sand_apply_final(source:Vector3i,destination:Vector3i) -> void:
+	# Called by the local solo authority or by a host-authorized reliable RPC.
+	# Both overrides exist before physics rebuild/save: no falling entity in
+	# the save, no drop, no transfer of inventory and no partial transaction.
+	sand_end_visual(source,false)
+	sand_end_visual(destination,false)
+	changes[source]=AIR
+	changes[destination]=SAND
+	if lan_mode:
+		lan_clear_blocked_placement(source)
+		if is_instance_valid(lan) and lan.hosting:
+			lan_queue_grass_after_edit(source)
+			lan_queue_grass_after_edit(destination)
+	else:
+		grass_after_edit(source)
+		grass_after_edit(destination)
+	sand_begin_visual(source,destination)
+	var keys:Dictionary={sector_at(source):true}
+	for n:Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]: keys[sector_at(source+n)]=true
+	# Source and destination have the same X/Z; water must be recalculated
+	# even when the origin is above its allowed region but destination is wet.
+	if water_region(source) or water_region(destination): recompute_water(keys)
+	if not stream_job.is_empty() and keys.has(stream_job["key"]):
+		var key:Vector2i=stream_job["key"]
+		stream_job.clear()
+		stream_queue.push_front(key)
+	for key:Vector2i in keys:
+		if chunks.has(key): build_sector(key)
+
 func rebuild_around(p: Vector3i,radius: int=1) -> void:
+	if sand_visuals.has(p) and solid_at(p)!=SAND: sand_end_visual(p,false)
+	sand_note_edit(p)
 	var keys: Dictionary = {sector_at(p):true}
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
 		for distance in range(1,radius+1):
@@ -4170,7 +4387,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.84"
+	title.text="Reino Goblin 0.1.85"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -7670,7 +7887,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.84"
+	get_window().title = "Reino Goblin 0.1.85"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -7681,6 +7898,7 @@ func _ready() -> void:
 	material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	prepare_dropped_blocks()
 	load_lab()
+	if not lan_mode: sand_resume_edits()
 	apple_material.roughness=.70
 	sprout_mesh=make_sprout_mesh()
 	for stage in range(4):
@@ -8995,6 +9213,7 @@ func _physics_process(dt: float) -> void:
 		chest_lid_tick=0.0
 		if not chest_lids.is_empty() or not open_chest_cells.is_empty(): refresh_chest_lids()
 	advance_mining_debris(dt)
+	advance_sand_visuals(dt)
 	if is_instance_valid(player): advance_furnaces(dt)
 	if not is_instance_valid(player): return
 	var ui_blocks_input:=menu_open or command_open or inventory_open or (is_instance_valid(sign_dialog) and sign_dialog.visible)
@@ -9126,6 +9345,7 @@ func _physics_process(dt: float) -> void:
 	if not lan_mode: advance_decay(dt)
 	if not lan_mode: advance_falling_trees(dt)
 	if not lan_mode: advance_grass(dt)
+	if not lan_mode: advance_sand_authority(dt)
 	advance_water(dt)
 	if not lan_mode: update_apples(dt)
 	else:
@@ -9953,7 +10173,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.84 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.85 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
