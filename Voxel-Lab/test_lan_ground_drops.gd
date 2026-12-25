@@ -152,14 +152,34 @@ func run() -> void:
 	a.request_mining_finish(full_cell,17)
 	await create_timer(.2).timeout
 	if not check(host.game.block_at(full_cell)==3 and a.game.tools[17][0]==wear_before,"drop cap refuses break before editing or wear"): return
+	# No material needs no capacity, but even an old direct request cannot skip the timer.
+	var hand_cell:=Vector3i(4,0,3)
+	a.request_block(false,hand_cell,3)
+	await create_timer(.2).timeout
+	if not check(host.game.block_at(hand_cell)==3,"untimed direct rock request denied"): return
+	a.request_mining_begin(hand_cell,0)
+	await create_timer(1.8).timeout
+	a.request_mining_finish(hand_cell,0)
+	await create_timer(.2).timeout
+	if not check(host.game.block_at(hand_cell)==3,"old hand speed is rejected"): return
+	a.request_mining_begin(hand_cell,0)
+	await create_timer(LAN.mining_duration(3,0)+.2).timeout
+	a.request_mining_finish(hand_cell,0)
+	await create_timer(.2).timeout
+	if not check(host.game.block_at(hand_cell)==0 and a.game.block_at(hand_cell)==0 and b.game.block_at(hand_cell)==0 and host.ground_item_total==STORE.MAX_GROUND_ITEMS and host.ground_drops.is_empty() and a.game.tools[17][0]==wear_before,"slow hand finishes rock at full capacity, no loot/wear"): return
 	host.ground_item_total=0
 	# Persist an uncollected material, then actually close/recreate ENet and
 	# reconnect the same guest identity. No old-world inventory is lost.
-	a.request_block(false,full_cell,3)
+	a.request_mining_begin(full_cell,17)
+	await create_timer(.92).timeout
+	a.request_mining_finish(full_cell,17)
 	await create_timer(.3).timeout
 	if not check(host.ground_item_total==1 and host.save_now(),"save uncollected material"): return
 	var saved: Dictionary=STORE.load_recovery(test_prefix+"_world.json")["data"]
 	if not check(saved["format"]==STORE.FORMAT and saved["drops"].size()==1,"v2 save includes live drop"): return
+	var previous:=saved.duplicate(true)
+	previous["format"]=STORE.PREVIOUS_FORMAT
+	if not check(STORE.valid_world(previous),"previous .77 v2 save accepted by .78"): return
 	var legacy:=saved.duplicate(true)
 	legacy["format"]=STORE.LEGACY_FORMAT
 	legacy.erase("drops")
