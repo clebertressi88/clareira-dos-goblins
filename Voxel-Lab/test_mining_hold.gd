@@ -129,7 +129,10 @@ func run() -> void:
 	peer.set_meta("lan_peer",2)
 	game.add_child(peer)
 	game.step_mining_hold(.1,true,{"collider":peer,"position":Vector3.ZERO,"normal":Vector3.BACK})
-	if not check(receiver.cancels==2 and not game.mining_hold_active,"player interaction ends current gesture"): return
+	if not check(receiver.cancels==2 and game.mining_hold_active and game.mining_kind==game.AIR,"transient player occlusion pauses mining without attack or lost gesture"): return
+	game.step_mining_hold(.016,true,new_hit)
+	if not check(receiver.begins.back()==[different,0] and game.mining_kind==game.WOOD,"aim returns after occlusion without second mouse click"): return
+	game.cancel_mining()
 	# Unmineable bedrock is not retried, even while held.
 	game.changes[third]=game.BEDROCK
 	game.rebuild_around(third)
@@ -138,7 +141,7 @@ func run() -> void:
 	var total_begins:=receiver.begins.size()
 	for i in range(5): game.step_mining_hold(.1,true,game.mining_ray())
 	if not check(receiver.begins.size()==total_begins,"unmineable target never produces repeat tickets"): return
-	# Failure/no acknowledgement timeout ends the gesture instead of repeat finish.
+	# Failure/no acknowledgement: one fresh bounded retry, no replay; then aim change resumes.
 	game.changes[third]=game.WOOD
 	game.rebuild_around(third)
 	await settle()
@@ -146,9 +149,44 @@ func run() -> void:
 	if not check(hit_cell(hit)==third and game.start_mining(third),"start timeout test"): return
 	game.step_mining_hold(3.14,true,hit)
 	var total_finishes:=receiver.finishes.size()
-	for i in range(6): game.step_mining_hold(.6,true,hit)
-	if not check(receiver.finishes.size()==total_finishes and not game.mining_hold_active and game.mining_finish_pending.is_empty(),"unconfirmed finish times out without repeat or fresh ticket"): return
+	var retry_begins:=receiver.begins.size()
+	game.step_mining_hold(3.01,true,hit)
+	if not check(receiver.finishes.size()==total_finishes and game.mining_hold_active and game.mining_finish_pending.is_empty(),"timeout keeps gesture armed, no replay"): return
+	game.step_mining_hold(.15,true,hit)
+	if not check(receiver.begins.size()==retry_begins,"retry cooldown avoids spam"): return
+	game.step_mining_hold(.21,true,hit)
+	if not check(receiver.begins.size()==retry_begins+1 and game.mining_elapsed==0.0,"fresh retry begins with zero progress"): return
+	game.step_mining_hold(3.14,true,hit)
+	if not check(receiver.finishes.size()==total_finishes+1,"retry sends one new finish only after full duration"): return
+	game.step_mining_hold(3.01,true,hit)
+	for i in range(30): game.step_mining_hold(.6,true,hit)
+	if not check(receiver.begins.size()==retry_begins+1 and receiver.finishes.size()==total_finishes+1 and game.mining_hold_active,"second denial blocks same target without network spam"): return
+	# A remote player can change terrain while we wait; no matched tool wear
+	# means no success debris. A new aim still restarts on the next block.
+	new_hit["collider"]=hit.collider
+	game.step_mining_hold(.016,true,new_hit)
+	if not check(receiver.begins.size()==retry_begins+2 and receiver.begins.back()==[different,0] and game.mining_elapsed==0.0,"new target resumes held mining after denial"): return
+	game.cancel_mining()
+	# Actual other-peer race shape: block disappears, our valid axe never wears.
+	# The existing host race test guarantees only one peer gets the wear/drop.
+	game.grant_tool(game.ITEM_WOOD_AXE,2)
+	game.changes[third]=game.WOOD
+	game.rebuild_around(third)
+	await settle()
+	hit=game.mining_ray()
+	var old_bursts: int=game.mining_debris_serial
+	if not check(hit_cell(hit)==third and game.start_mining(third),"start concurrent race scenario"): return
+	game.step_mining_hold(.55,true,hit)
+	game.changes[third]=game.AIR
+	game.rebuild_around(third)
+	if not check(game.confirm_mining_finish(3.01)==false and game.mining_hold_active and game.tool_remaining(game.ITEM_WOOD_AXE)==2 and game.mining_debris_serial==old_bursts,"other miner commit without our wear is not our break but keeps hold"): return
+	var next_body:=StaticBody3D.new()
+	game.add_child(next_body)
+	new_hit["collider"]=next_body
+	game.step_mining_hold(.36,true,new_hit)
+	if not check(receiver.begins.back()==[different,game.ITEM_WOOD_AXE] and game.mining_elapsed==0.0,"race recovery begins fresh target with unchanged usable axe"): return
+	game.cancel_mining()
 	game.lan_mode=false
 	game.lan=null
-	print("MINING HOLD LAN OK: consecutive distinct tickets, split authoritative commit/sync, fallback, release/target/interaction cancellation and no retry after timeout")
+	print("MINING HOLD LAN OK: consecutive distinct tickets, split authoritative commit/sync, fallback, release/target cancellation, transient occlusion, bounded fresh retry and new target recovery")
 	quit(0)
