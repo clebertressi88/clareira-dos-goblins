@@ -5,7 +5,7 @@ const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 15
+const PROTOCOL := 16
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -34,6 +34,7 @@ const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
 const MAX_EDITS := STORE.MAX_EDITS
 const HOST_SAVE := "user://voxel_lan_host_v1.json"
 const HOST_CAVERN_SAVE := "user://voxel_lan_host_cavernas_v2.json"
+const HOST_BIOMES_SAVE := "user://voxel_lan_host_biomas_v1.json"
 const DEVICE_SAVE := "user://voxel_lan_identity_v1.json"
 var game
 var ready_for_play := false
@@ -44,6 +45,9 @@ var avatars: Dictionary = {}
 # One cached mesh per slot: blocky silhouette without extra draw calls.
 var avatar_meshes: Dictionary = {}
 var positions: Dictionary = {}
+var previous_positions: Dictionary={}
+var pose_motion: Dictionary={}
+var recent_placements: Dictionary={} # Host only; short-lived, never persisted.
 var rotations: Dictionary = {}
 var crouch_states: Dictionary={} # Cosmetic, never persisted.
 var inventories: Dictionary = {}
@@ -85,6 +89,9 @@ var loaded_ok := false
 var leave_finished := false
 var leave_ok := false
 var craft_pending := false
+var bucket_request_seen: Dictionary={}
+var bucket_serial:=0
+var bucket_pending:=false
 var host_recovered := false
 
 static func private_address(address: String) -> bool:
@@ -116,7 +123,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2):
+		if map_generation not in [1,2,3] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation)
@@ -135,6 +142,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			generation=int(data["generation"])
 			profiles=data["profiles"].duplicate(true)
 			host_recovered=String(recovered.get("source",""))!=""
+			if game.has_method("lan_load_tree_sapling_rows"): game.lan_load_tree_sapling_rows(data.get("sapling_sites",[]))
 			for row in data["edits"]:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 				game.ensure_dynamic_tree(game.sector_at(cell))
@@ -155,6 +163,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				game.crop_kinds[crop_cell]=int(row[4]) if row.size()==5 else 44
 			game.day_clock=float(data["day_clock"])
 			_restore_ground_drops(data.get("drops",[]))
+			if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),false)
 			_rebuild_snapshot()
 		else:
 			world_id=STORE.token()
@@ -217,7 +226,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int) -> bool:
-	if value not in [1,2]: return false
+	if value not in [1,2,3]: return false
 	if game.has_method("lan_prepare_generation"): return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -232,6 +241,8 @@ func _capture_host() -> void:
 	if not participants.has(1): return
 	var record: Dictionary=game.lan_capture_profile()
 	crouch_states[1]=_valid_crouch_report(game.player.position,record.get("crouching",false))
+	var blocked:Variant=record.get("blocked_placement",null)
+	record.erase("blocked_placement")
 	record.erase("crouching")
 	record["inventory"]=STORE.inventory_rows(inventories[1])
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
@@ -240,6 +251,7 @@ func _capture_host() -> void:
 	if STORE.valid_profile(record): profiles["host"]=record
 	positions[1]=game.player.position
 	rotations[1]=game.player.rotation.y
+	if blocked is Vector3i: _try_trapped_rollback(1,blocked,positions[1],positions[1],0.0)
 
 func save_now() -> bool:
 	if not hosting or not loaded_ok: return true
@@ -260,7 +272,12 @@ func save_now() -> bool:
 	for cell:Vector3i in shared_signs: signs.append([cell.x,cell.y,cell.z,str(shared_signs[cell])])
 	var next_generation:=generation+1
 	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows()}
-	if terrain_generation==2: data["terrain_generation"]=2
+	if game.has_method("lan_tree_sapling_rows"): data["sapling_sites"]=game.lan_tree_sapling_rows()
+	if game.has_method("lan_water_rows"):
+		var water: Array=game.lan_water_rows()
+		data["water_sources"]=water[0]
+		data["removed_water_sources"]=water[1]
+	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
 	if not STORE.write_atomic(world_path,data,false,terrain_generation):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -385,6 +402,9 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	var crops: Array=[]
 	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell]),int(game.crop_kinds.get(cell,44))])
 	_snapshot_crops.rpc_id(id,crops)
+	if game.has_method("lan_water_rows"):
+		var water: Array=game.lan_water_rows()
+		_water_sync.rpc_id(id,water[0],water[1])
 	for cell: Vector3i in shared_chests: _chest_sync.rpc_id(id,cell,STORE.inventory_rows(shared_chests[cell]))
 	for cell: Vector3i in shared_furnaces:
 		_furnace_sync.rpc_id(id,cell,FURNACE_QUEUE.wire(shared_furnaces[cell]))
@@ -401,6 +421,7 @@ func _reject(reason: String) -> void:
 	status=reason
 
 func _peer_left(id: int) -> void:
+	bucket_request_seen.erase(id)
 	hunger_pose_ms.erase(id)
 	crouch_states.erase(id)
 	hunger_activity.erase(id)
@@ -419,6 +440,8 @@ func _peer_left(id: int) -> void:
 	inventories.erase(id)
 	mine_tickets.erase(id)
 	positions.erase(id)
+	previous_positions.erase(id)
+	pose_motion.erase(id)
 	rotations.erase(id)
 	last_actions.erase(id)
 	last_hits.erase(id)
@@ -437,7 +460,7 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2] or not STORE.valid_token(id) or not _prepare_world_generation(value):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3] or not STORE.valid_token(id) or not _prepare_world_generation(value):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -470,7 +493,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -555,7 +578,8 @@ func _advance_leaf_decay(dt: float) -> void:
 	if not _can_spawn_ground(2): return
 	var cell: Variant=game.lan_next_leaf_decay(dt)
 	if not cell is Vector3i or not STORE.valid_cell(cell.x,cell.y,cell.z) or game.block_at(cell)!=6: return
-	var materials:=STORE.natural_leaf_loot(cell)
+	var materials:Array[int]=game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell)
+	if game.has_method("remember_tree_sapling_sites"): game.remember_tree_sapling_sites(cell)
 	_apply_block(cell,0,0,0,0)
 	for peer: int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,0,0,0,0)
@@ -695,11 +719,19 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	var elapsed:=float(now-int(hunger_pose_ms.get(id,now)))*.001
 	var horizontal:=Vector2(pos.x-previous_pos.x,pos.z-previous_pos.z).length()
 	hunger_activity[id]=_hunger_rate(horizontal,elapsed)
+	if elapsed>=.025 and elapsed<=.35 and pos.distance_to(previous_pos)<=2.0 and horizontal/elapsed<=10.0:
+		previous_positions[id]=previous_pos
+		pose_motion[id]=(pos-previous_pos)/elapsed
+	else:
+		previous_positions.erase(id)
+		pose_motion.erase(id)
 	hunger_pose_ms[id]=now
 	positions[id]=pos
 	rotations[id]=float(pose[3])
 	crouch_states[id]=not bool(drown_pending.get(id,false)) and _valid_crouch_report(pos,record.get("crouching",false))
 	profiles[participants[id]]=trusted
+	var blocked:Variant=record.get("blocked_placement",null)
+	if blocked is Vector3i and not bool(drown_pending.get(id,false)): _try_trapped_rollback(id,blocked,pos,previous_pos,elapsed)
 
 @rpc("any_peer","call_remote","unreliable_ordered")
 func _submit_pose(record: Dictionary) -> void:
@@ -877,7 +909,7 @@ func _advance_avatars(dt: float) -> void:
 func _within_reach(id: int,cell: Vector3i) -> bool:
 	if not inventories.has(id) or not positions.has(id): return false
 	if not STORE.valid_cell(cell.x,cell.y,cell.z): return false
-	var pos: Vector3=positions[id]
+	var pos: Vector3=game.player.position if id==1 else positions[id]
 	return (Vector3(cell)+Vector3.ONE*.5).distance_to(pos+Vector3.UP*.8)<=6.0
 
 func _rate_limit(id: int) -> bool:
@@ -941,7 +973,7 @@ static func mining_duration(kind: int,tool: int) -> float:
 
 func request_mining_begin(cell: Vector3i,kind: int) -> void:
 	if not ready_for_play: return
-	var tool:=kind if kind in STORE.TOOL_IDS else 0
+	var tool:=kind if kind in STORE.MINING_TOOL_IDS else 0
 	if hosting: _mining_begin(1,cell,tool)
 	else: _mine_begin_request.rpc_id(1,cell,tool)
 
@@ -951,7 +983,7 @@ func _mine_begin_request(cell: Vector3i,tool: int) -> void:
 
 func _valid_mining_tool(id: int,tool: int) -> bool:
 	if tool==0: return true
-	if tool not in STORE.TOOL_IDS or int(inventories.get(id,{}).get(tool,0))<=0 or not participants.has(id): return false
+	if tool not in STORE.MINING_TOOL_IDS or int(inventories.get(id,{}).get(tool,0))<=0 or not participants.has(id): return false
 	var uses: Array=STORE.tools_from_rows(profiles[participants[id]].get("tools",[])).get(tool,[])
 	return not uses.is_empty() and int(uses[0])>0
 
@@ -976,7 +1008,7 @@ func _mine_cancel_request() -> void:
 
 func request_mining_finish(cell: Vector3i,kind: int) -> void:
 	if not ready_for_play: return
-	var tool:=kind if kind in STORE.TOOL_IDS else 0
+	var tool:=kind if kind in STORE.MINING_TOOL_IDS else 0
 	if hosting: _mining_finish(1,cell,tool)
 	else: _mine_finish_request.rpc_id(1,cell,tool)
 
@@ -1162,6 +1194,9 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old: int=game.block_at(cell)
+	# Even before its visual fill arrives, a live water source is occupied.
+	# Deny provisional solid placement there before any stock debit/rollback.
+	if placing and game.has_method("bucket_available_source") and game.bucket_available_source(cell): return
 	# The direct legacy block RPC must not bypass the rock or trunk timer.
 	if not placing and (hard_rock(old) or old==5) and mining_tool<0: return
 	if placing and kind==32:
@@ -1187,9 +1222,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	var above:=cell+Vector3i.UP
 	if placing:
 		if kind not in BLOCKS or old!=0 or game.crop_growth.has(cell): return
-		var bounds:=AABB(Vector3(cell),Vector3.ONE)
-		for peer_pos: Vector3 in positions.values():
-			if bounds.intersects(AABB(peer_pos+Vector3(-.29,.02,-.29),Vector3(.58,1.61,.58))): return
+		if _occupied(cell,id): return
 		next=kind
 		stock_kind=kind
 		delta=-1
@@ -1197,7 +1230,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	else:
 		if old not in BLOCKS or old not in ITEMS: return
 		if mining_yields(old,mining_tool): materials.append(old)
-		if old==6 and not game.changes.has(cell): materials.append_array(STORE.natural_leaf_loot(cell))
+		if old==6 and not game.changes.has(cell): materials.append_array(game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell))
 		if old==1 and absi(hash(cell))%5==0: materials.append(44)
 		if natural_grass:
 			if absi(hash(cell+Vector3i(89,3,19)))%7==0: materials.append(58)
@@ -1212,7 +1245,10 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	# A furnace containing only spent/paid residual heat may be broken. Clear
 	# that credit only after all edit/loot-capacity checks have succeeded.
 	if not placing and old==31 and shared_furnaces.has(cell): _broadcast_furnace(cell,{})
+	if not placing and old==6 and not game.changes.has(cell) and game.has_method("remember_tree_sapling_sites"): game.remember_tree_sapling_sites(cell)
 	_apply_block(cell,next,id,stock_kind,delta)
+	if placing and kind in [1,2,3,5,6,10,15,40,41,46,47]:
+		remember_placement(cell,id,kind)
 	for peer: int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,next,id,stock_kind,delta)
 	if not placing:
@@ -1231,11 +1267,69 @@ func _set_turn(cell: Vector3i,turn: int) -> void:
 	else: orientations[cell]=clampi(turn,0,8 if game.block_at(cell)==32 else 3)
 	if game.has_method("lan_set_structure_orientation"): game.lan_set_structure_orientation(cell,turn)
 
-func _occupied(cell: Vector3i) -> bool:
+# Same full-height capsule envelope on host and guests; slight foot inset
+# permits blocks UNDER a player, not inside their feet/head.
+static func player_body_box(pos:Vector3,pad:float=0.0) -> AABB:
+	return AABB(pos+Vector3(-.30-pad,.025,-.30-pad),Vector3(.60+pad*2.0,1.60,.60+pad*2.0))
+
+func _occupied(cell: Vector3i,actor:int=-1) -> bool:
 	var bounds:=AABB(Vector3(cell),Vector3.ONE)
-	for peer_pos: Vector3 in positions.values():
-		if bounds.intersects(AABB(peer_pos+Vector3(-.29,.02,-.29),Vector3(.58,1.61,.58))): return true
+	var now:=Time.get_ticks_msec()
+	for peer:int in positions:
+		# Host physics is available immediately. Never rely on its cached pose.
+		var pos:Vector3=game.player.position if peer==1 else positions[peer]
+		if bounds.intersects(player_body_box(pos)): return true
+		if peer==1 or peer==actor: continue
+		# Remote reports arrive at 10 Hz. Reserve a small lateral margin
+		# and a bounded swept corridor for RECENT movement, never long teleports.
+		var age:=clampf(float(now-int(hunger_pose_ms.get(peer,now)))*.001,0.0,.25)
+		var pad:=.10+minf(.35,age*1.5)
+		var envelope:=player_body_box(pos,pad)
+		if previous_positions.has(peer):
+			var prior:Vector3=previous_positions[peer]
+			if prior.distance_to(pos)<=1.5: envelope=envelope.merge(player_body_box(prior,.08))
+		var motion:Vector3=pose_motion.get(peer,Vector3.ZERO)
+		var advance:=Vector3(motion.x,maxf(0.0,motion.y),motion.z)*minf(.20,.09+age)
+		advance=advance.limit_length(.90)
+		envelope=envelope.merge(player_body_box(pos+advance,.08))
+		if bounds.intersects(envelope): return true
 	return false
+
+func remember_placement(cell:Vector3i,id:int,kind:int) -> void:
+	var now:=Time.get_ticks_msec()
+	for p:Vector3i in recent_placements.keys():
+		if now-int(recent_placements[p]["time"])>1500: recent_placements.erase(p)
+	if recent_placements.size()>=128: recent_placements.erase(recent_placements.keys()[0])
+	recent_placements[cell]={"owner":participants[id],"kind":kind,"time":now}
+
+# A request is not permission to delete blocks. Only a recent host placement,
+# a plausible accepted overlapping pose, and NO bounded clear exit qualify.
+func _try_trapped_rollback(id:int,cell:Vector3i,pos:Vector3,prior:Vector3,elapsed:float) -> void:
+	if not hosting or save_failed or not participants.has(id) or not recent_placements.has(cell): return
+	var record:Dictionary=recent_placements[cell]
+	if Time.get_ticks_msec()-int(record["time"])>1500: return
+	var kind:=int(record["kind"])
+	if game.block_at(cell)!=kind or not player_body_box(pos).intersects(AABB(Vector3(cell),Vector3.ONE)): return
+	if pos.distance_to(prior)>clampf(elapsed*10.0+.55,.55,2.0): return
+	if not game.has_method("lan_find_overlap_escape") or game.lan_find_overlap_escape(pos,[cell]).is_finite(): return
+	var owner:String=record["owner"]
+	if not profiles.has(owner): return
+	var owner_id:=0
+	for peer:int in participants:
+		if participants[peer]==owner: owner_id=peer
+	if owner_id!=0:
+		if not _stock_add(owner_id,kind,1): return
+	else:
+		var inventory:=STORE.inventory_from_rows(profiles[owner]["inventory"])
+		var count:=int(inventory.get(kind,0))
+		if count>=STORE.MAX_STOCK: return
+		inventory[kind]=count+1
+		profiles[owner]["inventory"]=STORE.inventory_rows(inventory)
+	recent_placements.erase(cell)
+	_apply_block(cell,0,0,kind,0)
+	for peer:int in participants:
+		if peer!=1: _commit_block.rpc_id(peer,cell,0,0,kind,0)
+	if owner_id!=0: _send_stock(owner_id)
 
 func _room_for_edits(cells: Array) -> bool:
 	var additional:=0
@@ -1257,7 +1351,7 @@ func _valid_door(base: Vector3i) -> bool:
 
 func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old: int) -> void:
 	if placing:
-		if old!=0 or game.crop_growth.has(cell) or _occupied(cell): return
+		if old!=0 or game.crop_growth.has(cell) or _occupied(cell,id): return
 		var turn:=_turn_for(id)
 		if kind==30:
 			var placer: Vector3=game.player.position if id==1 else positions[id]
@@ -1266,7 +1360,8 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 		var rows:Array=[[cell,kind,turn]]
 		if kind==24:
 			var top:=cell+Vector3i.UP
-			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]: return
+			if game.has_method("bucket_available_source") and game.bucket_available_source(top): return
+			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top,id) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]: return
 			rows.append([top,33,turn])
 		elif not _room_for_edits([cell]): return
 		if not _stock_add(id,kind,-1): return
@@ -1323,17 +1418,22 @@ func _structure_sync(rows: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
 	var door_bases: Dictionary={}
 	var door_cells: Dictionary={}
+	var new_solid:Array[Vector3i]=[]
 	for row in rows:
 		var cell:Vector3i=row[0]
 		var next:=int(row[1])
 		var old:int=game.block_at(cell)
+		if hosting: recent_placements.erase(cell)
+		if next!=old and next not in [0,7,25,28,32,34]: new_solid.append(cell)
 		if old in [24,25,33,34] or next in [24,25,33,34]:
 			var base:=cell-Vector3i.UP if old in [33,34] or next in [33,34] else cell
 			door_bases[base]=true
 			door_cells[cell]=true
+		if next!=0 and game.has_method("lan_displace_water_source"): game.lan_displace_water_source(cell)
 		game.changes[cell]=next
 		_set_turn(cell,int(row[2]))
 		if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,next)
+	if not new_solid.is_empty() and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks(new_solid,false)
 	for row in rows:
 		if not door_cells.has(row[0]) or not game.has_method("rebuild_door_neighborhood"): game.rebuild_around(row[0])
 	if game.has_method("rebuild_door_neighborhood"):
@@ -1397,8 +1497,7 @@ func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount
 	var moved:=0
 	if deposit:
 		if not shared_chests.has(cell) and shared_chests.size()>=STORE.MAX_CHESTS: return
-		if not items.has(kind) and items.size()>=STORE.CHEST_TYPES: return
-		moved=mini(mini(own,amount),STORE.CHEST_STACK-current)
+		moved=mini(mini(own,amount),STORE.chest_room(items,kind))
 		if moved<=0 or not _stock_add(id,kind,-moved): return
 		items[kind]=current+moved
 	else:
@@ -1517,6 +1616,79 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 	else: shared_furnaces[cell]=state
 	if game.has_method("lan_apply_furnace_state"): game.lan_apply_furnace_state(cell,state.duplicate(true))
 
+# Water sources are the shared authority; flood animation is reconstructed from
+# the bounded source set and committed edits rather than sending every cell.
+@rpc("authority","call_remote","reliable")
+func _water_sync(custom: Array,removed: Array) -> void:
+	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation): return
+	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
+
+func _broadcast_water() -> void:
+	if not game.has_method("lan_water_rows"): return
+	var rows: Array=game.lan_water_rows()
+	for peer: int in participants:
+		if peer!=1: _water_sync.rpc_id(peer,rows[0],rows[1])
+
+func request_bucket(cell: Vector3i,kind: int) -> void:
+	if not ready_for_play or bucket_pending or kind not in STORE.BUCKET_IDS: return
+	bucket_serial+=1
+	bucket_pending=true
+	if hosting: _apply_bucket_request(1,cell,kind,bucket_serial)
+	else: _bucket_request.rpc_id(1,cell,kind,bucket_serial)
+
+@rpc("any_peer","call_remote","reliable")
+func _bucket_request(cell: Vector3i,kind: int,serial: int) -> void:
+	if multiplayer.is_server(): _apply_bucket_request(multiplayer.get_remote_sender_id(),cell,kind,serial)
+
+func _apply_bucket_request(id: int,cell: Vector3i,kind: int,serial: int) -> void:
+	if not participants.has(id): return
+	var previous:=int(bucket_request_seen.get(id,0))
+	var ok:=false
+	var next:=0
+	if serial>previous and serial<2000000000:
+		bucket_request_seen[id]=serial
+		if kind in STORE.BUCKET_IDS and _within_reach(id,cell) and _rate_limit(id) and game.has_method("bucket_water_edit") and game.has_method("lan_bucket_reachable"):
+			var record: Dictionary=profiles[participants[id]]
+			var tools:=STORE.tools_from_rows(record.get("tools",[]))
+			var uses: Array=tools.get(kind,[])
+			var inv: Dictionary=inventories[id]
+			var collect:=kind in [12,63]
+			var opposite:=int({12:13,13:12,63:64,64:63}.get(kind,0))
+			var remaining:=int(uses[0])-(0 if collect else 1) if not uses.is_empty() else -1
+			var dest: Array=tools.get(opposite,[])
+			game.ensure_dynamic_tree(game.sector_at(cell))
+			var offset: Vector3=eye_offsets.get(id,Vector3(0,1.52,0))
+			var eye:Vector3=positions[id]+offset
+			if not uses.is_empty() and uses.size()==int(inv.get(kind,0)) and dest.size()==int(inv.get(opposite,0)) and (remaining==0 or dest.size()<STORE.MAX_TOOL_STACK) and game.lan_bucket_reachable(eye,cell) and game.bucket_water_edit(cell,collect):
+				uses.pop_front()
+				if uses.is_empty():
+					tools.erase(kind)
+					inv.erase(kind)
+				else:
+					tools[kind]=uses
+					inv[kind]=uses.size()
+				if remaining>0:
+					dest.append(remaining)
+					tools[opposite]=dest
+					inv[opposite]=dest.size()
+					next=opposite
+				record["tools"]=STORE.tool_rows(tools)
+				record["inventory"]=STORE.inventory_rows(inv)
+				_broadcast_water()
+				_send_stock(id)
+				_send_tools(id)
+				ok=true
+	if id==1: _bucket_response(kind,next,serial,ok)
+	else: _bucket_response.rpc_id(id,kind,next,serial,ok)
+
+@rpc("authority","call_remote","reliable")
+func _bucket_response(kind: int,next: int,serial: int,ok: bool) -> void:
+	if serial!=bucket_serial or not bucket_pending: return
+	bucket_pending=false
+	if ok and game.has_method("bucket_slot_result"): game.bucket_slot_result(kind,next)
+	elif not ok: game.hit_text="LAN: ação de balde não permitida."
+
 func request_sign(cell:Vector3i,raw:String) -> void:
 	if not ready_for_play: return
 	if hosting: _apply_sign(1,cell,raw)
@@ -1551,16 +1723,21 @@ func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) 
 
 func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
 	if hosting:
+		recent_placements.erase(cell)
 		for peer: int in mine_tickets.keys():
 			if mine_tickets[peer]["cell"]==cell: mine_tickets.erase(peer)
 	game.ensure_dynamic_tree(game.sector_at(cell))
-	if kind==0 and game.block_at(cell)==30:
+	var old:int=game.block_at(cell)
+	if kind==0 and old==30:
 		if hosting:
 			for viewer: int in chest_viewers.keys():
 				if chest_viewers[viewer]==cell: _set_chest_viewer(viewer,cell,false)
 		_set_turn(cell,-1)
 	if kind==0 and game.block_at(cell)==32: _set_turn(cell,-1)
+	if kind!=0 and game.has_method("lan_displace_water_source"): game.lan_displace_water_source(cell)
 	game.changes[cell]=kind
+	if kind==0 and game.has_method("lan_clear_blocked_placement"): game.lan_clear_blocked_placement(cell)
+	if delta<0 and kind!=old and kind not in [0,7,32] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47])
 	if hosting and kind==0 and game.has_method("lan_queue_tree_decay_after_edit"): game.lan_queue_tree_decay_after_edit(cell)
 	if kind==0 and game.has_method("lan_chest_removed"): game.lan_chest_removed(cell)
 	if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,kind)
@@ -1581,7 +1758,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,62): return Vector2i.ZERO
+		if not STORE.whole(kind,0,64): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -1599,7 +1776,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 			for col in range(cols-1):
 				var index:=row*cols+col
 				if cells[index]==10 and cells[index+1]==10 and cells[index+cols]==10 and cells[index+cols+1]==10: return Vector2i(15,1)
-	if filled==2 and sticks==1 and (planks==1 or fuel_items==1): return Vector2i(32,4)
+	if filled==2 and sticks==1 and fuel_items==1: return Vector2i(32,4)
 	if n==9 and filled==6 and planks==4 and sticks==2:
 		for row in range(2):
 			var off:=row*3
@@ -1616,6 +1793,12 @@ static func craft_preview(cells: Array) -> Vector2i:
 	if n==9 and filled==3 and cells.count(59)==3:
 		for row in range(3):
 			if cells.slice(row*3,row*3+3)==[59,59,59]: return Vector2i(62,1)
+	if n==9 and filled==3:
+		for material: int in [10,43]:
+			if cells.count(material)!=3: continue
+			for row in range(2):
+				var off:=row*3
+				if cells[off]==material and cells[off+2]==material and cells[off+4]==material: return Vector2i(12 if material==10 else 63,1)
 	if n==9 and filled==3 and planks==3:
 		for row in range(3):
 			if cells.slice(row*3,row*3+3)==[10,10,10]: return Vector2i(48,6)
@@ -1638,50 +1821,57 @@ static func craft_preview(cells: Array) -> Vector2i:
 						if cells[base_col+3]==material and cells[handle_col+3]==11 and cells[handle_col+6]==11: return Vector2i(20 if stone else 19,1)
 	return Vector2i.ZERO
 
-func request_craft(cells: Array) -> void:
+func request_craft(cells: Array,batches: int=1) -> void:
 	if not ready_for_play or craft_pending: return
 	craft_pending=true
-	if hosting: _apply_craft(1,cells)
-	else: _craft_request.rpc_id(1,cells)
+	if hosting: _apply_craft(1,cells,batches)
+	else: _craft_request.rpc_id(1,cells,batches)
 
 @rpc("any_peer","call_remote","reliable")
-func _craft_request(cells: Array) -> void:
-	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells)
+func _craft_request(cells: Array,batches: int) -> void:
+	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches)
 
-func _apply_craft(id: int,cells: Array) -> void:
+func _apply_craft(id: int,cells: Array,batches: int=1) -> void:
 	if not inventories.has(id): return
 	var recipe:=craft_preview(cells)
-	var ok:=recipe.x!=0 and _rate_limit(id)
+	var ok:=recipe.x!=0 and batches>=1 and batches<=64 and _rate_limit(id)
 	var result: Dictionary=inventories[id].duplicate()
+	var produced:=recipe.y*batches if ok else 0
 	if ok:
+		var needed: Dictionary={}
 		for kind in cells:
-			if int(kind)==0: continue
-			if int(result.get(int(kind),0))<=0:
+			if int(kind)!=0: needed[int(kind)]=int(needed.get(int(kind),0))+batches
+		for kind: int in needed:
+			if int(result.get(kind,0))<int(needed[kind]):
 				ok=false
 				break
-			result[int(kind)]=int(result.get(int(kind),0))-1
-		if int(result.get(recipe.x,0))+recipe.y>(STORE.MAX_TOOL_STACK if recipe.x in STORE.TOOL_IDS else STORE.MAX_STOCK): ok=false
+		if ok:
+			for kind: int in needed: result[kind]=int(result.get(kind,0))-int(needed[kind])
+		if int(result.get(recipe.x,0))+produced>(STORE.MAX_TOOL_STACK if recipe.x in STORE.TOOL_IDS else STORE.MAX_STOCK): ok=false
 	if ok:
-		result[recipe.x]=int(result.get(recipe.x,0))+recipe.y
+		result[recipe.x]=int(result.get(recipe.x,0))+produced
 		inventories[id]=result
 		profiles[participants[id]]["inventory"]=STORE.inventory_rows(result)
 		if recipe.x in STORE.TOOL_IDS:
 			var tools:=STORE.tools_from_rows(profiles[participants[id]].get("tools",[]))
 			var uses: Array=tools.get(recipe.x,[])
-			uses.append(STORE.tool_max(recipe.x))
+			for i in range(batches): uses.append(STORE.tool_max(recipe.x))
 			tools[recipe.x]=uses
 			profiles[participants[id]]["tools"]=STORE.tool_rows(tools)
 	var rows:=STORE.inventory_rows(inventories[id])
-	if id==1: _craft_response(ok,recipe.x,recipe.y,rows)
-	else: _craft_response.rpc_id(id,ok,recipe.x,recipe.y,rows)
+	if id==1: _craft_response(ok,recipe.x,produced if ok else 0,batches if ok else 0,rows)
+	else: _craft_response.rpc_id(id,ok,recipe.x,produced if ok else 0,batches if ok else 0,rows)
 	if ok and recipe.x in STORE.TOOL_IDS: _send_tools(id)
 
 @rpc("authority","call_remote","reliable")
-func _craft_response(ok: bool,kind: int,amount: int,rows: Array) -> void:
+func _craft_response(ok: bool,kind: int,amount: int,batches: int,rows: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
 	craft_pending=false
-	game.lan_apply_inventory(rows)
-	game.lan_craft_result(ok,kind,amount)
+	if game.has_method("lan_craft_batch_result"):
+		game.lan_craft_batch_result(ok,kind,amount,batches,rows)
+	else:
+		game.lan_apply_inventory(rows)
+		game.lan_craft_result(ok,kind,amount)
 
 func request_crop(planting: bool,cell: Vector3i,seed: int=44) -> void:
 	if not ready_for_play: return
