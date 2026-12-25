@@ -74,17 +74,16 @@ func _run() -> void:
 			var fuel_before: int=game.call("stock",fuel)
 			var output_before: int=game.call("stock",output)
 			game.call("open_storage",furnace,31)
-			var raw_select: OptionButton=game.get("furnace_input_select")
-			var fuel_select: OptionButton=game.get("furnace_fuel_select")
-			for i in range(raw_select.item_count):
-				if raw_select.get_item_id(i)==raw: raw_select.select(i)
-			for i in range(fuel_select.item_count):
-				if fuel_select.get_item_id(i)==fuel: fuel_select.select(i)
-			var buttons: HBoxContainer=game.get("furnace_buttons")
-			var start_button: Button=buttons.get_child(2)
-			var take_button: Button=buttons.get_child(3)
-			start_button.pressed.emit()
-			start_button.pressed.emit()
+			var sources: Dictionary=game.get("furnace_available_buttons")
+			var take_button: Button=game.get("furnace_output_slot")
+			# One-at-a-time placement via the right-button control.
+			var right:=InputEventMouseButton.new()
+			right.pressed=true
+			right.button_index=MOUSE_BUTTON_RIGHT
+			sources[raw].gui_input.emit(right)
+			sources[fuel].gui_input.emit(right)
+			game.call("refresh_storage_panel")
+			game.call("refresh_storage_panel")
 			take_button.pressed.emit()
 			if not game.get("furnace_states").has(furnace) or int(game.call("stock",raw))!=raw_before-1 or int(game.call("stock",fuel))!=fuel_before-1 or int(game.call("stock",output))!=output_before-(1 if output==fuel else 0): fail("furnace input/fuel/repeat "+str([raw,fuel]))
 			game.call("advance_furnaces",5.1)
