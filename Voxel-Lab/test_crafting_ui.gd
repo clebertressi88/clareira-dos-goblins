@@ -22,7 +22,22 @@ func check_equal(before: Dictionary,expected_delta: Dictionary,label: String) ->
 		if now[kind]!=int(before[kind])+int(expected_delta.get(kind,0)):
 			fail("%s stock %s: %d -> %d expected %d" % [label,game.call("item_name",kind),before[kind],now[kind],int(before[kind])+int(expected_delta.get(kind,0))])
 
+# Inventory now presents 20 kinds per page. Move to the relevant page
+# before exercising the same real mouse drag/click of every ingredient.
+func show_inventory_kind(kind: int) -> void:
+	var index:=0
+	for item: int in game.inventory_kinds():
+		if game.stock(item)<=0: continue
+		if item==kind:
+			var page:=floori(float(index)/game.INVENTORY_PAGE_SIZE)
+			if game.inventory_page!=page:
+				game.inventory_page=page
+				game.refresh_inventory()
+			return
+		index+=1
+
 func visible_inventory(kind: int,quantity: int) -> bool:
+	show_inventory_kind(kind)
 	for child in game.get("inventory_items").get_children():
 		var icon: Control=child.get_child(0)
 		if int(icon.get("inventory_id"))==kind and int(icon.get("inventory_amount"))==quantity: return true
@@ -46,6 +61,7 @@ func input_button(pos: Vector2,held: bool) -> void:
 	Input.parse_input_event(e)
 
 func drag_inventory(kind: int,dest: Vector2) -> bool:
+	show_inventory_kind(kind)
 	var src: Control
 	for child in game.get("inventory_items").get_children():
 		if int(child.get_child(0).get("inventory_id"))==kind:
@@ -84,6 +100,7 @@ func right_button(pos: Vector2,held: bool) -> void:
 	Input.parse_input_event(e)
 
 func reserve_one(kind: int,dest: Vector2) -> bool:
+	show_inventory_kind(kind)
 	var src: Control
 	for child in game.get("inventory_items").get_children():
 		if int(child.get_child(0).get("inventory_id"))==kind: src=child; break
