@@ -74,7 +74,7 @@ func solo() -> void:
 	check(stock(game.WOOD)==0 and amount(game.WOOD)==71 and chest_tile(game.WOOD,64)!=null,"Shift right fills additional same-kind physical stack")
 	await right_click(chest_tile(game.WOOD))
 	check(stock(game.WOOD)==32 and amount(game.WOOD)==39,"ordinary right withdraws half selected stack")
-	await drag(chest_tile(game.WOOD),source)
+	await drag(chest_tile(game.WOOD),game.station_inventory_views[game.CHEST]["blanks"][0])
 	check(stock(game.WOOD)==71 and amount(game.WOOD)==0,"actual full drag chest to inventory")
 	await drag(source,chest_tile(game.AIR))
 	check(stock(game.WOOD)==7 and amount(game.WOOD)==64,"actual full drag to empty chest slot")
