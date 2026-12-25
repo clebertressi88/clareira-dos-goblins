@@ -7,7 +7,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 19
+const PROTOCOL := 20
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -237,6 +237,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	multiplayer.multiplayer_peer=peer
 	if host:
 		ready_for_play=true
+		if game.has_method("sand_resume_edits"): game.sand_resume_edits()
 		_publish_ground_drops(ground_drops.keys(),[],1)
 		status="LAN: mundo %s em %s:%d | 1/%d jogadores | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,MAX_PLAYERS,"ligado" if pvp else "desligado"]
 		discovery=DISCOVERY.new()
@@ -618,6 +619,7 @@ func _process(dt: float) -> void:
 		_advance_regeneration(dt)
 		_advance_leaf_decay(dt)
 		_advance_grass(dt)
+		if game.has_method("advance_sand_authority"): game.advance_sand_authority(dt)
 		ground_tick+=dt
 		if ground_tick>=.2:
 			_advance_ground_drops(ground_tick)
@@ -2310,6 +2312,29 @@ func _sign_sync(cell:Vector3i,text:String) -> void:
 	if text.is_empty(): shared_signs.erase(cell)
 	else: shared_signs[cell]=text
 	if game.has_method("lan_apply_sign"): game.lan_apply_sign(cell,text)
+
+# Atomic, authority-only gravity transaction. No block-request RPC and no
+# stock/drop conversion: moving a sand voxel is not mining or placing it.
+func commit_sand_move(source:Vector3i,destination:Vector3i) -> bool:
+	if not hosting or not ready_for_play or save_failed or session_ending or not _room_for_edits([source,destination]): return false
+	if source==destination or source.x!=destination.x or source.z!=destination.z or destination.y>=source.y: return false
+	if game.solid_at(source)!=46 or game.solid_at(destination)!=0 or game.sand_target(source)!=destination or not game.sand_path_clear(source,destination): return false
+	for cell:Vector3i in [source,destination]: recent_placements.erase(cell)
+	for peer:int in mine_tickets.keys():
+		if mine_tickets[peer]["cell"] in [source,destination]:
+			var stale:Dictionary=mine_tickets[peer]
+			mine_tickets.erase(peer)
+			_send_mining_feedback(peer,int(stale["serial"]),"changed")
+	game.sand_apply_final(source,destination)
+	for peer:int in participants:
+		if peer!=1: _sand_move_sync.rpc_id(peer,source,destination)
+	return true
+
+@rpc("authority","call_remote","reliable")
+func _sand_move_sync(source:Vector3i,destination:Vector3i) -> void:
+	if hosting or not ready_for_play or not terrain_descriptor_received or terrain_descriptor_rejected: return
+	if not STORE.valid_cell(source.x,source.y,source.z) or not STORE.valid_cell(destination.x,destination.y,destination.z) or source.x!=destination.x or source.z!=destination.z or destination.y>=source.y: return
+	if game.has_method("sand_apply_final"): game.sand_apply_final(source,destination)
 
 @rpc("authority","call_remote","reliable")
 func _commit_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -> void:
