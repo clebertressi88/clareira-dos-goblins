@@ -3,10 +3,11 @@ extends Node
 const STORE = preload("res://lan_store.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 const SUFFOCATION=preload("res://suffocation.gd")
+const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 17
+const PROTOCOL := 18
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -53,6 +54,12 @@ var rotations: Dictionary = {}
 var crouch_states: Dictionary={} # Cosmetic, never persisted.
 var inventories: Dictionary = {}
 var mine_tickets: Dictionary={}
+# One monotonic gesture token per participant, not persisted and never tied to
+# stock. Replayed/late requests cannot create a second authoritative break.
+var mine_latest_serial: Dictionary={}
+var mine_last_feedback: Dictionary={}
+var mining_request_serial:=0
+var mining_local_feedback: Dictionary={}
 var last_actions: Dictionary = {}
 var last_hits: Dictionary = {}
 # Water exposure and damage are calculated exclusively by the host.
@@ -63,6 +70,7 @@ var drown_pending: Dictionary={}
 var local_drown_serial:=0
 # Hunger activity is calculated by the host from the admitted pose stream.
 var hunger_pose_ms: Dictionary={}
+var regeneration_elapsed: Dictionary={}
 var hunger_activity: Dictionary={}
 var pose_timer := 0.0
 var save_timer := 0.0
@@ -479,6 +487,7 @@ func _peer_left(id: int) -> void:
 	sleep_votes.erase(id)
 	bucket_request_seen.erase(id)
 	hunger_pose_ms.erase(id)
+	regeneration_elapsed.erase(id)
 	crouch_states.erase(id)
 	hunger_activity.erase(id)
 	eye_offsets.erase(id)
@@ -495,6 +504,8 @@ func _peer_left(id: int) -> void:
 	participant_names.erase(id)
 	inventories.erase(id)
 	mine_tickets.erase(id)
+	mine_latest_serial.erase(id)
+	mine_last_feedback.erase(id)
 	positions.erase(id)
 	previous_positions.erase(id)
 	pose_motion.erase(id)
@@ -596,8 +607,9 @@ func _process(dt: float) -> void:
 	if not hosting and game.has_method("lan_advance_mob_visuals"): game.lan_advance_mob_visuals(dt)
 	if hosting:
 		_advance_oxygen(dt)
-		_advance_hunger(dt)
 		_advance_suffocation(dt)
+		_advance_hunger(dt)
+		_advance_regeneration(dt)
 		_advance_leaf_decay(dt)
 		_advance_grass(dt)
 		ground_tick+=dt
@@ -630,7 +642,9 @@ func _process(dt: float) -> void:
 			if not _chest_reach(viewer,cell) or game.block_at(cell)!=30: _set_chest_viewer(viewer,cell,false)
 		for id: int in mine_tickets.keys():
 			var ticket: Dictionary=mine_tickets[id]
-			if not _within_reach(id,ticket["cell"]) or Time.get_ticks_msec()-int(ticket["start"])>int(ticket["duration"])+5000: mine_tickets.erase(id)
+			if not _within_reach(id,ticket["cell"]) or Time.get_ticks_msec()-int(ticket["start"])>int(ticket["duration"])+5000:
+				mine_tickets.erase(id)
+				_send_mining_feedback(id,int(ticket["serial"]),"denied")
 		var snapshot: Array=[]
 		for id: int in positions:
 			var slot: int=int(participant_slots.get(id,1))
@@ -715,10 +729,10 @@ func _advance_oxygen(dt: float) -> void:
 # Same solo drain rates. Position changes, not client-supplied hunger or
 # sprint claims, determine guest activity; stale/teleport poses count as idle.
 static func _hunger_rate(distance: float,elapsed: float) -> float:
-	if elapsed<.025 or elapsed>.8 or distance<.015: return .08
+	if elapsed<.025 or elapsed>.8 or distance<.015: return HUNGER_RULES.IDLE
 	var speed:=distance/elapsed
-	if speed>12.0: return .08
-	return .50 if speed>6.3 else .22
+	if speed>12.0: return HUNGER_RULES.IDLE
+	return HUNGER_RULES.activity(true,speed>6.3)
 
 func _advance_hunger(dt: float) -> void:
 	if not hosting or not game.has_method("lan_set_hunger"): return
@@ -726,9 +740,9 @@ func _advance_hunger(dt: float) -> void:
 	for id: int in participants:
 		if not positions.has(id): continue
 		var record: Dictionary=profiles[participants[id]]
-		var rate:=.08
+		var rate:=HUNGER_RULES.IDLE
 		if id==1: rate=float(game.lan_hunger_activity)
-		elif now-int(hunger_pose_ms.get(id,0))<=400: rate=float(hunger_activity.get(id,.08))
+		elif now-int(hunger_pose_ms.get(id,0))<=400: rate=float(hunger_activity.get(id,HUNGER_RULES.IDLE))
 		var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
 		var timer:=clampf(float(record.get("starving_timer",0.0)),0.0,4.999999)
 		var time_until_empty:=food/rate
@@ -741,6 +755,33 @@ func _advance_hunger(dt: float) -> void:
 			game.lan_set_hunger(food)
 			game.starving_timer=float(record["starving_timer"])
 		if timer>=5.0: _apply_survival_damage(id,mini(20,floori(timer/5.0))*5,"Fome")
+
+func _advance_regeneration(dt: float) -> void:
+	if not hosting or save_failed or not game.has_method("lan_set_hunger") or not game.has_method("lan_set_health"): return
+	var now:=Time.get_ticks_msec()
+	for id: int in participants:
+		if not positions.has(id): continue
+		var record: Dictionary=profiles[participants[id]]
+		var hp:=int(game.health) if id==1 else int(record["health"])
+		var food:=float(record.get("hunger",100.0))
+		var timer:=float(game.regeneration_timer) if id==1 else float(regeneration_elapsed.get(id,-HUNGER_RULES.DAMAGE_DELAY))
+		var safe:=float(record.get("oxygen",100.0))>=99.99 and not suffocation_elapsed.has(id)
+		if id!=1:
+			# Never heal a stale reported pose or race a pending host damage event.
+			safe=safe and now-int(hunger_pose_ms.get(id,-1000))<=750 and not bool(drown_pending.get(id,false))
+			if drown_pending.has(id) and not bool(drown_pending[id]): continue # wait for reliable health update acknowledgment
+		var recovery:=HUNGER_RULES.regenerate(timer,dt,hp,food,safe)
+		if id==1: game.regeneration_timer=recovery.x
+		else: regeneration_elapsed[id]=recovery.x
+		if recovery.y<=0: continue
+		hp=mini(100,hp+int(recovery.y))
+		food=maxf(0.0,food-recovery.z)
+		record["health"]=hp
+		record["hunger"]=food
+		if id==1:
+			game.lan_set_health(hp)
+			game.lan_set_hunger(food)
+		else: _send_survival_event(id,0,false,positions[id],"Regeneração")
 
 func _advance_suffocation(dt: float) -> void:
 	if not hosting or not game.has_method("head_embedded_in_solid") or not game.has_method("survival_head_center"): return
@@ -764,6 +805,8 @@ func _apply_drowning(id: int,amount: int) -> void:
 	_apply_survival_damage(id,amount,"Afogamento")
 
 func _apply_survival_damage(id: int,amount: int,reason: String) -> void:
+	if amount<=0: return
+	regeneration_elapsed[id]=-HUNGER_RULES.DAMAGE_DELAY
 	_wake_player(id)
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(game.health) if id==1 else int(record["health"])
@@ -832,6 +875,8 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 			# An in-flight client report may predate host damage or a respawn.
 			trusted["health"]=previous["health"]
 			if bool(drown_pending[id]): trusted["pose"]=previous["pose"]
+	if int(trusted["health"])<int(previous["health"]): regeneration_elapsed[id]=-HUNGER_RULES.DAMAGE_DELAY
+	trusted["health"]=mini(int(trusted["health"]),int(previous["health"]))
 	var eye: Variant=record.get("eye_offset",null)
 	if eye is Vector3 and eye.is_finite() and Vector2(eye.x,eye.z).length()<=.33 and eye.y>=1.30 and eye.y<=1.57:
 		eye_offsets[id]=eye
@@ -871,7 +916,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=11 or not row[8] is bool or not STORE.whole(row[9],0,65) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=11 or not row[8] is bool or not STORE.whole(row[9],0,66) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
@@ -1138,63 +1183,141 @@ static func mining_duration(kind: int,tool: int) -> float:
 	if kind in [1,2] and tool in [21,22]: return base*(.56 if tool==21 else .32) # 0.28s/0.16s: more control on dirt/grass only
 	return base
 
-func request_mining_begin(cell: Vector3i,kind: int) -> void:
-	if not ready_for_play: return
+func mining_feedback_for(serial:int) -> Dictionary:
+	if serial<=0 or int(mining_local_feedback.get("serial",0))!=serial:return {}
+	return mining_local_feedback.duplicate()
+
+func _send_mining_feedback(id:int,serial:int,status:String,remaining:int=0) -> void:
+	if not participants.has(id) or serial!=int(mine_latest_serial.get(id,0)):return
+	mine_last_feedback[id]={"serial":serial,"status":status,"remaining":remaining}
+	if id==1:_mining_feedback(serial,status,remaining)
+	else:_mining_feedback.rpc_id(id,serial,status,remaining)
+
+@rpc("authority","call_remote","reliable")
+func _mining_feedback(serial:int,status:String,remaining:int) -> void:
+	if serial!=mining_request_serial or status not in ["begun","early","done","changed","denied","cancelled"]:return
+	if str(mining_local_feedback.get("status","")) in ["cancelling","cancelled"] and status in ["begun","early"]:return
+	mining_local_feedback={"serial":serial,"status":status,"ready_at":Time.get_ticks_msec()+clampi(remaining,0,6000)}
+
+func request_mining_begin(cell: Vector3i,kind: int) -> int:
+	if not ready_for_play:return 0
+	mining_request_serial+=1
+	var serial:=mining_request_serial
+	mining_local_feedback={"serial":serial,"status":"pending","ready_at":0}
 	var tool:=kind if kind in STORE.MINING_TOOL_IDS else 0
-	if hosting: _mining_begin(1,cell,tool)
-	else: _mine_begin_request.rpc_id(1,cell,tool)
+	if hosting:_mining_begin(1,cell,tool,serial)
+	else:_mine_begin_request.rpc_id(1,cell,tool,serial)
+	return serial
 
 @rpc("any_peer","call_remote","reliable")
-func _mine_begin_request(cell: Vector3i,tool: int) -> void:
-	if multiplayer.is_server(): _mining_begin(multiplayer.get_remote_sender_id(),cell,tool)
+func _mine_begin_request(cell: Vector3i,tool: int,serial:int) -> void:
+	if multiplayer.is_server(): _mining_begin(multiplayer.get_remote_sender_id(),cell,tool,serial)
 
 func _valid_mining_tool(id: int,tool: int) -> bool:
-	if tool==0: return true
-	if tool not in STORE.MINING_TOOL_IDS or int(inventories.get(id,{}).get(tool,0))<=0 or not participants.has(id): return false
+	if tool==0:return true
+	if tool not in STORE.MINING_TOOL_IDS or int(inventories.get(id,{}).get(tool,0))<=0 or not participants.has(id):return false
 	var uses: Array=STORE.tools_from_rows(profiles[participants[id]].get("tools",[])).get(tool,[])
 	return not uses.is_empty() and int(uses[0])>0
 
-func _mining_begin(id: int,cell: Vector3i,tool: int) -> void:
+func _mining_remaining(ticket:Dictionary) -> int:
+	return maxi(0,int(ticket["duration"])-(Time.get_ticks_msec()-int(ticket["start"])))
+
+func _replay_mining_feedback(id:int,serial:int) -> void:
+	if serial!=int(mine_latest_serial.get(id,0)):return
+	if mine_tickets.has(id):
+		var ticket:Dictionary=mine_tickets[id]
+		_send_mining_feedback(id,serial,"early",_mining_remaining(ticket))
+		return
+	var last:Dictionary=mine_last_feedback.get(id,{})
+	if int(last.get("serial",0))==serial:
+		_send_mining_feedback(id,serial,str(last["status"]),int(last["remaining"]))
+
+func _mining_begin(id: int,cell: Vector3i,tool: int,serial:int) -> void:
+	if not participants.has(id) or not STORE.whole(serial,1,2000000000):return
+	var newest:=int(mine_latest_serial.get(id,0))
+	if serial<=newest:
+		# A duplicate BEGIN never resets the authoritative clock or restores a
+		# consumed/cancelled ticket. Older tokens cannot touch the current one.
+		if serial==newest:_replay_mining_feedback(id,serial)
+		return
+	mine_latest_serial[id]=serial
 	mine_tickets.erase(id)
-	if not _within_reach(id,cell) or save_failed: return
-	if not _valid_mining_tool(id,tool): return
+	if not _within_reach(id,cell) or save_failed or not _valid_mining_tool(id,tool):
+		_send_mining_feedback(id,serial,"denied")
+		return
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old: int=game.block_at(cell)
-	if old not in BLOCKS: return
+	if old not in BLOCKS:
+		_send_mining_feedback(id,serial,"changed")
+		return
 	var now:=Time.get_ticks_msec()
-	mine_tickets[id]={"cell":cell,"tool":tool,"old":old,"start":now,"duration":ceili(mining_duration(old,tool)*1000.0)}
+	var duration:=ceili(mining_duration(old,tool)*1000.0)
+	mine_tickets[id]={"cell":cell,"tool":tool,"old":old,"start":now,"duration":duration,"serial":serial}
+	_send_mining_feedback(id,serial,"begun",duration)
 
-func request_mining_cancel() -> void:
-	if not ready_for_play: return
-	if hosting: mine_tickets.erase(1)
-	else: _mine_cancel_request.rpc_id(1)
+func request_mining_cancel(serial:int=-1) -> void:
+	if not ready_for_play:return
+	if serial<0:serial=mining_request_serial
+	if serial<=0:return
+	if serial==mining_request_serial:mining_local_feedback={"serial":serial,"status":"cancelling","ready_at":0}
+	if hosting:_mining_cancel(1,serial)
+	else:_mine_cancel_request.rpc_id(1,serial)
 
-@rpc("any_peer","call_remote","reliable")
-func _mine_cancel_request() -> void:
-	if multiplayer.is_server(): mine_tickets.erase(multiplayer.get_remote_sender_id())
-
-func request_mining_finish(cell: Vector3i,kind: int) -> void:
-	if not ready_for_play: return
-	var tool:=kind if kind in STORE.MINING_TOOL_IDS else 0
-	if hosting: _mining_finish(1,cell,tool)
-	else: _mine_finish_request.rpc_id(1,cell,tool)
-
-@rpc("any_peer","call_remote","reliable")
-func _mine_finish_request(cell: Vector3i,tool: int) -> void:
-	if multiplayer.is_server(): _mining_finish(multiplayer.get_remote_sender_id(),cell,tool)
-
-func _mining_finish(id: int,cell: Vector3i,tool: int) -> void:
-	var ticket: Dictionary=mine_tickets.get(id,{})
+func _mining_cancel(id:int,serial:int) -> void:
+	if serial!=int(mine_latest_serial.get(id,0)):return
+	if not mine_tickets.has(id):
+		_replay_mining_feedback(id,serial)
+		return
 	mine_tickets.erase(id)
-	if ticket.is_empty() or ticket["cell"]!=cell or int(ticket["tool"])!=tool or not _within_reach(id,cell): return
-	var elapsed:=Time.get_ticks_msec()-int(ticket["start"])
-	if elapsed<int(ticket["duration"]) or elapsed>int(ticket["duration"])+5000: return
-	if not _valid_mining_tool(id,tool): return
+	_send_mining_feedback(id,serial,"cancelled")
+
+@rpc("any_peer","call_remote","reliable")
+func _mine_cancel_request(serial:int) -> void:
+	if multiplayer.is_server():_mining_cancel(multiplayer.get_remote_sender_id(),serial)
+
+func request_mining_finish(cell: Vector3i,kind: int,serial:int=-1) -> void:
+	if not ready_for_play:return
+	if serial<0:serial=mining_request_serial
+	if serial<=0:return
+	var tool:=kind if kind in STORE.MINING_TOOL_IDS else 0
+	if serial==mining_request_serial:mining_local_feedback={"serial":serial,"status":"finishing","ready_at":0}
+	if hosting:_mining_finish(1,cell,tool,serial)
+	else:_mine_finish_request.rpc_id(1,cell,tool,serial)
+
+@rpc("any_peer","call_remote","reliable")
+func _mine_finish_request(cell: Vector3i,tool: int,serial:int) -> void:
+	if multiplayer.is_server():_mining_finish(multiplayer.get_remote_sender_id(),cell,tool,serial)
+
+func _mining_finish(id: int,cell: Vector3i,tool: int,serial:int) -> void:
+	if serial!=int(mine_latest_serial.get(id,0)):return
+	var ticket: Dictionary=mine_tickets.get(id,{})
+	if ticket.is_empty():
+		_replay_mining_feedback(id,serial)
+		return
+	if int(ticket["serial"])!=serial or ticket["cell"]!=cell or int(ticket["tool"])!=tool:return
+	if not _within_reach(id,cell) or not _valid_mining_tool(id,tool) or save_failed or session_ending or Time.get_ticks_msec()-int(ticket["start"])>int(ticket["duration"])+5000:
+		mine_tickets.erase(id)
+		_send_mining_feedback(id,serial,"denied")
+		return
 	var old: int=game.block_at(cell)
-	if old!=int(ticket["old"]): return
+	if old!=int(ticket["old"]):
+		mine_tickets.erase(id)
+		_send_mining_feedback(id,serial,"changed")
+		return
+	# An early FINISH is not invalid mining. Keep the same host clock/token and
+	# tell the player how much remains (including shared action-rate budget).
+	var remaining:=maxi(_mining_remaining(ticket),80-(Time.get_ticks_msec()-int(last_actions.get(id,-1000))))
+	if remaining>0:
+		_send_mining_feedback(id,serial,"early",remaining)
+		return
+	# Consume BEFORE committing; repeated FINISH/BEGIN with this serial cannot
+	# spend durability or spawn material twice, even if a new block replaces it.
+	mine_tickets.erase(id)
 	_apply_request(id,false,cell,0,tool)
-	# No wear for invalid, blocked, already-broken or out-of-stock target.
-	if tool!=0 and game.block_at(cell)!=old: _wear_authoritative_tool(id,tool)
+	if game.block_at(cell)!=old:
+		if tool!=0:_wear_authoritative_tool(id,tool)
+		_send_mining_feedback(id,serial,"done")
+	else:_send_mining_feedback(id,serial,"denied")
 
 func _wear_authoritative_tool(id: int,kind: int) -> void:
 	var record: Dictionary=profiles[participants[id]]
@@ -1309,6 +1432,15 @@ func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
 		ground_item_total+=1
 		dirty.append(id)
 	_publish_ground_drops(dirty,[])
+
+# Called only by the authoritative creature death transition, never by RPC.
+func spawn_rabbit_hide(cell: Vector3i) -> bool:
+	if not hosting or save_failed or not _can_spawn_ground(1): return false
+	# On the topmost solid block a rabbit can stand at y=25. Ground
+	# positions allow up to y=26, unlike edits, whose maximum is y=24.
+	if cell.y< -12 or cell.y>25 or not STORE.valid_cell(cell.x,clampi(cell.y,-11,24),cell.z): return false
+	_spawn_ground_materials(cell,[66])
+	return true
 
 # Durable loot is a single ground item, never merged with another club.
 func spawn_mob_club(cell: Vector3i,uses: int) -> bool:
@@ -2166,7 +2298,10 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 	if hosting:
 		recent_placements.erase(cell)
 		for peer: int in mine_tickets.keys():
-			if mine_tickets[peer]["cell"]==cell: mine_tickets.erase(peer)
+			if mine_tickets[peer]["cell"]==cell:
+				var stale:Dictionary=mine_tickets[peer]
+				mine_tickets.erase(peer)
+				_send_mining_feedback(peer,int(stale["serial"]),"changed")
 	game.ensure_dynamic_tree(game.sector_at(cell))
 	var old:int=game.block_at(cell)
 	var old_chest_pair:=STORE.chest_pair(cell,game.block_at,orientations) if old==30 else cell
@@ -2202,7 +2337,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,65): return Vector2i.ZERO
+		if not STORE.whole(kind,0,66): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2226,7 +2361,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 			var off:=row*3
 			if cells.slice(off,off+6)==[10,11,10,10,11,10]: return Vector2i(26,3)
 	if n==9 and filled==6 and planks==3:
-		for material: int in [65,6]:
+		for material: int in [65,66,6]:
 			for row in range(2):
 				var off:=row*3
 				if cells.slice(off,off+6)==[material,material,material,10,10,10]: return Vector2i(37,1)
@@ -2488,17 +2623,14 @@ func _apply_eat(id: int,kind: int=45) -> void:
 	var hp:=int(record["health"])
 	if id==1: hp=int(game.health)
 	var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
-	if (hp>=100 and food>=99.9) or not _stock_add(id,kind,-1): return
+	if food>=99.9 or not _stock_add(id,kind,-1): return
 	var nutrition:=25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0))
-	var healing:=20 if kind==8 else (18 if kind==62 else (8 if kind==61 else 12))
-	hp=mini(100,hp+healing)
 	food=minf(100.0,food+nutrition)
 	record["health"]=hp
 	record["hunger"]=food
 	record["starving_timer"]=0.0
 	_send_stock(id)
 	if id==1:
-		_health_update(hp)
 		if game.has_method("lan_set_hunger"):
 			game.lan_set_hunger(food)
 			game.starving_timer=0.0
