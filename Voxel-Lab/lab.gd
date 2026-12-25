@@ -109,6 +109,8 @@ const WOOD_LADDER := 29
 const CHEST := 30
 const FURNACE := 31
 const TORCH := 32
+const TORCH_RULES=preload("res://lan_store.gd")
+const TORCH_RAY_LAYER:=8
 const DOOR_TOP := 33
 const DOOR_TOP_OPEN := 34
 const WOOD_STAIRS := 35
@@ -120,14 +122,27 @@ const ITEM_CHARCOAL := 36
 var charcoal_count:=0
 var chest_contents: Dictionary={}
 var furnace_states: Dictionary={}
+# Materials are escrowed in three shared/local stacks, each capped at 64.
+const FURNACE_QUEUE=preload("res://furnace_queue.gd")
+var furnace_input_slot: Button
+var furnace_fuel_slot: Button
+var furnace_output_slot: Button
+var furnace_progress: ProgressBar
+var furnace_available_buttons: Dictionary={}
+var furnace_pending_cell:=Vector3i(0,-999,0)
+var furnace_pending_serial:=0
+var furnace_next_serial:=1
+var furnace_pending_until:=0
+var furnace_fire_nodes: Dictionary={}
+var furnace_fire_timer:=0.0
+var furnace_fire_mesh: QuadMesh
+var furnace_fire_material: StandardMaterial3D
 var storage_panel: PanelContainer
 var storage_heading: Label
 var storage_summary: Label
 var storage_select: OptionButton
 var storage_buttons: HBoxContainer
 var furnace_buttons: HBoxContainer
-var furnace_input_select: OptionButton
-var furnace_fuel_select: OptionButton
 var active_storage_cell:=Vector3i(0,-999,0)
 var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
@@ -137,6 +152,11 @@ const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TO
 const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
+var chest_lids: Dictionary={}
+var open_chest_cells: Dictionary={}
+var chest_lid_mesh: ArrayMesh
+var chest_lid_shape: Shape3D
+var chest_lid_tick:=0.0
 var torch_cells: Dictionary={}
 var torch_lights: Dictionary={}
 var torch_timer:=0.0
@@ -392,6 +412,14 @@ var solo_save_compatible := true
 var solo_save_notice := ""
 var unsaved_exit_button: Button
 const BIOMES_SAVE_PATH := "user://voxel_lab_biomas_save.json"
+const CAVERN_V2_SAVE_PATH := "user://voxel_lab_cavernas_v2_save.json"
+const CAVERN_GENERATOR = preload("res://cavern_generator.gd")
+# Terrain profile 0 means a LAN guest has not received the host descriptor.
+var terrain_generation:=1
+var cavern_mask_cache: Dictionary={}
+var cavern_tile_cache: Dictionary={}
+const CAVERN_CACHE_LIMIT:=40000
+const CAVERN_TILE_CACHE_LIMIT:=1024
 var world_biomes := false
 var biome_save_compatible := true
 var biome_cache: Dictionary={}
@@ -406,6 +434,7 @@ var lan_menu: PanelContainer
 var lan_host_options: VBoxContainer
 var lan_join_options: VBoxContainer
 var lan_address_list: OptionButton
+var lan_world_choice: OptionButton
 var lan_pvp_option: CheckBox
 var lan_start_button: Button
 var lan_host_list: OptionButton
@@ -421,7 +450,21 @@ var lan: Node
 
 
 func active_save_path() -> String:
+	if terrain_generation==2: return CAVERN_V2_SAVE_PATH
 	return BIOMES_SAVE_PATH if world_biomes else SAVE_PATH
+
+func lan_prepare_generation(value: int) -> bool:
+	if not lan_mode or value not in [1,2]: return false
+	# A host has already selected and generated its explicit map before loading
+	# edits. A guest starts at 0: never change a previously configured world.
+	if terrain_generation==value: return true
+	if terrain_generation!=0 or not chunks.is_empty() or not changes.is_empty(): return false
+	terrain_generation=value
+	cavern_mask_cache.clear()
+	cavern_tile_cache.clear()
+	make_trees()
+	recompute_water({},true)
+	return true
 
 func biome_at(x: int,z: int) -> int:
 	# The classic profile always follows the original height, ore and tree generation.
@@ -647,8 +690,7 @@ func lan_next_leaf_decay(dt: float) -> Variant:
 	return p
 
 func maybe_drop_apple(p: Vector3i) -> void:
-	if absi(hash(p))%18==0: drop_apple(p)
-	if absi(hash(p+Vector3i(17,11,-5)))%8==0: drop_item(p,ITEM_SAPLING)
+	for kind: int in LAN_SESSION.STORE.natural_leaf_loot(p): drop_mined(p,kind)
 
 func sprout_triangle(st: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,tint: Color) -> void:
 	st.set_color(tint)
@@ -700,7 +742,7 @@ func drop_mined(p: Vector3i,kind: int) -> void:
 
 func apple_rest_y(pos: Vector3) -> float:
 	for y in range(floori(pos.y-.2),MIN_Y-1,-1):
-		if solid_at(Vector3i(floori(pos.x),y,floori(pos.z)))!=AIR:
+		if solid_at(Vector3i(floori(pos.x),y,floori(pos.z))) not in [AIR,TORCH]:
 			return float(y)+1.2
 	return float(MIN_Y)+1.2
 
@@ -1570,6 +1612,18 @@ func in_water(pos: Vector3) -> bool:
 
 # Remote underground generation: preserve the original spawn region and every saved edit.
 func deep_cavern(p: Vector3i,top: int) -> bool:
+	if terrain_generation==0: return false
+	if terrain_generation==2:
+		if p.y<CAVERN_GENERATOR.MIN_AIR_Y or p.y>CAVERN_GENERATOR.MAX_AIR_Y or p.y>top-4 or (absi(p.x)<32 and absi(p.z)<32): return false
+		var key:=Vector3i(p.x,top,p.z)
+		if not cavern_mask_cache.has(key):
+			if cavern_mask_cache.size()>=CAVERN_CACHE_LIMIT: cavern_mask_cache.clear()
+			var tile:=CAVERN_GENERATOR.tile_at(p.x,p.z)
+			if not cavern_tile_cache.has(tile):
+				if cavern_tile_cache.size()>=CAVERN_TILE_CACHE_LIMIT: cavern_tile_cache.clear()
+				cavern_tile_cache[tile]=CAVERN_GENERATOR.describe_tile(tile)
+			cavern_mask_cache[key]=CAVERN_GENERATOR.column_mask_for_tile(p.x,p.z,top,cavern_tile_cache[tile])
+		return CAVERN_GENERATOR.contains(int(cavern_mask_cache[key]),p.y)
 	if (absi(p.x)<32 and absi(p.z)<32) or p.y<-10 or p.y>-7 or p.y>top-4: return false
 	var cx:=posmod(p.x,40)
 	var cz:=posmod(p.z,40)
@@ -1592,11 +1646,14 @@ func underground_kind(p: Vector3i,top: int) -> int:
 			2: coal_limit=5; iron_limit=9
 			3: coal_limit=4; iron_limit=6
 			4: coal_limit=2; iron_limit=6
-	if mineral<coal_limit: return COAL_ORE
-	if p.y<=-5 and mineral<iron_limit: return IRON_ORE
+	if mineral<coal_limit:
+		return COAL_ORE if terrain_generation==1 or CAVERN_GENERATOR.keep_ore(seam) else STONE
+	if p.y<=-5 and mineral<iron_limit:
+		return IRON_ORE if terrain_generation==1 or CAVERN_GENERATOR.keep_ore(seam) else STONE
 	return STONE
 
 func solid_at(p: Vector3i) -> int:
+	if terrain_generation==0: return AIR # no walkable gameplay until host descriptor
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<MIN_Y or p.y>MAX_Y:
 		return AIR
 	if changes.has(p):
@@ -1869,7 +1926,7 @@ func voxel_texture_kind(kind: int,n: Vector3i) -> int:
 		GRASS: return DIRT if n.y<0 else (5 if n.y==0 else GRASS)
 	return kind
 
-func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int,turn: int=0,tint: Color=Color.WHITE) -> int:
+func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int,turn: int=0,tint: Color=Color.WHITE,local_transform: Transform3D=Transform3D.IDENTITY) -> int:
 	var midpoint: Vector3=(hi+lo)*.5
 	var extent:=hi-lo
 	var yaw:=float(turn)*PI*.5
@@ -1883,10 +1940,10 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 		var corners: Array[Vector3]=[center-half_u-half_v,center+half_u-half_v,center+half_u+half_v,center-half_u+half_v]
 		var uv: Array[Vector2]=[Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
 		st.set_color(tint)
-		st.set_normal(n.rotated(Vector3.UP,yaw))
+		st.set_normal(local_transform.basis*n.rotated(Vector3.UP,yaw))
 		for index in [0,2,1,0,3,2]:
 			var coord: Vector2=uv[index]
-			var vertex: Vector3=(corners[index]-Vector3(.5,0,.5)).rotated(Vector3.UP,yaw)+Vector3(.5,0,.5)+Vector3(p)
+			var vertex: Vector3=local_transform*((corners[index]-Vector3(.5,0,.5)).rotated(Vector3.UP,yaw)+Vector3(.5,0,.5))+Vector3(p)
 			st.set_uv(Vector2((float(tile-1)*32.0+.5+coord.x*31.0)/float(ATLAS_WIDTH),(.5+coord.y*31.0)/32.0))
 			st.add_vertex(vertex)
 	return 6
@@ -1970,16 +2027,18 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 		for y in [.15,.45,.75]: faces+=structure_box(st,p,Vector3(.2,y,.03),Vector3(.8,y+.10,.13),6,turn)
 	elif kind==CHEST:
 		faces+=structure_box(st,p,Vector3(.07,0,.07),Vector3(.93,.58,.93),8)
-		faces+=structure_box(st,p,Vector3(.05,.58,.05),Vector3(.95,.76,.95),6)
-		faces+=structure_box(st,p,Vector3(.43,.45,.02),Vector3(.57,.65,.08),4,turn)
+		if not world_neighbors or not chest_lids.has(p):
+			faces+=structure_box(st,p,Vector3(.05,.58,.05),Vector3(.95,.76,.95),6)
+			faces+=structure_box(st,p,Vector3(.43,.45,.02),Vector3(.57,.65,.08),4,turn)
 	elif kind==FURNACE:
 		faces+=structure_box(st,p,Vector3(.025,0,.025),Vector3(.975,1,.975),3)
 		faces+=structure_box(st,p,Vector3(.23,.12,.008),Vector3(.77,.52,.035),4,turn)
 	elif kind==TORCH:
-		faces+=structure_box(st,p,Vector3(.46,0,.46),Vector3(.54,.55,.54),6)
-		faces+=structure_box(st,p,Vector3(.42,.52,.42),Vector3(.58,.66,.58),6)
-		faces+=structure_box(st,p,Vector3(.43,.66,.43),Vector3(.57,.79,.57),8,0,Color("#ff9c32"))
-		faces+=structure_box(st,p,Vector3(.46,.79,.46),Vector3(.54,.87,.54),8,0,Color("#ffe477"))
+		var mount:=TORCH_RULES.torch_transform(turn)
+		faces+=structure_box(st,p,Vector3(.46,0,.46),Vector3(.54,.55,.54),6,0,Color.WHITE,mount)
+		faces+=structure_box(st,p,Vector3(.42,.52,.42),Vector3(.58,.66,.58),6,0,Color.WHITE,mount)
+		faces+=structure_box(st,p,Vector3(.43,.66,.43),Vector3(.57,.79,.57),8,0,Color("#ff9c32"),mount)
+		faces+=structure_box(st,p,Vector3(.46,.79,.46),Vector3(.54,.87,.54),8,0,Color("#ffe477"),mount)
 	elif kind in [BED,BED_HEAD]:
 		# Both halves share a continuous wooden frame, red mattress and contrasting pillow.
 		faces+=structure_box(st,p,Vector3(.05,.13,.01),Vector3(.95,.29,.99),8,turn)
@@ -2002,9 +2061,10 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 		faces+=structure_box(st,p,Vector3(0,.5,.5),Vector3(1,1,1),8,turn)
 	return faces
 
-func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, z_start: int, z_end: int) -> Vector2i:
+func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torch: SurfaceTool, z_start: int, z_end: int) -> Vector3i:
 	var faces := 0
 	var glass_faces:=0
+	var torch_faces:=0
 	for z in range(z_start,z_end):
 		for x in range(key.x*SIZE,(key.x+1)*SIZE):
 			for y in range(MIN_Y,MAX_Y+1):
@@ -2028,6 +2088,9 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, z_st
 							glass.set_uv(coords[i])
 							glass.add_vertex(corners[i])
 						glass_faces+=1
+					continue
+				if kind==TORCH:
+					torch_faces+=append_structure_mesh(torch,p,kind,int(structure_orientation.get(p,0)),true)
 					continue
 				if kind in STRUCTURE_BLOCKS:
 					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)),true)
@@ -2060,9 +2123,9 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, z_st
 						st.set_uv(Vector2(tex_u,tex_v))
 						st.add_vertex(corners[index])
 					faces+=1
-	return Vector2i(faces,glass_faces)
+	return Vector3i(faces,glass_faces,torch_faces)
 
-func finish_sector(key: Vector2i,st: SurfaceTool,glass: SurfaceTool,counts: Vector2i,elapsed_usec: int) -> void:
+func finish_sector(key: Vector2i,st: SurfaceTool,glass: SurfaceTool,torch: SurfaceTool,counts: Vector3i,elapsed_usec: int) -> void:
 	var final_start := Time.get_ticks_usec()
 	var body := sector_body(key)
 	var visual := body.get_node("Mesh") as MeshInstance3D
@@ -2081,13 +2144,37 @@ func finish_sector(key: Vector2i,st: SurfaceTool,glass: SurfaceTool,counts: Vect
 		visual.material_override=null
 		visual.mesh=mesh
 		collider.shape=mesh.create_trimesh_shape()
+	# One optional batched visual + ray-only body per sector, never a body per torch.
+	var pick_body: StaticBody3D=body.get_node_or_null("TorchSelection")
+	if counts.z>0:
+		if pick_body==null:
+			pick_body=StaticBody3D.new()
+			pick_body.name="TorchSelection"
+			pick_body.collision_layer=TORCH_RAY_LAYER
+			pick_body.collision_mask=0
+			body.add_child(pick_body)
+			var pick_mesh:=MeshInstance3D.new()
+			pick_mesh.name="Mesh"
+			pick_mesh.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pick_body.add_child(pick_mesh)
+			var pick_shape:=CollisionShape3D.new()
+			pick_shape.name="Collision"
+			pick_body.add_child(pick_shape)
+		var mesh:=torch.commit()
+		mesh.surface_set_material(0,material)
+		pick_body.get_node("Mesh").mesh=mesh
+		pick_body.get_node("Collision").shape=mesh.create_trimesh_shape()
+	elif pick_body!=null:
+		body.remove_child(pick_body)
+		pick_body.queue_free()
 	build_water_sector(key)
 	mesh_ms=float(elapsed_usec+Time.get_ticks_usec()-final_start)/1000.0
-	body.set_meta("faces",counts.x+counts.y)
+	body.set_meta("faces",counts.x+counts.y+counts.z)
 	body.set_meta("glass_faces",counts.y)
 
 
 func build_sector(key: Vector2i) -> void:
+	if terrain_generation==0: return
 	if not stream_job.is_empty() and stream_job.get("key")==key:
 		stream_job.clear()
 	stream_queue.erase(key)
@@ -2097,8 +2184,10 @@ func build_sector(key: Vector2i) -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var glass:=SurfaceTool.new()
 	glass.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var counts:=append_sector_rows(key,st,glass,key.y*SIZE,(key.y+1)*SIZE)
-	finish_sector(key,st,glass,counts,Time.get_ticks_usec()-start)
+	var torch:=SurfaceTool.new()
+	torch.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var counts:=append_sector_rows(key,st,glass,torch,key.y*SIZE,(key.y+1)*SIZE)
+	finish_sector(key,st,glass,torch,counts,Time.get_ticks_usec()-start)
 
 func index_flooded_cell(p: Vector3i) -> void:
 	var key:=sector_at(p)
@@ -2178,7 +2267,7 @@ func unload_sector(key: Vector2i) -> void:
 		camp_centers.erase(key)
 
 func refresh_stream(center: Vector2i) -> void:
-	if center==stream_center: return
+	if terrain_generation==0 or center==stream_center: return
 	stream_center=center
 	stream_queue.clear()
 	for key: Vector2i in chunks.keys():
@@ -2198,6 +2287,7 @@ func refresh_stream(center: Vector2i) -> void:
 		else: stream_queue.erase(key)
 
 func ensure_near(pos: Vector3) -> void:
+	if terrain_generation==0: return
 	var center := sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))
 	refresh_stream(center)
 	for z in range(center.y-1,center.y+2):
@@ -2218,7 +2308,9 @@ func stream_step(_dt: float) -> void:
 		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var glass:=SurfaceTool.new()
 		glass.begin(Mesh.PRIMITIVE_TRIANGLES)
-		stream_job={"key":key,"tool":tool,"glass":glass,"row":key.y*SIZE,"faces":Vector2i.ZERO,"usec":0}
+		var torch:=SurfaceTool.new()
+		torch.begin(Mesh.PRIMITIVE_TRIANGLES)
+		stream_job={"key":key,"tool":tool,"glass":glass,"torch":torch,"row":key.y*SIZE,"faces":Vector3i.ZERO,"usec":0}
 	var key: Vector2i=stream_job["key"]
 	var tool: SurfaceTool=stream_job["tool"]
 	var row: int=stream_job["row"]
@@ -2227,14 +2319,15 @@ func stream_step(_dt: float) -> void:
 	var end_row:=mini(row+row_count,(key.y+1)*SIZE)
 	var start:=Time.get_ticks_usec()
 	var glass:SurfaceTool=stream_job["glass"]
-	var faces:=append_sector_rows(key,tool,glass,row,end_row)
+	var torch:SurfaceTool=stream_job["torch"]
+	var faces:=append_sector_rows(key,tool,glass,torch,row,end_row)
 	var elapsed:=Time.get_ticks_usec()-start
 	stream_slice_ms=float(elapsed)/1000.0
 	stream_job["row"]=end_row
-	stream_job["faces"]=Vector2i(stream_job["faces"])+faces
+	stream_job["faces"]=Vector3i(stream_job["faces"])+faces
 	stream_job["usec"]=int(stream_job["usec"])+elapsed
 	if end_row==(key.y+1)*SIZE:
-		finish_sector(key,tool,glass,Vector2i(stream_job["faces"]),int(stream_job["usec"]))
+		finish_sector(key,tool,glass,torch,Vector3i(stream_job["faces"]),int(stream_job["usec"]))
 		stream_job.clear()
 
 func can_spread_grass(p: Vector3i) -> bool:
@@ -2427,7 +2520,11 @@ func make_falling_tree_part(parent: Node3D,cells: Array[Vector3i],kind: int,pivo
 # The player's bottom-trunk cut fells the tree, preserving manually edited blocks.
 # The low-level dig_block remains useful for programmatic edits and ordinary gradual leaf decay.
 func player_dig_block(p: Vector3i) -> int:
-	if block_at(p)!=WOOD or changes.has(p) or not trunk_tree_owner.has(p):
+	var kind:=block_at(p)
+	if LAN_SESSION.hard_rock(kind):
+		var tool:=selected_material()
+		return dig_block(p,true,LAN_SESSION.mining_yields(kind,tool if tool_remaining(tool)>0 else 0))
+	if kind!=WOOD or changes.has(p) or not trunk_tree_owner.has(p):
 		return dig_block(p,true)
 	var owner: Vector2i=trunk_tree_owner[p]
 	var record: Dictionary=tree_records.get(owner,{})
@@ -2465,7 +2562,9 @@ func player_dig_block(p: Vector3i) -> int:
 		wet=wet or water_region(pos)
 		for offset: Vector3i in [Vector3i.ZERO,Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 			dirty[sector_at(pos+offset)]=true
-	for pos: Vector3i in stems: drop_mined(pos,WOOD)
+	for pos: Vector3i in stems:
+		detach_solo_torches(pos)
+		drop_mined(pos,WOOD)
 	for pos: Vector3i in leaves: maybe_drop_apple(pos)
 	if wet: recompute_water(dirty)
 	for key: Vector2i in dirty:
@@ -2485,7 +2584,7 @@ func advance_falling_trees(dt: float) -> void:
 			node.queue_free()
 			falling_trees.remove_at(i)
 
-func dig_block(p: Vector3i,to_ground: bool=false) -> int:
+func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> int:
 	var kind := block_at(p)
 	if kind in [AIR,BEDROCK,WATER]:
 		return AIR
@@ -2497,11 +2596,12 @@ func dig_block(p: Vector3i,to_ground: bool=false) -> int:
 			if to_ground: drop_mined(p,int(rule[0]))
 			else: change_stock(int(rule[0]),1)
 	changes[p]=AIR
+	detach_solo_torches(p)
 	if natural_leaf: maybe_drop_apple(p)
 	grass_after_edit(p)
 	rebuild_around(p)
 	if kind==WOOD and trunk_tree_owner.has(p): queue_tree_decay(trunk_tree_owner[p])
-	if kind in [DIRT,STONE,GRASS,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS]:
+	if yield_material and kind in [DIRT,STONE,GRASS,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS]:
 		if to_ground: drop_mined(p,kind)
 		else: change_stock(kind,1)
 	return kind
@@ -2534,14 +2634,34 @@ func stock(kind: int) -> int:
 	if kind==ITEM_CHARCOAL: return charcoal_count
 	return 0
 
-func place_block(p: Vector3i, kind: int) -> bool:
+func torch_mount_supported(p: Vector3i,mount: int) -> bool:
+	if mount<4 or mount>8 or block_at(p)!=AIR: return false
+	var support:=p-TORCH_RULES.torch_normal(mount)
+	ensure_dynamic_tree(sector_at(support))
+	return block_at(support) in TORCH_RULES.TORCH_SUPPORT
+
+# Legacy 0..3 torches remain as originally saved. New mounts drop with support.
+func attached_torches(support: Vector3i) -> Array[Vector3i]:
+	var out: Array[Vector3i]=[]
+	for normal: Vector3i in TORCH_RULES.TORCH_NORMALS:
+		var p:=support+normal
+		var mount:=int(structure_orientation.get(p,0))
+		if mount>=4 and mount<=8 and TORCH_RULES.torch_normal(mount)==normal and block_at(p)==TORCH: out.append(p)
+	return out
+
+func detach_solo_torches(support: Vector3i) -> void:
+	if lan_mode: return
+	for p: Vector3i in attached_torches(support): dig_structure(p,TORCH,true)
+
+func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
-	if is_instance_valid(mob_manager) and mob_manager.call("occupies",p): return false
+	if kind==TORCH and not torch_mount_supported(p,mount): return false
+	if is_instance_valid(mob_manager) and mob_manager.call("occupies",p) and kind!=TORCH: return false
 	var airborne_foot_block:=false
-	if is_instance_valid(player):
+	if is_instance_valid(player) and kind!=TORCH:
 		var top:=float(p.y)+1.0
 		# Permit a tiny safe standing tolerance, never a block substantially inside the feet.
 		var bridge_at_feet:=top<=player.position.y+.05
@@ -2551,7 +2671,7 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		var near_footprint:=absf(player.position.x-float(p.x)-.5)<.82 and absf(player.position.z-float(p.z)-.5)<.82
 		airborne_foot_block=bridge_at_feet and top>=player.position.y-.25 and near_footprint and not player.is_on_floor() and not edge_anchor and not swimming
 		if airborne_foot_block and airborne_support_placed: return false
-	if is_instance_valid(goblin) and goblin_health>0:
+	if is_instance_valid(goblin) and goblin_health>0 and kind!=TORCH:
 		var npc_bounds:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 		if npc_bounds.intersects(AABB(Vector3(p),Vector3.ONE)): return false
 	if kind==BED:
@@ -2580,8 +2700,10 @@ func place_block(p: Vector3i, kind: int) -> bool:
 		structure_orientation[top]=structure_turn(kind)
 		grass_after_edit(top)
 	if kind in STRUCTURE_BLOCKS:
-		structure_orientation[p]=structure_turn(kind)
-		if kind==TORCH: torch_cells[p]=true
+		structure_orientation[p]=preload("res://lan_store.gd").chest_turn_toward(p,player.position,player.rotation.y) if kind==CHEST and is_instance_valid(player) else structure_turn(kind)
+		if kind==TORCH:
+			structure_orientation[p]=mount
+			torch_cells[p]=true
 	if custom_water_sources.has(p): custom_water_sources.erase(p)
 	elif is_natural_water_source(p): removed_water_sources[p]=true
 	changes[p]=kind
@@ -2643,13 +2765,22 @@ func lan_apply_chest_state(cell: Vector3i,rows: Array) -> void:
 	if inventory_open and active_storage_kind==CHEST and active_storage_cell==cell: refresh_storage_panel()
 
 func lan_chest_removed(cell: Vector3i) -> void:
+	open_chest_cells.erase(cell)
+	if chest_lids.has(cell): clear_chest_lid(cell)
 	chest_contents.erase(cell)
 	if inventory_open and active_storage_kind in [CHEST,FURNACE] and active_storage_cell==cell: set_inventory(false)
 
-func lan_apply_furnace_state(cell: Vector3i,remaining: float,output: int) -> void:
-	if output==0: furnace_states.erase(cell)
-	else: furnace_states[cell]={"remaining":remaining,"output":output}
+func lan_apply_furnace_state(cell: Vector3i,state: Dictionary) -> void:
+	if state.is_empty(): furnace_states.erase(cell)
+	else: furnace_states[cell]=state.duplicate(true)
+	furnace_fire_timer=.35
 	if inventory_open and active_storage_kind==FURNACE and active_storage_cell==cell: refresh_storage_panel()
+
+func lan_furnace_transfer_result(cell: Vector3i,serial: int,ok: bool) -> void:
+	if furnace_pending_cell!=cell or furnace_pending_serial!=serial: return
+	furnace_pending_serial=0
+	if not ok: hit_text="Fornalha: transferência recusada. Confira os itens e tente novamente."
+	if inventory_open and active_storage_kind==FURNACE: refresh_storage_panel()
 
 func _apply_sign_text(cell:Vector3i,text:String) -> void:
 	if text.is_empty():
@@ -2739,7 +2870,7 @@ func open_sign_editor(cell:Vector3i) -> void:
 
 func lan_set_structure_orientation(cell: Vector3i,turn: int) -> void:
 	if turn<0: structure_orientation.erase(cell)
-	else: structure_orientation[cell]=clampi(turn,0,3)
+	else: structure_orientation[cell]=clampi(turn,0,8 if block_at(cell)==TORCH else 3)
 
 func lan_update_torch_cell(cell: Vector3i,kind: int) -> void:
 	if kind==TORCH:
@@ -2770,7 +2901,7 @@ func advance_torches(dt: float) -> void:
 		light.light_energy=1.35
 		light.omni_range=7.0
 		light.shadow_enabled=false
-		light.position=Vector3(p)+Vector3(.5,.76,.5)
+		light.position=Vector3(p)+TORCH_RULES.torch_transform(int(structure_orientation.get(p,0)))*Vector3(.5,.76,.5)
 		add_child(light)
 		torch_lights[p]=light
 
@@ -2886,7 +3017,7 @@ func make_glass_texture() -> ImageTexture:
 
 func update_target() -> void:
 	var origin := camera.global_position
-	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,7,[player.get_rid()])
+	var query := PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,7|TORCH_RAY_LAYER,[player.get_rid()])
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	target_text="—"
 	if not hit.is_empty():
@@ -2992,6 +3123,7 @@ func update_health() -> void:
 	if is_instance_valid(hotbar): hotbar.call("set_health",health)
 
 func recover_player() -> void:
+	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))): return
 	player.position=safe_spawn()
 	ensure_near(player.position)
 	player.velocity=Vector3.ZERO
@@ -3026,7 +3158,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.77"
+	title.text="Reino Goblin 0.1.78"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -3061,11 +3193,18 @@ func make_menu(canvas: CanvasLayer) -> void:
 		join_button.pressed.connect(show_lan_menu.bind(false))
 		box.add_child(join_button)
 		var world_button:=Button.new()
-		world_button.text="Voltar ao mundo clássico (save separado)" if world_biomes else "Mundo com biomas (save separado)"
+		world_button.text="Voltar ao mundo clássico (save separado)" if world_biomes or terrain_generation==2 else "Mundo com biomas (save separado)"
 		world_button.pressed.connect(func():
-			var result:=world_command(PackedStringArray(["/mundo","classico" if world_biomes else "biomas"]))
+			var result:=world_command(PackedStringArray(["/mundo","classico" if world_biomes or terrain_generation==2 else "biomas"]))
 			if not result.is_empty(): hit_text=result; set_menu(false); hud_update())
 		box.add_child(world_button)
+		if terrain_generation==1:
+			var cave_button:=Button.new()
+			cave_button.text="Cavernas naturais (novo mundo solo separado)"
+			cave_button.pressed.connect(func():
+				var result:=world_command(PackedStringArray(["/mundo","cavernas"]))
+				if not result.is_empty(): hit_text=result; set_menu(false); hud_update())
+			box.add_child(cave_button)
 	else:
 		var exit_lan:=Button.new()
 		exit_lan.text="Sair da LAN e voltar ao solo"
@@ -3114,6 +3253,11 @@ func make_lan_menu(root: Control) -> void:
 	lan_host_options.add_child(host_hint)
 	lan_address_list=OptionButton.new()
 	lan_host_options.add_child(lan_address_list)
+	lan_world_choice=OptionButton.new()
+	lan_world_choice.add_item("Mundo LAN clássico (save atual)",1)
+	lan_world_choice.add_item("Cavernas naturais (criar/continuar mapa separado)",2)
+	lan_world_choice.select(0)
+	lan_host_options.add_child(lan_world_choice)
 	lan_pvp_option=CheckBox.new()
 	lan_pvp_option.text="Permitir combate entre jogadores (PvP)"
 	lan_host_options.add_child(lan_pvp_option)
@@ -3170,6 +3314,8 @@ func show_lan_menu(hosting: bool) -> void:
 	lan_host_options.visible=hosting
 	lan_join_options.visible=not hosting
 	if hosting:
+		# Legacy is always the default. The new map must be selected explicitly.
+		lan_world_choice.select(0)
 		lan_address_list.clear()
 		var addresses:=LAN_SESSION.local_addresses()
 		for address: String in addresses:
@@ -3195,7 +3341,8 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 	lan_host_list.clear()
 	for host: Dictionary in hosts:
 		var address: String=host["address"]
-		lan_host_list.add_item("Reino Goblin · %s · %d/%d · PvP %s" % [address,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
+		var terrain_label: String="Cavernas naturais" if int(host.get("terrain_generation",1))==2 else "Clássico"
+		lan_host_list.add_item("Reino Goblin · %s · %s · %d/%d · PvP %s" % [address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
 	lan_join_button.disabled=hosts.is_empty()
@@ -3205,7 +3352,8 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 func start_lan_from_menu() -> void:
 	if lan_address_list.selected<0: return
 	var address:=lan_address_list.get_item_text(lan_address_list.selected)
-	var args:=PackedStringArray(["/lan","host",address])
+	var action: String="host-cavernas" if lan_world_choice.get_selected_id()==2 else "host"
+	var args:=PackedStringArray(["/lan",action,address])
 	if lan_pvp_option.button_pressed: args.append("pvp")
 	var result:=lan_command(args)
 	if not result.is_empty(): lan_menu_status.text=result
@@ -3295,41 +3443,244 @@ func chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int) -> int:
 	return moved
 
 func furnace_output(raw: int) -> int:
-	if raw==WOOD: return ITEM_CHARCOAL
-	if raw==IRON_ORE: return ITEM_IRON_INGOT
-	if raw==SAND: return GLASS
-	return AIR
+	return FURNACE_QUEUE.recipe(raw)
 
+# Single-item backward compatible API; visual UI deposits actual stacks.
 func furnace_start(cell: Vector3i,raw: int,fuel: int) -> bool:
-	if lan_mode: return false
-	var output:=furnace_output(raw)
-	if block_at(cell)!=FURNACE or output==AIR or fuel not in [PLANKS,ITEM_CHARCOAL,COAL_ORE] or furnace_states.has(cell) or stock(raw)<1 or stock(fuel)<1: return false
-	if raw==fuel and stock(raw)<2: return false
+	if lan_mode or block_at(cell)!=FURNACE or raw not in FURNACE_QUEUE.RAWS or fuel not in FURNACE_QUEUE.FUELS or furnace_states.has(cell) or stock(raw)<1 or stock(fuel)<1: return false
 	change_stock(raw,-1)
 	change_stock(fuel,-1)
-	furnace_states[cell]={"remaining":5.0,"output":output}
+	var state:=FURNACE_QUEUE.blank()
+	FURNACE_QUEUE.deposit(state,FURNACE_QUEUE.RAW,raw,1)
+	FURNACE_QUEUE.deposit(state,FURNACE_QUEUE.FUEL,fuel,1)
+	furnace_states[cell]=state
+	furnace_fire_timer=.35
 	hud_update()
 	return true
 
 func furnace_take(cell: Vector3i) -> bool:
-	if lan_mode: return false
-	if block_at(cell)!=FURNACE or not furnace_states.has(cell): return false
-	var state: Dictionary=furnace_states[cell]
-	if float(state.get("remaining",0.0))>0.0: return false
-	change_stock(int(state["output"]),1)
-	furnace_states.erase(cell)
+	return furnace_transfer(cell,FURNACE_QUEUE.RESULT,false,AIR,FURNACE_QUEUE.LIMIT)
+
+func furnace_transfer(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int) -> bool:
+	if lan_mode or block_at(cell)!=FURNACE or slot not in [FURNACE_QUEUE.RAW,FURNACE_QUEUE.FUEL,FURNACE_QUEUE.RESULT] or amount<1 or amount>FURNACE_QUEUE.LIMIT: return false
+	if not furnace_states.has(cell) and not deposit: return false
+	var next: Dictionary=furnace_states.get(cell,FURNACE_QUEUE.blank()).duplicate(true)
+	if deposit:
+		var moved:=FURNACE_QUEUE.deposit(next,slot,kind,mini(stock(kind),amount))
+		if moved<=0: return false
+		change_stock(kind,-moved)
+	else:
+		var output:=FURNACE_QUEUE.slot_kind(next,slot)
+		if output==0: return false
+		var take:=FURNACE_QUEUE.withdraw(next,slot,mini(amount,2147483647-stock(output)))
+		if take.y<=0: return false
+		change_stock(take.x,take.y)
+	if FURNACE_QUEUE.empty(next): furnace_states.erase(cell)
+	else: furnace_states[cell]=next
+	furnace_fire_timer=.35
 	hud_update()
 	return true
 
 func advance_furnaces(dt: float) -> void:
 	for cell: Vector3i in furnace_states:
 		var state: Dictionary=furnace_states[cell]
-		state["remaining"]=maxf(0.0,float(state.get("remaining",0.0))-dt)
+		if not lan_mode:
+			if FURNACE_QUEUE.advance(state,dt): furnace_fire_timer=.35
+		elif float(state.get("remaining",0.0))>0.0:
+			# Only the authority advances actual shared stocks/results.
+			state["remaining"]=maxf(.01,float(state["remaining"])-dt)
+	advance_furnace_fire(dt)
 	if active_storage_kind==FURNACE:
 		storage_refresh_timer+=dt
 		if storage_refresh_timer>=.25:
 			storage_refresh_timer=0.0
 			refresh_storage_panel()
+
+func _make_furnace_fire_material() -> void:
+	var image:=Image.create(32,24,false,Image.FORMAT_RGBA8)
+	image.fill(Color("#5d1e10"))
+	# Small high-contrast coals/flame pixel art, independent of sky illumination.
+	for x in range(32):
+		var height:=9+roundi(sin(float(x)*.61)*4.0+sin(float(x)*1.27)*3.0)
+		for y in range(24):
+			var from_bottom:=23-y
+			if from_bottom<=height:
+				var color:=Color("#ed5120") if from_bottom>height-3 else Color("#ff9730")
+				if from_bottom<height/2: color=Color("#ffd35c")
+				if from_bottom<=2 and posmod(x,7)>=2: color=Color("#fff0ac")
+				image.set_pixel(x,y,color)
+	furnace_fire_material=StandardMaterial3D.new()
+	furnace_fire_material.albedo_texture=ImageTexture.create_from_image(image)
+	furnace_fire_material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	furnace_fire_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+	furnace_fire_material.cull_mode=BaseMaterial3D.CULL_DISABLED
+	furnace_fire_mesh=QuadMesh.new()
+	furnace_fire_mesh.size=Vector2(.50,.36)
+
+func _create_furnace_fire(cell: Vector3i) -> Node3D:
+	if not is_instance_valid(furnace_fire_material): _make_furnace_fire_material()
+	var pivot:=Node3D.new()
+	pivot.name="FurnaceFire"
+	pivot.position=Vector3(cell)+Vector3(.5,0,.5)
+	pivot.rotation.y=float(int(structure_orientation.get(cell,0)))*PI*.5
+	add_child(pivot)
+	var face:=MeshInstance3D.new()
+	face.name="GlowingFront"
+	face.mesh=furnace_fire_mesh
+	face.material_override=furnace_fire_material
+	face.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	face.position=Vector3(0,.32,-.496)
+	face.rotation.y=PI
+	pivot.add_child(face)
+	var light:=OmniLight3D.new()
+	light.name="WarmGlow"
+	light.light_color=Color("#ffad55")
+	light.light_energy=.95
+	light.omni_range=3.4
+	light.shadow_enabled=false
+	light.position=Vector3(0,.37,-.68)
+	light.hide()
+	pivot.add_child(light)
+	return pivot
+
+func advance_furnace_fire(dt: float) -> void:
+	if not is_instance_valid(player): return
+	furnace_fire_timer+=dt
+	if furnace_fire_timer<.35: return
+	furnace_fire_timer=0.0
+	var nearby: Array[Vector3i]=[]
+	for cell: Vector3i in furnace_states:
+		if float(furnace_states[cell].get("remaining",0.0))<=0.0: continue
+		if chunks.has(sector_at(cell)) and player.position.distance_squared_to(Vector3(cell))<324.0 and block_at(cell)==FURNACE:
+			nearby.append(cell)
+	nearby.sort_custom(func(a:Vector3i,b:Vector3i): return player.position.distance_squared_to(Vector3(a))<player.position.distance_squared_to(Vector3(b)))
+	if nearby.size()>12: nearby.resize(12)
+	for cell: Vector3i in furnace_fire_nodes.keys():
+		if cell not in nearby:
+			furnace_fire_nodes[cell].hide()
+			furnace_fire_nodes[cell].queue_free()
+			furnace_fire_nodes.erase(cell)
+	for i in range(nearby.size()):
+		var cell:=nearby[i]
+		if not furnace_fire_nodes.has(cell): furnace_fire_nodes[cell]=_create_furnace_fire(cell)
+		var pivot:Node3D=furnace_fire_nodes[cell]
+		pivot.rotation.y=float(int(structure_orientation.get(cell,0)))*PI*.5
+		# All nearby fronts glow using one cached mesh; only 3 cast local light.
+		pivot.get_node("WarmGlow").visible=i<3
+
+func _make_furnace_slot(parent: Control,description: String,callback: Callable) -> Button:
+	var button:=Button.new()
+	button.custom_minimum_size=Vector2(76,76)
+	button.flat=true
+	button.tooltip_text=description
+	button.accessibility_name=description
+	button.pressed.connect(callback)
+	parent.add_child(button)
+	var icon: Control=HOTBAR.new()
+	button.add_child(icon)
+	icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	icon.call("set_atlas",material.albedo_texture)
+	icon.call("set_inventory_icon",AIR,0)
+	return button
+
+func _furnace_pending() -> bool:
+	if furnace_pending_serial!=0 and Time.get_ticks_msec()>=furnace_pending_until:
+		furnace_pending_serial=0
+		hit_text="Fornalha: transferência sem confirmação. Confira o estado."
+	return furnace_pending_serial!=0
+
+func _furnace_ui_transfer(slot: int,deposit: bool,kind: int,amount: int) -> void:
+	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending(): return
+	if lan_mode:
+		if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")): return
+		furnace_pending_cell=active_storage_cell
+		furnace_pending_serial=furnace_next_serial
+		furnace_next_serial=posmod(furnace_next_serial,1999999999)+1
+		furnace_pending_until=Time.get_ticks_msec()+3500
+		lan.call("request_furnace_transfer",active_storage_cell,slot,deposit,kind,amount,furnace_pending_serial)
+	elif not furnace_transfer(active_storage_cell,slot,deposit,kind,amount):
+		hit_text="Fornalha: confira o espaço e os ingredientes."
+	refresh_storage_panel()
+
+func _furnace_input_kind(kind: int) -> int:
+	return FURNACE_QUEUE.RAW if kind in FURNACE_QUEUE.RAWS else (FURNACE_QUEUE.FUEL if kind in FURNACE_QUEUE.FUELS else -1)
+
+func _furnace_inventory_click(kind: int,amount: int=64) -> void:
+	var slot:=_furnace_input_kind(kind)
+	if slot>=0: _furnace_ui_transfer(slot,true,kind,amount)
+
+func _furnace_inventory_right(event: InputEvent,kind: int) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+		_furnace_inventory_click(kind,1)
+		get_viewport().set_input_as_handled()
+
+func _furnace_withdraw(slot: int,amount: int=64) -> void:
+	_furnace_ui_transfer(slot,false,AIR,amount)
+
+func _furnace_slot_right(event: InputEvent,slot: int) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+		_furnace_withdraw(slot,1)
+		get_viewport().set_input_as_handled()
+
+func _furnace_drag(_pos: Vector2,kind: int,source: Control) -> Variant:
+	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or stock(kind)<=0: return null
+	var preview: Control=HOTBAR.new()
+	preview.size=Vector2(76,76)
+	preview.call("set_atlas",material.albedo_texture)
+	preview.call("set_inventory_icon",kind,mini(stock(kind),FURNACE_QUEUE.LIMIT))
+	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	source.set_drag_preview(preview)
+	return {"furnace_item":kind}
+
+func _furnace_can_drop(_pos: Vector2,data: Variant,slot: int) -> bool:
+	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or not data is Dictionary or not data.has("furnace_item"): return false
+	var kind:=int(data["furnace_item"])
+	if _furnace_input_kind(kind)!=slot or stock(kind)<=0: return false
+	var state: Dictionary=furnace_states.get(active_storage_cell,{})
+	var current:=FURNACE_QUEUE.slot_kind(state,slot)
+	return (current==0 or current==kind) and FURNACE_QUEUE.slot_count(state,slot)<FURNACE_QUEUE.LIMIT
+
+func _furnace_drop(pos: Vector2,data: Variant,slot: int) -> void:
+	if _furnace_can_drop(pos,data,slot):
+		_furnace_ui_transfer(slot,true,int(data["furnace_item"]),FURNACE_QUEUE.LIMIT)
+
+func _furnace_source_available(state: Dictionary,kind: int) -> bool:
+	var slot:=_furnace_input_kind(kind)
+	var current:=FURNACE_QUEUE.slot_kind(state,slot)
+	return stock(kind)>0 and (current==0 or current==kind) and FURNACE_QUEUE.slot_count(state,slot)<FURNACE_QUEUE.LIMIT
+
+func _refresh_furnace_panel() -> void:
+	var state: Dictionary=furnace_states.get(active_storage_cell,{})
+	var pending:=_furnace_pending()
+	var remaining:=float(state.get("remaining",0.0))
+	for kind: int in furnace_available_buttons:
+		var button: Button=furnace_available_buttons[kind]
+		var quantity:=stock(kind)
+		button.get_child(0).call("set_inventory_icon",kind,quantity)
+		button.disabled=pending or not _furnace_source_available(state,kind)
+		button.tooltip_text="%s × %d · clique/arraste até 64; direito 1" % [item_name(kind),quantity]
+	for slot: int in [FURNACE_QUEUE.RAW,FURNACE_QUEUE.FUEL,FURNACE_QUEUE.RESULT]:
+		var button: Button=furnace_input_slot if slot==FURNACE_QUEUE.RAW else (furnace_fuel_slot if slot==FURNACE_QUEUE.FUEL else furnace_output_slot)
+		var kind:=FURNACE_QUEUE.slot_kind(state,slot)
+		var count:=FURNACE_QUEUE.slot_count(state,slot)
+		button.get_child(0).call("set_inventory_icon",kind,count)
+		# Input/fuel controls stay enabled when empty so they can receive drops.
+		button.disabled=pending or (slot==FURNACE_QUEUE.RESULT and count<=0)
+		button.tooltip_text=("%s × %d/64 · clique para retirar; direito 1" % [item_name(kind),count]) if count>0 else ("Resultado" if slot==FURNACE_QUEUE.RESULT else "Arraste o ingrediente para este espaço")
+	furnace_progress.value=clampf(5.0-remaining,0.0,5.0) if remaining>0.0 else (5.0 if FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.RESULT)>0 else 0.0)
+	if pending:
+		storage_summary.text="Aguardando confirmação do anfitrião…"
+	elif remaining>0.0:
+		storage_summary.text="Processando %s: %.1f s · pronto: %d/64" % [item_name(int(state["output"])),remaining,int(state["output_count"])]
+	elif FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.RESULT)>0:
+		storage_summary.text="%s pronto: %d/64. Clique no resultado para recolher." % [item_name(int(state["output"])),int(state["output_count"])]
+	elif FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.RAW)>0:
+		storage_summary.text="Aguardando combustível."
+	elif FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.FUEL)>0:
+		storage_summary.text="Aguardando material."
+	else:
+		storage_summary.text="Coloque material e combustível. Fundição automática, 1 por vez, pilhas de até 64."
 
 func make_storage_panel(root: Control) -> void:
 	storage_panel=PanelContainer.new()
@@ -3360,35 +3711,67 @@ func make_storage_panel(root: Control) -> void:
 		button.pressed.connect(storage_action.bind(i))
 		storage_buttons.add_child(button)
 	furnace_buttons=HBoxContainer.new()
+	furnace_buttons.add_theme_constant_override("separation",18)
 	box.add_child(furnace_buttons)
-	furnace_input_select=OptionButton.new()
-	for kind: int in inventory_kinds():
-		if furnace_output(kind)!=AIR: furnace_input_select.add_item(item_name(kind),kind)
-	furnace_buttons.add_child(furnace_input_select)
-	furnace_fuel_select=OptionButton.new()
-	furnace_fuel_select.add_item("Tábua",PLANKS)
-	furnace_fuel_select.add_item("Carvão vegetal",ITEM_CHARCOAL)
-	furnace_fuel_select.add_item("Carvão mineral",COAL_ORE)
-	furnace_buttons.add_child(furnace_fuel_select)
-	var start_button:=Button.new()
-	start_button.text="Fundir"
-	start_button.pressed.connect(func():
-		if lan_mode:
-			if is_instance_valid(lan): lan.call("request_furnace",active_storage_cell,true,furnace_input_select.get_selected_id(),furnace_fuel_select.get_selected_id())
-			return
-		if furnace_start(active_storage_cell,furnace_input_select.get_selected_id(),furnace_fuel_select.get_selected_id()): hit_text="Fornalha em funcionamento"
-		else: hit_text="Faltam materiais ou há produção em andamento"
-		refresh_storage_panel())
-	furnace_buttons.add_child(start_button)
-	var take_button:=Button.new()
-	take_button.text="Recolher"
-	take_button.pressed.connect(func():
-		if lan_mode:
-			if is_instance_valid(lan): lan.call("request_furnace",active_storage_cell,false)
-			return
-		furnace_take(active_storage_cell)
-		refresh_storage_panel())
-	furnace_buttons.add_child(take_button)
+	var available:=VBoxContainer.new()
+	available.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	furnace_buttons.add_child(available)
+	var available_label:=Label.new()
+	available_label.text="Ingredientes do inventário"
+	available.add_child(available_label)
+	var available_grid:=GridContainer.new()
+	available_grid.columns=3
+	available_grid.add_theme_constant_override("h_separation",4)
+	available_grid.add_theme_constant_override("v_separation",2)
+	available.add_child(available_grid)
+	for kind: int in FURNACE_QUEUE.RAWS+FURNACE_QUEUE.FUELS:
+		var source:=_make_furnace_slot(available_grid,item_name(kind),_furnace_inventory_click.bind(kind))
+		source.gui_input.connect(_furnace_inventory_right.bind(kind))
+		source.set_drag_forwarding(_furnace_drag.bind(kind,source),Callable(),Callable())
+		furnace_available_buttons[kind]=source
+	var instructions:=Label.new()
+	instructions.text="Clique ou arraste: até 64 · direito: 1"
+	instructions.add_theme_font_size_override("font_size",13)
+	available.add_child(instructions)
+	var ingredients:=VBoxContainer.new()
+	ingredients.alignment=BoxContainer.ALIGNMENT_CENTER
+	furnace_buttons.add_child(ingredients)
+	var raw_label:=Label.new()
+	raw_label.text="Material"
+	raw_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	ingredients.add_child(raw_label)
+	furnace_input_slot=_make_furnace_slot(ingredients,"Material para fundir",_furnace_withdraw.bind(FURNACE_QUEUE.RAW))
+	furnace_input_slot.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
+	furnace_input_slot.set_drag_forwarding(Callable(),_furnace_can_drop.bind(FURNACE_QUEUE.RAW),_furnace_drop.bind(FURNACE_QUEUE.RAW))
+	furnace_input_slot.gui_input.connect(_furnace_slot_right.bind(FURNACE_QUEUE.RAW))
+	var fuel_label:=Label.new()
+	fuel_label.text="Combustível"
+	fuel_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	ingredients.add_child(fuel_label)
+	furnace_fuel_slot=_make_furnace_slot(ingredients,"Combustível da fornalha",_furnace_withdraw.bind(FURNACE_QUEUE.FUEL))
+	furnace_fuel_slot.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
+	furnace_fuel_slot.set_drag_forwarding(Callable(),_furnace_can_drop.bind(FURNACE_QUEUE.FUEL),_furnace_drop.bind(FURNACE_QUEUE.FUEL))
+	furnace_fuel_slot.gui_input.connect(_furnace_slot_right.bind(FURNACE_QUEUE.FUEL))
+	var arrow:=Label.new()
+	arrow.text="→"
+	arrow.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+	arrow.add_theme_font_size_override("font_size",30)
+	furnace_buttons.add_child(arrow)
+	var result_box:=VBoxContainer.new()
+	result_box.alignment=BoxContainer.ALIGNMENT_CENTER
+	result_box.custom_minimum_size.x=108
+	furnace_buttons.add_child(result_box)
+	var result_label:=Label.new()
+	result_label.text="Resultado"
+	result_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	result_box.add_child(result_label)
+	furnace_output_slot=_make_furnace_slot(result_box,"Recolher resultado",_furnace_withdraw.bind(FURNACE_QUEUE.RESULT))
+	furnace_output_slot.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
+	furnace_output_slot.gui_input.connect(_furnace_slot_right.bind(FURNACE_QUEUE.RESULT))
+	furnace_progress=ProgressBar.new()
+	furnace_progress.max_value=5.0
+	furnace_progress.custom_minimum_size=Vector2(108,21)
+	result_box.add_child(furnace_progress)
 	var close:=Button.new()
 	close.text="Voltar (E)"
 	close.pressed.connect(func(): set_inventory(false))
@@ -3429,19 +3812,108 @@ func refresh_storage_panel() -> void:
 		refresh_storage_summary()
 	elif active_storage_kind==FURNACE:
 		storage_heading.text="Fornalha"
-		var state: Dictionary=furnace_states.get(active_storage_cell,{})
-		if state.is_empty():
-			storage_summary.text="Escolha o material e o combustível. Cozinhar madeira produz carvão vegetal."
-		elif float(state.get("remaining",0.0))>0:
-			storage_summary.text="Processando %s: %.1f s" % [item_name(int(state["output"])),float(state["remaining"])]
-		else:
-			storage_summary.text="%s pronto! Clique em Recolher." % item_name(int(state["output"]))
+		_refresh_furnace_panel()
+
+# At most one temporary hinge per nearby open chest. Closed collision remains
+# fixed and the normal closed lids stay batched inside each sector mesh.
+func clear_chest_lid(cell: Vector3i) -> void:
+	if not chest_lids.has(cell): return
+	var entry: Dictionary=chest_lids[cell]
+	chest_lids.erase(cell)
+	if entry["tween"]!=null: entry["tween"].kill()
+	entry["body"].queue_free()
+	var key:=sector_at(cell)
+	if chunks.has(key): build_sector(key)
+
+func animate_chest_lid(cell: Vector3i) -> void:
+	if block_at(cell)!=CHEST or not chunks.has(sector_at(cell)): return
+	if not chest_lids.has(cell):
+		if chest_lid_mesh==null:
+			var st:=SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			structure_box(st,Vector3i.ZERO,Vector3(.05,.58,.05),Vector3(.95,.76,.95),6)
+			structure_box(st,Vector3i.ZERO,Vector3(.43,.45,.02),Vector3(.57,.65,.08),4)
+			chest_lid_mesh=st.commit()
+			chest_lid_mesh.surface_set_material(0,material)
+			chest_lid_shape=chest_lid_mesh.create_trimesh_shape()
+		var center:=Vector3(.5,0,.5)
+		var hinge:=Vector3(.5,.58,.95)
+		var body:=StaticBody3D.new()
+		body.position=Vector3(cell)+center
+		body.rotation.y=float(int(structure_orientation.get(cell,0)))*PI*.5
+		add_child(body)
+		var collider:=CollisionShape3D.new()
+		collider.shape=chest_lid_shape
+		collider.position=-center
+		body.add_child(collider)
+		var pivot:=Node3D.new()
+		pivot.position=hinge-center
+		body.add_child(pivot)
+		var visual:=MeshInstance3D.new()
+		visual.mesh=chest_lid_mesh
+		visual.position=-hinge
+		visual.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pivot.add_child(visual)
+		chest_lids[cell]={"body":body,"hinge":pivot,"tween":null,"closing":true}
+		build_sector(sector_at(cell))
+	var entry: Dictionary=chest_lids[cell]
+	if not entry["closing"]: return
+	entry["closing"]=false
+	if entry["tween"]!=null: entry["tween"].kill()
+	var tween:=create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	entry["tween"]=tween
+	tween.tween_property(entry["hinge"],"rotation:x",deg_to_rad(78.0),.25)
+
+func close_chest_lid(cell: Vector3i) -> void:
+	if not chest_lids.has(cell): return
+	if block_at(cell)!=CHEST:
+		clear_chest_lid(cell)
+		return
+	var entry: Dictionary=chest_lids[cell]
+	if entry["closing"]: return
+	entry["closing"]=true
+	if entry["tween"]!=null: entry["tween"].kill()
+	var tween:=create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	entry["tween"]=tween
+	tween.tween_property(entry["hinge"],"rotation:x",0.0,.20)
+	tween.tween_callback(clear_chest_lid.bind(cell))
+
+func lan_chest_view_sync(cell: Vector3i,opened: bool) -> void:
+	if opened: open_chest_cells[cell]=true
+	else: open_chest_cells.erase(cell)
+	refresh_chest_lids()
+
+func lan_clear_chest_views() -> void:
+	open_chest_cells.clear()
+	for cell: Vector3i in chest_lids.keys(): clear_chest_lid(cell)
+
+func refresh_chest_lids() -> void:
+	if not is_instance_valid(player): return
+	for cell: Vector3i in chest_lids.keys():
+		if block_at(cell)!=CHEST or Vector3(cell).distance_squared_to(player.position)>144.0 or not chunks.has(sector_at(cell)):
+			clear_chest_lid(cell)
+		elif not open_chest_cells.has(cell):
+			close_chest_lid(cell)
+	for cell: Vector3i in open_chest_cells:
+		if Vector3(cell).distance_squared_to(player.position)<=100.0:
+			animate_chest_lid(cell)
+
+func leave_chest_storage() -> void:
+	if active_storage_kind!=CHEST: return
+	if lan_mode:
+		if is_instance_valid(lan): lan.request_chest_view(active_storage_cell,false)
+	else: lan_chest_view_sync(active_storage_cell,false)
 
 func open_storage(cell: Vector3i,kind: int) -> void:
 	_reset_craft_gesture()
 	cancel_mining()
+	if kind!=CHEST or active_storage_cell!=cell: leave_chest_storage()
 	active_storage_kind=kind
 	active_storage_cell=cell
+	if kind==CHEST:
+		if lan_mode:
+			if is_instance_valid(lan): lan.request_chest_view(cell,true)
+		else: lan_chest_view_sync(cell,true)
 	inventory_open=true
 	inventory_panel.hide()
 	storage_panel.show()
@@ -4308,6 +4780,7 @@ func assign_slot(slot: int,item: int) -> bool:
 	return true
 
 func set_inventory(open: bool,bench: bool=false) -> void:
+	leave_chest_storage()
 	_set_recipe_book(false)
 	_reset_craft_gesture()
 	if open: cancel_mining()
@@ -4432,19 +4905,24 @@ func mission_command(parts: PackedStringArray) -> String:
 	return "Missão concluída! Recompensa: %d %s." % [quest["reward_amount"],item_name(int(quest["reward"]))]
 
 func world_command(parts: PackedStringArray) -> String:
-	if parts.size()!=2 or parts[1].to_lower() not in ["biomas","classico"]: return "Use /mundo biomas ou /mundo classico. Cada mundo tem seu próprio save."
+	if parts.size()!=2 or parts[1].to_lower() not in ["biomas","classico","cavernas"]: return "Use /mundo biomas, /mundo classico ou /mundo cavernas. Cada mundo tem seu próprio save."
 	if lan_mode: return "Saia da LAN antes de trocar o mundo solo."
-	var want_biomes:=parts[1].to_lower()=="biomas"
-	if want_biomes==world_biomes: return "Você já está neste mundo."
+	var choice:=parts[1].to_lower()
+	var want_biomes:=choice=="biomas"
+	var want_cavernas:=choice=="cavernas"
+	if want_biomes==world_biomes and want_cavernas==(terrain_generation==2): return "Você já está neste mundo."
 	if OS.has_feature("editor") or DisplayServer.get_name()=="headless": return "Use o executável para alternar os mundos."
 	if not save_lab(): return "Não foi possível salvar o mundo atual. Troca cancelada."
-	var args:=PackedStringArray(["--","--biomas"]) if want_biomes else PackedStringArray()
+	var args:=PackedStringArray(["--","--biomas"]) if want_biomes else (PackedStringArray(["--","--cavernas-v2"]) if want_cavernas else PackedStringArray())
 	if OS.create_process(OS.get_executable_path(),args)<=0: return "Não foi possível abrir o outro mundo."
 	get_tree().quit()
 	return ""
 
 func execute_command(raw: String) -> String:
 	var parts := raw.strip_edges().split(" ",false)
+	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))):
+		if parts.size()==2 and parts[0].to_lower()=="/lan" and parts[1].to_lower()=="sair": return lan_command(parts)
+		return "Aguarde a sincronização do terreno do anfitrião. /lan sair para voltar."
 	if not parts.is_empty() and parts[0].to_lower()=="/mundo": return world_command(parts)
 	if not parts.is_empty() and parts[0].to_lower() in ["/missao","/missão"]: return mission_command(parts)
 	if not parts.is_empty() and parts[0].to_lower()=="/lan":
@@ -4486,7 +4964,7 @@ func execute_command(raw: String) -> String:
 	return ""
 
 func lan_command(parts: PackedStringArray) -> String:
-	var help: String="LAN: mapa compartilhado salvo no anfitrião; mundo solo preservado. Até 8 jogadores. Use /lan host IP [pvp], /lan join IP [nome] ou /lan sair. IPs locais: "+", ".join(LAN_SESSION.local_addresses())
+	var help: String="LAN: mapa compartilhado salvo no anfitrião; mundo solo preservado. Até 8 jogadores. Use /lan host IP [pvp], /lan host-cavernas IP [pvp], /lan join IP [nome] ou /lan sair. IPs locais: "+", ".join(LAN_SESSION.local_addresses())
 	if parts.size()<2: return help
 	var action:=parts[1].to_lower()
 	if action=="sair":
@@ -4495,16 +4973,17 @@ func lan_command(parts: PackedStringArray) -> String:
 		call_deferred("leave_lan_session",true)
 		return ""
 	if lan_mode: return "Use /lan sair antes de abrir outra sessão."
-	if action not in ["host","join"] or parts.size()<3 or parts.size()>4: return help
+	if action not in ["host","host-cavernas","join"] or parts.size()<3 or parts.size()>4: return help
 	if not LAN_SESSION.private_address(parts[2]): return "Digite um IPv4 privado válido."
-	if action=="host" and parts[2] not in LAN_SESSION.local_addresses() and parts[2]!="127.0.0.1":
+	var hosting: bool=action in ["host","host-cavernas"]
+	if hosting and parts[2] not in LAN_SESSION.local_addresses() and parts[2]!="127.0.0.1":
 		return help
-	if parts.size()==4 and action=="host" and parts[3].to_lower()!="pvp": return help
+	if parts.size()==4 and hosting and parts[3].to_lower()!="pvp": return help
 	if OS.has_feature("editor"): return "Use o executável compilado para testar LAN."
 	if not save_lab(): return "Não foi possível salvar o mundo solo."
 	var args:=PackedStringArray(["--","--lan-"+action,parts[2]])
 	if parts.size()==4:
-		if action=="host": args.append("pvp")
+		if hosting: args.append("pvp")
 		else: args.append("nome="+parts[3])
 	var pid:=OS.create_process(OS.get_executable_path(),args)
 	if pid<=0: return "Não foi possível abrir a sessão LAN."
@@ -4617,7 +5096,7 @@ func lan_capture_profile() -> Dictionary:
 	var inventory: Array=[]
 	for kind: int in LAN_SESSION.ITEMS:
 		if stock(kind)>0: inventory.append([kind,stock(kind)])
-	return {"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"slots":slots,"selected":clampi(selected,1,6),"inventory":inventory}
+	return {"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"oxygen":oxygen,"drown_timer":drown_timer,"slots":slots,"selected":clampi(selected,1,6),"inventory":inventory}
 
 func lan_apply_tools(rows: Array) -> void:
 	for kind: int in LAN_SESSION.STORE.TOOL_IDS: tool_durability.erase(kind)
@@ -4654,6 +5133,8 @@ func lan_restore_profile(record: Dictionary) -> void:
 	fall_tracking=false
 	edge_anchor=false
 	health=clampi(int(record["health"]),1,100)
+	oxygen=clampf(float(record.get("oxygen",100.0)),0.0,100.0)
+	drown_timer=clampf(float(record.get("drown_timer",0.0)),0.0,.999999)
 	for i in range(6): slot_items[i]=int(record["slots"][i])
 	selected=clampi(int(record["selected"]),1,6)
 	lan_apply_tools(record.get("tools",[]))
@@ -4667,6 +5148,29 @@ func lan_craft_result(ok: bool,kind: int,amount: int) -> void:
 	else: hit_text="LAN: receita recusada pelo anfitrião."
 	if inventory_open: refresh_inventory()
 	hud_update()
+
+func lan_set_oxygen(air: float) -> void:
+	oxygen=clampf(air,0.0,100.0)
+	if is_instance_valid(hotbar): hotbar.call("set_survival",ceili(hunger),ceili(oxygen))
+
+# Host already computed the damage and respawn. Never run local damage again.
+func lan_drown_damage(hp: int,amount: int,dead: bool,spawn: Vector3) -> void:
+	health=clampi(hp,1,100)
+	hit_flash=.55
+	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
+	hit_text="Afogamento: %d" % amount
+	if dead:
+		reset_survival()
+		player_knockback_timer=0.0
+		player_knockback=Vector3.ZERO
+		player.position=spawn
+		ensure_near(player.position)
+		player.velocity=Vector3.ZERO
+		fall_tracking=false
+		edge_anchor=false
+		hit_text="Você morreu afogado e voltou ao nascimento."
+	update_health()
+	lan_set_oxygen(oxygen)
 
 func lan_set_health(hp: int) -> void:
 	health=clampi(hp,1,100)
@@ -4720,7 +5224,7 @@ func position_is_clear(pos: Vector3) -> bool:
 	for x in range(floori(pos.x-.29),floori(pos.x+.29)+1):
 		for z in range(floori(pos.z-.29),floori(pos.z+.29)+1):
 			for y in range(floori(pos.y+.06),floori(pos.y+1.60)+1):
-				if solid_at(Vector3i(x,y,z))!=AIR: return false
+				if solid_at(Vector3i(x,y,z)) not in [AIR,TORCH]: return false
 	return true
 
 func restored_player_position() -> Vector3:
@@ -4772,14 +5276,15 @@ func save_lab() -> bool:
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
-	var saved:=SOLO_STORE.write_atomic(active_save_path(),payload,world_biomes)
+	if terrain_generation==2: payload["terrain_generation"]=2
+	var saved:=SOLO_STORE.write_atomic(active_save_path(),payload,world_biomes,terrain_generation)
 	if saved: solo_save_notice=""
 	return saved
 
 func load_lab(force_headless: bool=false) -> void:
 	if lan_mode: return
 	if DisplayServer.get_name()=="headless" and not force_headless: return
-	var recovery:=SOLO_STORE.recover(active_save_path(),world_biomes)
+	var recovery:=SOLO_STORE.recover(active_save_path(),world_biomes,terrain_generation)
 	if not bool(recovery.get("ok",false)):
 		solo_save_compatible=false
 		if world_biomes: biome_save_compatible=false
@@ -4855,15 +5360,14 @@ func load_lab(force_headless: bool=false) -> void:
 		if not row is Array or row.size()!=4 or not row[3] is Dictionary: continue
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if int(changes.get(cell,AIR))!=FURNACE: continue
-		var output:=int(row[3].get("output",AIR))
-		if output in [ITEM_CHARCOAL,ITEM_IRON_INGOT,GLASS]:
-			furnace_states[cell]={"remaining":clampf(float(row[3].get("remaining",0)),0.0,5.0),"output":output}
+		var state:=FURNACE_QUEUE.from_save(row[3])
+		if not state.is_empty(): furnace_states[cell]=state
 	var orientations: Variant=data.get("structure_orientation",[])
 	if orientations is Array:
 		for row in orientations:
 			if row is Array and row.size()==4:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=clampi(int(row[3]),0,3)
+				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=clampi(int(row[3]),0,8 if int(changes.get(cell,AIR))==TORCH else 3)
 	for row in data.get("signs",[]):
 		if row is Array and row.size()==4:
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
@@ -4967,10 +5471,12 @@ func _notification(what: int) -> void:
 
 func _ready() -> void:
 	var lan_args:=OS.get_cmdline_user_args()
-	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-join"]
+	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-join"]
+	var pending_guest: bool=lan_mode and lan_args[0]=="--lan-join"
+	terrain_generation=0 if pending_guest else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1)
 	get_tree().auto_accept_quit=false
-	world_biomes=not lan_mode and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.77"
+	world_biomes=not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args)
+	get_window().title = "Reino Goblin 0.1.78"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -4992,9 +5498,10 @@ func _ready() -> void:
 	sprout_material.vertex_color_use_as_albedo=true
 	sprout_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 	sprout_material.cull_mode=BaseMaterial3D.CULL_DISABLED
-	make_trees()
-	recompute_water({},true)
-	for p: Vector3i in changes.keys(): grass_after_edit(p)
+	if not pending_guest:
+		make_trees()
+		recompute_water({},true)
+		for p: Vector3i in changes.keys(): grass_after_edit(p)
 	var water_shader := Shader.new()
 	water_shader.code = """
 shader_type spatial;
@@ -5034,11 +5541,12 @@ void fragment() {
 	sun.shadow_enabled=false
 	add_child(sun)
 	apply_daylight()
-	var initial_sector:=sector_at(Vector3i(floori(saved_player_position.x),0,floori(saved_player_position.z))) if saved_player_position.is_finite() else Vector2i.ZERO
-	refresh_stream(initial_sector)
-	while not stream_queue.is_empty():
-		var key: Vector2i=stream_queue.pop_front()
-		build_sector(key)
+	if not pending_guest:
+		var initial_sector:=sector_at(Vector3i(floori(saved_player_position.x),0,floori(saved_player_position.z))) if saved_player_position.is_finite() else Vector2i.ZERO
+		refresh_stream(initial_sector)
+		while not stream_queue.is_empty():
+			var key: Vector2i=stream_queue.pop_front()
+			build_sector(key)
 	player=CharacterBody3D.new()
 	player.name="Player"
 	var collision := CollisionShape3D.new()
@@ -5055,16 +5563,20 @@ void fragment() {
 	player.add_child(camera)
 	add_child(player)
 	prepare_mining_feedback()
-	player.position=restored_player_position()
-	ensure_near(player.position)
-	player.rotation.y=saved_player_yaw
-	look_pitch=saved_player_pitch
-	camera.rotation.x=look_pitch
-	setup_goblin()
-	if lan_mode:
-		goblin.visible=false
-		goblin.collision_layer=0
-		goblin.collision_mask=0
+	if pending_guest:
+		# No provisional geometry, physics or spawn from the wrong cave map.
+		player.position=Vector3(0,2,0)
+	else:
+		player.position=restored_player_position()
+		ensure_near(player.position)
+		player.rotation.y=saved_player_yaw
+		look_pitch=saved_player_pitch
+		camera.rotation.x=look_pitch
+		setup_goblin()
+		if lan_mode:
+			goblin.visible=false
+			goblin.collision_layer=0
+			goblin.collision_mask=0
 	if not lan_mode:
 		mob_manager=CREATURES.new()
 		add_child(mob_manager)
@@ -5107,7 +5619,9 @@ void fragment() {
 		add_child(lan)
 		var lan_name: String=""
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
-		lan.call("start",self,lan_args[0]=="--lan-host",lan_args[1],lan_args.size()>=3 and lan_args[2]=="pvp",LAN_SESSION.HOST_SAVE,LAN_SESSION.DEVICE_SAVE,lan_name)
+		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas"]
+		var host_path: String=LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE
+		lan.call("start",self,hosting,lan_args[1],lan_args.size()>=3 and lan_args[2]=="pvp",host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1)
 		hud_update()
 
 func movement_speed(running: bool) -> float:
@@ -5115,7 +5629,7 @@ func movement_speed(running: bool) -> float:
 
 func has_support(pos: Vector3) -> bool:
 	var p := Vector3i(floori(pos.x),floori(pos.y-.08),floori(pos.z))
-	return solid_at(p)!=AIR
+	return solid_at(p) not in [AIR,TORCH]
 
 func has_edge_support(pos: Vector3) -> bool:
 	if has_support(pos): return true
@@ -5795,7 +6309,9 @@ const CAVE_SKY_RADIUS:=5
 const CAVE_SKY_DIRECTIONS: Array[Vector3i]=[Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK,Vector3i.UP,Vector3i.DOWN]
 
 func cave_light_passes(kind: int) -> bool:
-	return kind in [AIR,WATER,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN]
+	# Foliage lets daylight through. Its geometry already casts local shade;
+	# a canopy must never dim the entire scene as if the sky were sealed by rock.
+	return kind in [AIR,WATER,LEAVES,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN]
 
 func cave_column_sees_sky(cell: Vector3i) -> bool:
 	for y in range(maxi(MIN_Y,cell.y+1),MAX_Y+1):
@@ -5861,6 +6377,10 @@ func day_label() -> String:
 	return "%s %02d:%02d" % [label,floori(float(minutes)/60.0),minutes%60]
 
 func _physics_process(dt: float) -> void:
+	chest_lid_tick+=dt
+	if chest_lid_tick>=.25:
+		chest_lid_tick=0.0
+		if not chest_lids.is_empty() or not open_chest_cells.is_empty(): refresh_chest_lids()
 	advance_mining_debris(dt)
 	if is_instance_valid(player): advance_furnaces(dt)
 	if not is_instance_valid(player) or menu_open or command_open or inventory_open or (is_instance_valid(sign_dialog) and sign_dialog.visible):
@@ -6222,18 +6742,7 @@ func update_mining_view_pose(dt: float) -> void:
 	mining_view.rotation=mining_view.rotation.lerp(target_rotation,response)
 
 func mining_seconds(kind: int,tool: int) -> float:
-	var base:=.5
-	if kind in [STONE,COAL_ORE,IRON_ORE]: base=1.7
-	elif kind in [WOOD,PLANKS,WORKBENCH]: base=1.0
-	elif kind==LEAVES: base=.2
-	if tool_remaining(tool)>0:
-		if kind in [STONE,COAL_ORE,IRON_ORE] and tool in [ITEM_WOOD_PICK,ITEM_STONE_PICK]:
-			base*=.45 if tool==ITEM_WOOD_PICK else .24
-		elif kind in [WOOD,PLANKS,WORKBENCH] and tool in [ITEM_WOOD_AXE,ITEM_STONE_AXE]:
-			base*=.42 if tool==ITEM_WOOD_AXE else .24
-		elif kind in [DIRT,GRASS] and tool in [ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL]:
-			base*=.42 if tool==ITEM_WOOD_SHOVEL else .24
-	return base
+	return LAN_SESSION.mining_duration(kind,tool if tool_remaining(tool)>0 else 0)
 
 func mining_target_allowed(p: Vector3i,kind: int) -> bool:
 	if kind in [AIR,BEDROCK,WATER]: return false
@@ -6286,7 +6795,10 @@ func confirm_mining_finish(dt: float) -> bool:
 	var tool_changed: bool=tool==0 or tool_remaining(tool)!=int(pending["uses"]) or stock(tool)!=int(pending["count"])
 	if block_changed and tool_changed:
 		# Only a confirmed authoritative removal may produce the local burst.
-		if block_at(cell)==AIR: emit_mining_debris(cell,int(pending["kind"]),pending.get("normal",Vector3.UP))
+		if block_at(cell)==AIR:
+			emit_mining_debris(cell,int(pending["kind"]),pending.get("normal",Vector3.UP))
+			if not LAN_SESSION.mining_yields(int(pending["kind"]),tool):
+				hit_text="LAN: quebrou "+item_name(int(pending["kind"])).to_lower()+". Sem material: use uma picareta."
 		mining_finish_pending.clear()
 		return true
 	pending["elapsed"]=float(pending["elapsed"])+maxf(0.0,dt)
@@ -6298,7 +6810,7 @@ func confirm_mining_finish(dt: float) -> bool:
 
 func mining_ray() -> Dictionary:
 	var origin:=camera.global_position
-	var q:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,7,[player.get_rid()])
+	var q:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,7|TORCH_RAY_LAYER,[player.get_rid()])
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 func advance_mining(dt: float) -> void:
@@ -6349,7 +6861,7 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		var result:=player_dig_block(mining_cell)
 		if result!=AIR:
 			emit_mining_debris(mining_cell,mining_kind,hit.normal)
-			hit_text="Quebrou "+item_name(result).to_lower()+". Recolha no chão."
+			hit_text="Quebrou "+item_name(result).to_lower()+ (". Recolha no chão." if LAN_SESSION.mining_yields(result,mining_item if tool_remaining(mining_item)>0 else 0) else ". Sem material: use uma picareta.")
 			if mining_item in NEW_TOOLS and mining_item not in GEAR_ITEMS and tool_remaining(mining_item)>0: wear_tool(mining_item)
 		# Failed/blocked targets must not keep issuing mining attempts on a held click.
 		cancel_mining(result==AIR)
@@ -6401,7 +6913,7 @@ func try_open_bench() -> bool:
 
 func pick_aimed_block() -> void:
 	var origin:=camera.global_position
-	var q:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
+	var q:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1|TORCH_RAY_LAYER,[player.get_rid()])
 	var hit:=get_world_3d().direct_space_state.intersect_ray(q)
 	if hit.is_empty(): return
 	var point: Vector3=hit.position-hit.normal*.015
@@ -6422,6 +6934,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if menu_open or command_open or inventory_open:
+		return
+	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))):
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_T:
+			set_command(true)
+			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_E:
 		set_inventory(true)
@@ -6468,11 +6985,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if lan_mode:
 			if not is_instance_valid(lan): return
 			if event.button_index==MOUSE_BUTTON_RIGHT and try_open_bench(): return
-			if event.button_index==MOUSE_BUTTON_RIGHT and selected_material() in EDIBLE_CROPS:
+			if event.button_index==MOUSE_BUTTON_RIGHT and (selected_material() in EDIBLE_CROPS or selected_material()==ITEM_APPLE):
 				lan.call("request_eat",selected_material())
 				return
 			var start:=camera.global_position
-			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,7 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
+			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,(7|TORCH_RAY_LAYER) if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
 			var hit_lan:=get_world_3d().direct_space_state.intersect_ray(query_lan)
 			if hit_lan.is_empty(): return
 			if event.button_index==MOUSE_BUTTON_LEFT and hit_lan.collider.has_meta("lan_peer"):
@@ -6507,7 +7024,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not placing_lan:
 				start_mining(cell_lan)
 			elif selected_material() in CROP_SEEDS: lan.call("request_crop",true,cell_lan,selected_material())
-			else: lan.call("request_block",true,cell_lan,selected_material())
+			else: lan.call("request_block",true,cell_lan,selected_material(),TORCH_RULES.torch_mount_for(hit_lan.normal) if selected_material()==TORCH else 4)
 			return
 		var gear_selected:=selected_material()
 		if event.button_index==MOUSE_BUTTON_LEFT and gear_selected==ITEM_BOW:
@@ -6536,7 +7053,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var from := camera.global_position
 		var to := from-camera.global_transform.basis.z*5.0
-		var query := PhysicsRayQueryParameters3D.create(from,to,7 if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
+		var query := PhysicsRayQueryParameters3D.create(from,to,(7|TORCH_RAY_LAYER) if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
 			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider.has_meta("creature_id"):
@@ -6567,7 +7084,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif kind==ITEM_SAPLING:
 					if plant_sapling(p): last_place_tick=tick
 				else:
-					if place_block(p,kind):
+					if place_block(p,kind,TORCH_RULES.torch_mount_for(hit.normal) if kind==TORCH else 4):
 						last_place_tick=tick
 						hit_text="Bloco colocado!"
 					else: hit_text="Sem material ou espaço para colocar"
@@ -6581,13 +7098,15 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.77 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.78 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
 		hud.text+="\nLAN: mundo persistente do host | construção, fabricação básica e cultivo | criaturas ainda desativadas."
+		if terrain_generation==0: hud.text+="\nAguardando geração e mapa do anfitrião."
+		elif terrain_generation==2: hud.text+="\nCavernas naturais v2 · mundo LAN separado."
 	else:
-		hud.text+="\nT: /lan para ver opções de jogo local"
+		hud.text+="\nCavernas naturais v2 · mundo solo separado" if terrain_generation==2 else "\nT: /lan para ver opções de jogo local"
 		if world_biomes:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())
 			if not biome_save_compatible: hud.text+="\nSave de biomas incompatível: gravação bloqueada."
