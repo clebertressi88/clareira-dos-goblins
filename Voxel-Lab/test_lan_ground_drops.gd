@@ -131,9 +131,13 @@ func run() -> void:
 	a.game.player.position=Vector3(2.5,1.0,.5)
 	b.game.player.position=Vector3(2.5,1.0,.5)
 	await create_timer(.3).timeout
-	a.request_block(false,Vector3i(4,0,1),5)
+	a.request_mining_begin(Vector3i(4,0,1),0)
+	await create_timer(LAN.mining_duration(5,0)+.2).timeout
+	a.request_mining_finish(Vector3i(4,0,1),0)
 	await create_timer(.3).timeout
-	a.request_block(false,Vector3i(4,1,1),5)
+	a.request_mining_begin(Vector3i(4,1,1),0)
+	await create_timer(LAN.mining_duration(5,0)+.2).timeout
+	a.request_mining_finish(Vector3i(4,1,1),0)
 	if not check(await wait_for(func(): return host.ground_item_total==2 and host.ground_drops.size()==1,2.0),"same-cell fallen wood grouped"): return
 	var grouped: Dictionary=host.ground_drops.values()[0]
 	var batches: Array=grouped["batches"]
