@@ -8,6 +8,12 @@ func fail(message: String) -> void:
 	errors+=1
 	printerr("ITEM LIFECYCLE FAIL: "+message)
 
+func clear_fixture_stock() -> void:
+	# Each independent lifecycle case begins with an empty backpack.
+	for kind: int in game.call("inventory_kinds"):
+		var count:=int(game.call("stock",kind))
+		if count>0: game.call("change_stock",kind,-count)
+
 func _run() -> void:
 	root.size=Vector2i(1280,720)
 	game=(load("res://lab.tscn") as PackedScene).instantiate()
@@ -25,6 +31,7 @@ func _run() -> void:
 	var item_kinds: Array=game.call("inventory_kinds")
 	var checked:=0
 	for kind: int in item_kinds:
+		clear_fixture_stock()
 		var label: String=game.call("item_name",kind)
 		var durable: bool=game.call("durable_item",kind)
 		var max_uses:=0
@@ -67,6 +74,7 @@ func _run() -> void:
 		print("ITEM LIFECYCLE OK: "+label)
 	for raw: int in [5,41,46]:
 		for fuel: int in [10,36,40]:
+			clear_fixture_stock()
 			var output:=36 if raw==5 else 43 if raw==41 else 47
 			game.call("change_stock",raw,2-int(game.call("stock",raw)))
 			game.call("change_stock",fuel,2-int(game.call("stock",fuel)))
