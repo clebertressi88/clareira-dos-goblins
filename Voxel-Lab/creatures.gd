@@ -2,10 +2,13 @@ extends Node3D
 
 # Lightweight runtime population. Dynamic mobs are derived, never written into terrain saves.
 const MAX_CREATURES := 4
+const MAX_CORPSES := 8
+const CORPSE_SECONDS := 3.0
 const DESPAWN_RANGE := 38.0
 const SPAWN_COOLDOWN := 30.0
 var game: Node3D
 var creatures: Dictionary={}
+var corpses: Dictionary={}
 var sector_members: Dictionary={}
 var respawn_at: Dictionary={}
 var meshes: Dictionary={}
@@ -74,8 +77,8 @@ func make_creature_mesh(species: String) -> ArrayMesh:
 func mob_sector(pos: Vector3) -> Vector2i:
 	return game.call("sector_at",Vector3i(floori(pos.x),0,floori(pos.z)))
 
-func create_creature(species: String,pos: Vector3,remote_id: int=0) -> CharacterBody3D:
-	if not meshes.has(species) or creatures.size()>=MAX_CREATURES: return null
+func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse:bool=false) -> CharacterBody3D:
+	if not meshes.has(species) or (not visual_corpse and creatures.size()>=MAX_CREATURES): return null
 	var key:=mob_sector(pos)
 	if remote_id==0 and sector_members.has(key): return null
 	var id:=next_id if remote_id==0 else remote_id
@@ -99,8 +102,12 @@ func create_creature(species: String,pos: Vector3,remote_id: int=0) -> Character
 	body.position=pos
 	body.set_meta("creature_id",id)
 	var hp: int=30 if species=="rabbit" else 70
-	creatures[id]={"body":body,"model":model,"species":species,"hp":hp,"max_hp":hp,"sector":key,"attack":0.0,"think":0.0,"direction":Vector3.ZERO,"phase":float(id),"hurt":0.0}
-	if remote_id==0: sector_members[key]=id
+	var entry:Dictionary={"body":body,"model":model,"species":species,"hp":hp,"max_hp":hp,"sector":key,"attack":0.0,"think":0.0,"direction":Vector3.ZERO,"phase":float(id),"hurt":0.0}
+	if visual_corpse:
+		_make_corpse(id,entry,true)
+	else:
+		creatures[id]=entry
+		if remote_id==0: sector_members[key]=id
 	next_id=maxi(next_id,id+1)
 	return body
 
@@ -110,13 +117,59 @@ func remove_creature(id: int,defeated: bool=false) -> void:
 	var body: CharacterBody3D=entry["body"]
 	var key: Vector2i=entry["sector"]
 	if sector_members.get(key)==id: sector_members.erase(key)
+	creatures.erase(id)
 	if defeated:
 		respawn_at[key]=clock+SPAWN_COOLDOWN
-		body.collision_layer=0
-	if is_instance_valid(body):
+		_make_corpse(id,entry,false)
+	elif is_instance_valid(body):
 		body.collision_layer=0
 		body.queue_free()
-	creatures.erase(id)
+
+# Defeat immediately removes AI, hit targets and occupancy. Only the visual
+# body remains for three seconds; its terrain mask is one-way and never
+# collides with players or causes damage. There is no extra loot or wear.
+func _make_corpse(id:int,entry:Dictionary,remote:bool) -> void:
+	if corpses.size()>=MAX_CORPSES: _remove_corpse(int(corpses.keys()[0]))
+	var body:CharacterBody3D=entry["body"]
+	body.collision_layer=0
+	body.collision_mask=0 if remote else 1
+	body.velocity=Vector3.ZERO
+	entry["hp"]=0
+	entry["dead_elapsed"]=0.0
+	corpses[id]=entry
+
+func _remove_corpse(id:int) -> void:
+	if not corpses.has(id): return
+	var body:CharacterBody3D=corpses[id]["body"]
+	if is_instance_valid(body): body.queue_free()
+	corpses.erase(id)
+
+func _pose_corpse(entry:Dictionary) -> void:
+	var model:MeshInstance3D=entry["model"]
+	var elapsed:=float(entry["dead_elapsed"])
+	var fall:=smoothstep(0.0,.45,elapsed)
+	model.rotation=Vector3(0,0,PI*.5*fall)
+	var box:=model.mesh.get_aabb()
+	var min_y:=INF
+	for i in range(8): min_y=minf(min_y,(model.basis*box.get_endpoint(i)).y)
+	model.position=Vector3(0,.02-min_y,0)
+	if elapsed>.22:
+		var mat:StandardMaterial3D=model.material_override
+		mat.emission_enabled=false
+
+func _advance_corpses(dt:float) -> void:
+	for id:int in corpses.keys():
+		var entry:Dictionary=corpses[id]
+		var body:CharacterBody3D=entry["body"]
+		entry["dead_elapsed"]=float(entry["dead_elapsed"])+dt
+		if float(entry["dead_elapsed"])>=CORPSE_SECONDS or body.position.y<-28.0 or not game.get("chunks").has(mob_sector(body.position)):
+			_remove_corpse(id)
+			continue
+		# Sweep against actual terrain (not a heightmap; ledges and caves
+		# remain correct). Death cannot retain jump/upward velocity.
+		body.velocity=Vector3(0,maxf(-24.0,body.velocity.y-18.0*dt),0)
+		if body.move_and_collide(body.velocity*dt)!=null: body.velocity=Vector3.ZERO
+		_pose_corpse(entry)
 
 func target_name(body: Node3D) -> String:
 	var id:=int(body.get_meta("creature_id",-1))
@@ -216,6 +269,7 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 	if authority and targets.is_empty(): return
 	if not authority: targets={1:player.position}
 	clock+=dt
+	_advance_corpses(dt)
 	player_hit_timer=maxf(0.0,player_hit_timer-dt)
 	population_tick+=dt
 	if population_tick>=2.0:
@@ -289,27 +343,48 @@ func network_rows() -> Array:
 		var e: Dictionary=creatures[id]
 		var body: CharacterBody3D=e["body"]
 		rows.append([id,e["species"],body.position,body.rotation.y,int(e["hp"]),float(e["hurt"])>0.0,Vector2(body.velocity.x,body.velocity.z).length()>.12])
+	for id:int in corpses:
+		var e:Dictionary=corpses[id]
+		var body:CharacterBody3D=e["body"]
+		rows.append([id,e["species"],body.position,body.rotation.y,0,float(e["dead_elapsed"])<.22,false,float(e["dead_elapsed"])])
 	return rows
 
 func sync_remote_rows(rows: Array) -> void:
 	var seen: Dictionary={}
+	var seen_dead:Dictionary={}
 	var accepted: Array=[]
 	for row in rows:
-		if not row is Array or row.size()!=7 or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in ["rabbit","wolf"] or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
+		if not row is Array or row.size() not in [7,8] or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in ["rabbit","wolf"] or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
 		var id:=int(row[0])
 		var maxhp:=30 if row[1]=="rabbit" else 70
-		if int(row[4])<=0 or int(row[4])>maxhp or seen.has(id) or seen.size()>=MAX_CREATURES: continue
-		seen[id]=true
+		if seen.has(id) or seen_dead.has(id): continue
+		var dead:bool=row.size()==8
+		if dead:
+			if int(row[4])!=0 or not row[7] is float or not is_finite(float(row[7])) or float(row[7])<0.0 or float(row[7])>=CORPSE_SECONDS or seen_dead.size()>=MAX_CORPSES: continue
+			seen_dead[id]=true
+		else:
+			if int(row[4])<=0 or int(row[4])>maxhp or seen.size()>=MAX_CREATURES: continue
+			seen[id]=true
 		accepted.append(row)
 		if creatures.has(id) and creatures[id]["species"]!=row[1]: remove_creature(id)
+		if corpses.has(id) and corpses[id]["species"]!=row[1]: _remove_corpse(id)
 	for id: int in creatures.keys():
-		if not seen.has(id): remove_creature(id)
+		if not seen.has(id):
+			if seen_dead.has(id):
+				var old:Dictionary=creatures[id]
+				creatures.erase(id)
+				_make_corpse(id,old,true)
+			else: remove_creature(id)
+	for id:int in corpses.keys():
+		if not seen_dead.has(id): _remove_corpse(id)
 	for row in accepted:
 		var id:=int(row[0])
-		if not creatures.has(id):
-			if create_creature(str(row[1]),row[2],id)==null: continue
-			creatures[id]["body"].rotation.y=float(row[3])
-		var e: Dictionary=creatures[id]
+		var dead:bool=row.size()==8
+		var records:Dictionary=corpses if dead else creatures
+		if not records.has(id):
+			if create_creature(str(row[1]),row[2],id,dead)==null: continue
+			records[id]["body"].rotation.y=float(row[3])
+		var e: Dictionary=records[id]
 		var body: CharacterBody3D=e["body"]
 		e["pose_from"]=body.position
 		e["pose_to"]=row[2]
@@ -318,6 +393,7 @@ func sync_remote_rows(rows: Array) -> void:
 		e["pose_dt"]=0.0
 		e["hp"]=int(row[4])
 		e["moving"]=bool(row[6])
+		if dead:e["dead_elapsed"]=float(row[7])
 		var mat: StandardMaterial3D=e["model"].material_override
 		mat.emission_enabled=bool(row[5])
 		mat.emission=Color("#de4e47")
@@ -337,3 +413,14 @@ func advance_remote(dt: float,observer: Vector3) -> void:
 		e["phase"]=float(e["phase"])+dt*(12.0 if e["moving"] else 2.0)
 		model.position.y=absf(sin(float(e["phase"]))) * (.07 if e["species"]=="rabbit" else .025)
 		model.rotation.z=sin(float(e["phase"]))*.035 if e["moving"] else 0.0
+
+	for e:Dictionary in corpses.values():
+		var body:CharacterBody3D=e["body"]
+		if not e.has("pose_to"):continue
+		e["pose_dt"]=minf(.10,float(e["pose_dt"])+dt)
+		var weight:=float(e["pose_dt"])/.10
+		body.position=Vector3(e["pose_from"]).lerp(e["pose_to"],weight)
+		body.rotation.y=lerp_angle(float(e["yaw_from"]),float(e["yaw_to"]),weight)
+		body.visible=body.position.distance_to(observer)<DESPAWN_RANGE
+		body.collision_layer=0
+		_pose_corpse(e)
