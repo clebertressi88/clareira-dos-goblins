@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.81" or game.get_window().title!="Reino Goblin 0.1.81" or menu_title.text!="Reino Goblin 0.1.81" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.81") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.82" or game.get_window().title!="Reino Goblin 0.1.82" or menu_title.text!="Reino Goblin 0.1.82" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.82") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -701,7 +701,7 @@ func _run() -> void:
 	game.set("sapling_count",1)
 	game.call("refresh_inventory")
 	var grid: GridContainer=game.get("inventory_items")
-	if grid.columns!=4 or grid.get_child_count()!=12 or grid.get_child(0).get_child_count()!=1:
+	if grid.columns!=5 or grid.get_child_count()!=20 or grid.get_child(0).get_child_count()!=1:
 		printerr("VOXEL FAIL: circular inventory grid, sapling mesh, item dropping and expiry")
 		quit(1)
 		return
