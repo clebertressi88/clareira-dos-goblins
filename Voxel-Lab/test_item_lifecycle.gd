@@ -12,7 +12,8 @@ func clear_fixture_stock() -> void:
 	# Each independent lifecycle case begins with an empty backpack.
 	for kind: int in game.call("inventory_kinds"):
 		var count:=int(game.call("stock",kind))
-		if count>0: game.call("change_stock",kind,-count)
+		if game.call("durable_item",kind):game.call("equipment_items",kind).clear()
+		elif count>0: game.call("change_stock",kind,-count)
 
 func _run() -> void:
 	root.size=Vector2i(1280,720)

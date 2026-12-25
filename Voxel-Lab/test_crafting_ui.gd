@@ -245,6 +245,7 @@ func _run() -> void:
 		await check_recipe("Machado "+suffix+" direita",[0,mat,mat,0,11,mat,0,11,0],axe,1,wear)
 		await check_recipe("Pá "+suffix,[0,mat,0,0,11,0,0,11,0],shovel,1,wear)
 		await check_recipe("Espada "+suffix,[0,mat,0,0,mat,0,0,11,0],sword,1,wear)
+	await check_recipe("Picareta de ferro",[43,43,43,0,11,0,0,11,0],72,1,180)
 	await check_recipe("Capacete",[43,43,43,43,0,43,0,0,0],50,1,80)
 	await check_recipe("Peitoral",[43,0,43,43,43,43,43,43,43],51,1,120)
 	await check_recipe("Calças",[43,43,43,43,0,43,43,0,43],52,1,100)

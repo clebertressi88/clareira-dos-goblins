@@ -93,6 +93,7 @@ var coal_ore_count := 0
 var iron_ore_count := 0
 const ITEM_WOOD_PICK := 17
 const ITEM_STONE_PICK := 18
+const ITEM_IRON_PICK := 72
 const ITEM_WOOD_AXE := 19
 const ITEM_STONE_AXE := 20
 const ITEM_WOOD_SHOVEL := 21
@@ -200,7 +201,7 @@ var torch_cells: Dictionary={}
 var torch_lights: Dictionary={}
 var torch_timer:=0.0
 var dropped_structure_meshes: Dictionary={}
-const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]+WOLF_ARMOR_ITEMS
+const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]+WOLF_ARMOR_ITEMS
 var tool_durability: Dictionary={}
 var dropped_tool_meshes: Dictionary={}
 var dropped_tool_material:=StandardMaterial3D.new()
@@ -230,7 +231,7 @@ var mining_retry_cooldown:=0.0
 # Local-only cosmetic feedback. These nodes never own collision or inventory.
 const CRACK_STAGES := 5
 const MINING_VIEW_IDLE := Vector3(.43,-.56,-.78)
-const VISIBLE_MINING_TOOLS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
+const VISIBLE_MINING_TOOLS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
 var crack_meshes: Array[ArrayMesh]=[]
 var crack_overlay: MeshInstance3D
 var crack_stage: int=-1
@@ -1147,6 +1148,7 @@ func resize_bucket_stock(kind: int,count: int) -> void:
 	while items.size()<target: items.append(tool_max(kind))
 
 func tool_max(kind: int) -> int:
+	if kind==ITEM_IRON_PICK:return 180
 	if kind in WOLF_ARMOR_ITEMS:return int(WOLF.DURABILITY[kind])
 	if kind in [ITEM_BUCKET,ITEM_WATER_BUCKET]: return 4
 	if kind in [ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET]: return 20
@@ -1484,7 +1486,7 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 	if kind in GEAR_ITEMS: return make_gear_mesh(kind)
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var head_color:=Color("#999da0") if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else Color("#bb925e")
+	var head_color:=Color("#dce9ed") if kind==ITEM_IRON_PICK else (Color("#999da0") if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else Color("#bb925e"))
 	var handle_color:=Color("#765332")
 	if kind in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]:
 		tool_box(st,Vector3(0,-.20,0),Vector3(.065,.20,.065),handle_color)
@@ -1493,11 +1495,14 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 		st.generate_normals()
 		return st.commit()
 	tool_box(st,Vector3(0,-.08,0),Vector3(.055,.46,.055),handle_color)
-	if kind in [ITEM_WOOD_PICK,ITEM_STONE_PICK]:
+	if kind in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK]:
 		tool_box(st,Vector3(0,.18,0),Vector3(.38,.07,.08),head_color)
 		# Give adjoining pick tips a distinct depth to avoid coplanar surfaces.
 		tool_box(st,Vector3(-.16,.145,0),Vector3(.06,.12,.09),head_color)
 		tool_box(st,Vector3(.16,.145,0),Vector3(.06,.12,.09),head_color)
+		if kind==ITEM_IRON_PICK:
+			tool_box(st,Vector3(0,.125,0),Vector3(.095,.075,.10),Color("#425667"))
+			tool_box(st,Vector3(0,.223,0),Vector3(.22,.025,.085),Color("#f3fafc"))
 	elif kind in [ITEM_WOOD_AXE,ITEM_STONE_AXE]:
 		tool_box(st,Vector3(.1,.15,0),Vector3(.23,.18,.07),head_color)
 	elif kind in [ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL]:
@@ -4939,6 +4944,7 @@ func join_discovered_lan() -> void:
 	join_lan_from_menu(str(lan_host_list.get_item_metadata(lan_host_list.selected)))
 
 func item_name(kind: int) -> String:
+	if kind==ITEM_IRON_PICK:return "Picareta de ferro"
 	if kind in [BED,BED_HEAD]: return "Cama"
 	match kind:
 		ITEM_HELMET: return "Capacete de ferro"
@@ -4974,7 +4980,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -6947,6 +6953,7 @@ func craft_grid_result() -> Vector2i:
 		if filled==8 and craft_cells[4]==0:
 			if int(counts.get(PLANKS,0))==8: return Vector2i(CHEST,1)
 			if int(counts.get(STONE,0))==8: return Vector2i(FURNACE,1)
+		if filled==5 and int(counts.get(ITEM_IRON_INGOT,0))==3 and int(counts.get(ITEM_STICK,0))==2 and craft_cells[0]==ITEM_IRON_INGOT and craft_cells[1]==ITEM_IRON_INGOT and craft_cells[2]==ITEM_IRON_INGOT and craft_cells[4]==ITEM_STICK and craft_cells[7]==ITEM_STICK:return Vector2i(ITEM_IRON_PICK,1)
 		for material_kind: int in [PLANKS,STONE]:
 			var stone:=material_kind==STONE
 			if filled==3 and int(counts.get(material_kind,0))==1 and int(counts.get(ITEM_STICK,0))==2:
@@ -7018,6 +7025,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[WOOD_LADDER,[ITEM_STICK,0,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,0,ITEM_STICK]],
 		[WOOD_STAIRS,[PLANKS,0,0,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS]]
 	])
+	options.append([ITEM_IRON_PICK,[ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_STICK,0,0,ITEM_STICK,0]])
 	for material_kind: int in [PLANKS,STONE]:
 		var stone:=material_kind==STONE
 		options.append_array([
@@ -7241,9 +7249,9 @@ func _direct_craft_plan(item:int)->Dictionary:
 	if item in GEAR_ITEMS or item==ITEM_ARROW:
 		return {"needs":recipe_ingredients(gear_pattern(item)),"amount":4 if item==ITEM_ARROW else 1}
 	if item in NEW_TOOLS:
-		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
+		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
 		var handle_count:=1 if item==ITEM_STONE_SWORD else 2
-		var material_kind:=STONE if item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else PLANKS
+		var material_kind:=ITEM_IRON_INGOT if item==ITEM_IRON_PICK else (STONE if item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else PLANKS)
 		return {"needs":{material_kind:material_count,ITEM_STICK:handle_count},"amount":1}
 	return {}
 
@@ -7331,10 +7339,10 @@ func craft_recipe(item: int) -> bool:
 			grant_tool(item,tool_max(item))
 			amount=1
 	elif item in NEW_TOOLS and craft_at_bench and item not in GEAR_ITEMS:
-		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
+		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
 		var handle_count:=1 if item==ITEM_STONE_SWORD else 2
 		var stone:=item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD]
-		var material_kind:=STONE if stone else PLANKS
+		var material_kind:=ITEM_IRON_INGOT if item==ITEM_IRON_PICK else (STONE if stone else PLANKS)
 		if stock(material_kind)<material_count or stick_count<handle_count: return false
 		change_stock(material_kind,-material_count)
 		stick_count-=handle_count
@@ -7460,7 +7468,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -8383,9 +8391,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
-			if not TORCH_RULES.whole(saved_slots[i],0,71): continue
+			if not TORCH_RULES.whole(saved_slots[i],0,72): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -8406,7 +8414,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1

@@ -931,7 +931,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,71) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,72) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
@@ -1200,7 +1200,7 @@ static func hard_rock(kind: int) -> bool:
 	return kind in [3,40,41]
 
 static func mining_yields(kind: int,tool: int) -> bool:
-	return kind!=6 and (not hard_rock(kind) or tool in [17,18]) # foliage gives no block without shears
+	return kind!=6 and (not hard_rock(kind) or tool in [17,18,72]) # foliage gives no block without shears
 
 static func mining_duration(kind: int,tool: int) -> float:
 	var base:=.5
@@ -1208,7 +1208,7 @@ static func mining_duration(kind: int,tool: int) -> float:
 	elif kind in [5,10,15]: base=1.0
 	elif kind==6: base=.2
 	if hard_rock(kind):
-		if tool in [17,18]: return base*(.45 if tool==17 else .24)
+		if tool in [17,18,72]: return base*(.45 if tool==17 else (.24 if tool==18 else .16))
 		return 5.1
 	if kind in [5,10,15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
 	if kind==5: return 3.0 # trunk: hands/wrong tools take three times longer; timber still drops
@@ -2430,7 +2430,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,71): return Vector2i.ZERO
+		if not STORE.whole(kind,0,72): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2483,6 +2483,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if cells[0]==10 and cells[4]==10 and cells[8]==10: return Vector2i(49,3)
 		if cells[2]==10 and cells[4]==10 and cells[6]==10: return Vector2i(49,3)
 	if n==9 and filled==7 and planks==6 and sticks==1 and cells==[10,10,10,10,10,10,0,11,0]: return Vector2i(57,3)
+	if n==9 and cells==[43,43,43,0,11,0,0,11,0]:return Vector2i(72,1)
 	if n==9:
 		for material: int in [10,3]:
 			var stone:=material==3
