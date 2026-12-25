@@ -23,21 +23,22 @@ func move(pos: Vector2,held: bool=false) -> void:
 	Input.parse_input_event(e)
 	await process_frame
 
-func mouse_button(index: MouseButton,down: bool) -> void:
+func mouse_button(index: MouseButton,down: bool,shift: bool=false) -> void:
 	var e:=InputEventMouseButton.new()
 	e.position=mouse_pos
 	e.global_position=mouse_pos
 	e.button_index=index
 	e.pressed=down
+	e.shift_pressed=shift
 	e.button_mask=(MOUSE_BUTTON_MASK_LEFT if index==MOUSE_BUTTON_LEFT else MOUSE_BUTTON_MASK_RIGHT) if down else 0
 	Input.parse_input_event(e)
 	await process_frame
 
-func click(control: Control,right: bool=false) -> void:
+func click(control: Control,right: bool=false,shift: bool=false) -> void:
 	await move(control.get_global_rect().get_center())
 	var index:=MOUSE_BUTTON_RIGHT if right else MOUSE_BUTTON_LEFT
-	await mouse_button(index,true)
-	await mouse_button(index,false)
+	await mouse_button(index,true,shift)
+	await mouse_button(index,false,shift)
 
 func drag(source: Control,target: Control) -> void:
 	var from:=source.get_global_rect().get_center()
@@ -136,12 +137,17 @@ func _run() -> void:
 	var fuel_pos:=fuel_slot.get_global_rect().get_center()
 	var result_pos:=output_slot.get_global_rect().get_center()
 	check(raw_pos.y<result_pos.y and result_pos.y<fuel_pos.y and result_pos.x>raw_pos.x and absf(raw_pos.x-fuel_pos.x)<1.0,"triangular layout")
+	check(game._half_stack(63)==32 and game._half_stack(1)==1 and game._half_stack(200)==32,"odd halves round up within 64")
+	await click(source[41],true)
+	check(stock(41)==32 and int(state_at(cell).raw_count)==32,"right source moves half")
+	await click(raw_slot,true)
+	check(stock(41)==48 and int(state_at(cell).raw_count)==16,"right slot returns half")
 	await drag(source[41],raw_slot)
 	check(stock(41)==0 and int(state_at(cell).get("raw_count",0))==64 and state_at(cell).remaining==0.0,"drag escrows raw without fuel")
 	await click(source[40],true)
-	check(stock(40)==7 and state_at(cell).remaining==5.0 and int(state_at(cell).raw_count)==63,"right-click adds one fuel, auto begins")
-	await click(source[40])
-	check(stock(40)==0 and int(state_at(cell).fuel_count)==7,"click loads remaining stack")
+	check(stock(40)==4 and int(state_at(cell).fuel_count)==3 and state_at(cell).remaining==5.0 and int(state_at(cell).raw_count)==63,"right-click adds half fuel, auto begins and pays once")
+	await click(source[40],true,true)
+	check(stock(40)==0 and int(state_at(cell).fuel_count)==7,"Shift-right loads remaining full fuel stack")
 	game.call("advance_furnaces",.36)
 	var fire: Dictionary=game.get("furnace_fire_nodes")
 	check(fire.has(cell) and fire[cell].get_node("GlowingFront").mesh is QuadMesh and fire[cell].get_node("WarmGlow").visible,"visible oriented fire and warm light")
@@ -167,8 +173,8 @@ func _run() -> void:
 	game.call("open_storage",cell,31)
 	await process_frame
 	await process_frame
-	await click(output_slot)
-	check(stock(43)==64 and state_at(cell).is_empty(),"output all 64 conserved across menu reopen")
+	await click(output_slot,true,true)
+	check(stock(43)==64 and state_at(cell).is_empty(),"Shift-right withdraws all output, 64 conserved across menu reopen")
 	game.call("set_inventory",false)
 
 	# An idle paid remainder is persisted but never refunded as an item.
