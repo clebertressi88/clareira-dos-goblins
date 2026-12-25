@@ -5,11 +5,13 @@ const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 14
+const PROTOCOL := 15
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
 const AVATAR_SNAP_DISTANCE := 3.0
+const AVATAR_CROUCH_SCALE:=.90
+const AVATAR_CROUCH_SECONDS:=.16
 const SLOT_COLORS := [Color("#d28a37"),Color("#497cc6"),Color("#59ac78"),Color("#b775c6"),Color("#dd6966"),Color("#52aaa9"),Color("#e3c650"),Color("#a3a7ae")]
 const BLOCKS := STORE.BLOCKS
 const ORIENTED := STORE.ORIENTED
@@ -43,6 +45,7 @@ var avatars: Dictionary = {}
 var avatar_meshes: Dictionary = {}
 var positions: Dictionary = {}
 var rotations: Dictionary = {}
+var crouch_states: Dictionary={} # Cosmetic, never persisted.
 var inventories: Dictionary = {}
 var mine_tickets: Dictionary={}
 var last_actions: Dictionary = {}
@@ -52,6 +55,9 @@ var eye_offsets: Dictionary={}
 var drown_serials: Dictionary={}
 var drown_pending: Dictionary={}
 var local_drown_serial:=0
+# Hunger activity is calculated by the host from the admitted pose stream.
+var hunger_pose_ms: Dictionary={}
+var hunger_activity: Dictionary={}
 var pose_timer := 0.0
 var save_timer := 0.0
 var crop_timer := 0.0
@@ -153,6 +159,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		else:
 			world_id=STORE.token()
 			profiles["host"]=game.lan_capture_profile()
+			profiles["host"].erase("crouching")
 			profiles["host"]["inventory"]=[]
 			profiles["host"]["tools"]=[]
 		participants[1]="host"
@@ -224,6 +231,8 @@ func _rebuild_snapshot() -> void:
 func _capture_host() -> void:
 	if not participants.has(1): return
 	var record: Dictionary=game.lan_capture_profile()
+	crouch_states[1]=_valid_crouch_report(game.player.position,record.get("crouching",false))
+	record.erase("crouching")
 	record["inventory"]=STORE.inventory_rows(inventories[1])
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
 	record["display_name"]="Anfitrião"
@@ -392,6 +401,9 @@ func _reject(reason: String) -> void:
 	status=reason
 
 func _peer_left(id: int) -> void:
+	hunger_pose_ms.erase(id)
+	crouch_states.erase(id)
+	hunger_activity.erase(id)
 	eye_offsets.erase(id)
 	drown_serials.erase(id)
 	drown_pending.erase(id)
@@ -481,11 +493,12 @@ func _process(dt: float) -> void:
 				multiplayer.multiplayer_peer.disconnect_peer(id)
 	elif not ready_for_play:
 		connect_timer+=dt
-		if connect_timer>20.0 and status.begins_with("LAN: conectando"): status="LAN: tempo de conexão esgotado. Use /lan sair e confira a rede."
+		if connect_timer>20.0 and status.begins_with("LAN: conectando"): status="LAN: tempo de conexão esgotado. Confira a mesma versão do anfitrião e dos convidados. Use /lan sair."
 	if not ready_for_play: return
 	_advance_avatars(dt)
 	if hosting:
 		_advance_oxygen(dt)
+		_advance_hunger(dt)
 		_advance_leaf_decay(dt)
 		ground_tick+=dt
 		if ground_tick>=.2:
@@ -520,8 +533,12 @@ func _process(dt: float) -> void:
 		for id: int in positions:
 			var slot: int=int(participant_slots.get(id,1))
 			var nickname: String=str(participant_names.get(id,""))
-			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0))])
-			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname)
+			var crouched:=bool(crouch_states.get(id,false))
+			if id!=1 and Time.get_ticks_msec()-int(hunger_pose_ms.get(id,0))>750:
+				crouched=false
+				crouch_states[id]=false
+			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched])
+			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched)
 		for id: int in participants:
 			if id!=1: _render_poses.rpc_id(id,snapshot,float(game.day_clock))
 	else:
@@ -569,38 +586,84 @@ func _advance_oxygen(dt: float) -> void:
 			game.drown_timer=float(record["drown_timer"])
 		if timer>=1.0: _apply_drowning(id,mini(10,floori(timer))*10)
 
+# Same solo drain rates. Position changes, not client-supplied hunger or
+# sprint claims, determine guest activity; stale/teleport poses count as idle.
+static func _hunger_rate(distance: float,elapsed: float) -> float:
+	if elapsed<.025 or elapsed>.8 or distance<.015: return .08
+	var speed:=distance/elapsed
+	if speed>12.0: return .08
+	return .50 if speed>6.3 else .22
+
+func _advance_hunger(dt: float) -> void:
+	if not hosting or not game.has_method("lan_set_hunger"): return
+	var now:=Time.get_ticks_msec()
+	for id: int in participants:
+		if not positions.has(id): continue
+		var record: Dictionary=profiles[participants[id]]
+		var rate:=.08
+		if id==1: rate=float(game.lan_hunger_activity)
+		elif now-int(hunger_pose_ms.get(id,0))<=400: rate=float(hunger_activity.get(id,.08))
+		var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
+		var timer:=clampf(float(record.get("starving_timer",0.0)),0.0,4.999999)
+		var time_until_empty:=food/rate
+		food=maxf(0.0,food-dt*rate)
+		if food<=0.0: timer+=maxf(0.0,dt-time_until_empty)
+		else: timer=0.0
+		record["hunger"]=food
+		record["starving_timer"]=fmod(timer,5.0)
+		if id==1:
+			game.lan_set_hunger(food)
+			game.starving_timer=float(record["starving_timer"])
+		if timer>=5.0: _apply_survival_damage(id,mini(20,floori(timer/5.0))*5,"Fome")
+
 func _apply_drowning(id: int,amount: int) -> void:
+	_apply_survival_damage(id,amount,"Afogamento")
+
+func _apply_survival_damage(id: int,amount: int,reason: String) -> void:
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(game.health) if id==1 else int(record["health"])
 	var dead:=hp<=amount
 	if id==1:
-		game.apply_damage(amount,"Afogamento")
+		game.apply_damage(amount,reason)
 		_capture_host()
 		return
 	var spawn: Vector3=positions[id]
 	if dead:
+		crouch_states[id]=false
 		spawn=game.safe_spawn()
 		var pose: Array=record["pose"]
 		pose[0]=spawn.x; pose[1]=spawn.y; pose[2]=spawn.z
 		positions[id]=spawn
 		record["oxygen"]=100.0
 		record["drown_timer"]=0.0
+		record["hunger"]=100.0
+		record["starving_timer"]=0.0
 		record["health"]=100
 	else:
 		record["health"]=hp-amount
+	_send_survival_event(id,amount,dead,spawn,reason)
+
+# A single serial/ack stream orders starvation, drowning, and food healing.
+# Old unreliable pose reports cannot undo a newer authoritative health change.
+func _send_survival_event(id: int,amount: int,dead: bool,spawn: Vector3,reason: String) -> void:
+	var record: Dictionary=profiles[participants[id]]
 	var serial:=int(drown_serials.get(id,0))+1
 	drown_serials[id]=serial
 	drown_pending[id]=dead or bool(drown_pending.get(id,false))
-	_drown_event.rpc_id(id,serial,int(record["health"]),amount,dead,spawn)
+	_survival_event.rpc_id(id,serial,int(record["health"]),amount,dead,spawn,reason,float(record.get("oxygen",100.0)),float(record.get("hunger",100.0)))
 
 @rpc("authority","call_remote","reliable")
-func _drown_event(serial: int,hp: int,amount: int,dead: bool,spawn: Vector3) -> void:
+func _survival_event(serial: int,hp: int,amount: int,dead: bool,spawn: Vector3,reason: String,air: float,food: float) -> void:
 	if not ready_for_play or serial<=local_drown_serial: return
 	local_drown_serial=serial
-	game.lan_drown_damage(hp,amount,dead,spawn)
+	if game.has_method("lan_survival_event"): game.lan_survival_event(hp,amount,dead,spawn,reason,air,food)
+	else: game.lan_set_health(hp)
 
 func pose_valid(pos: Vector3, yaw: float) -> bool:
 	return pos.is_finite() and is_finite(yaw) and absf(pos.x)<100000.0 and absf(pos.z)<100000.0 and pos.y>-40.0 and pos.y<80.0
+
+func _valid_crouch_report(pos:Vector3,value:Variant) -> bool:
+	return value is bool and value and game.has_method("lan_crouch_pose_valid") and bool(game.lan_crouch_pose_valid(pos))
 
 func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
@@ -611,6 +674,8 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	var previous: Dictionary=profiles[participants[id]]
 	trusted["oxygen"]=float(previous.get("oxygen",100.0))
 	trusted["drown_timer"]=float(previous.get("drown_timer",0.0))
+	trusted["hunger"]=float(previous.get("hunger",100.0))
+	trusted["starving_timer"]=float(previous.get("starving_timer",0.0))
 	var ack: Variant=record.get("drown_ack",0)
 	if drown_pending.has(id):
 		if STORE.whole(ack,0,2000000000) and int(ack)==int(drown_serials.get(id,0)):
@@ -625,8 +690,15 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	else: eye_offsets[id]=Vector3(0,1.52,0)
 	var pose: Array=trusted["pose"]
 	var pos:=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
+	var now:=Time.get_ticks_msec()
+	var previous_pos: Vector3=positions.get(id,pos)
+	var elapsed:=float(now-int(hunger_pose_ms.get(id,now)))*.001
+	var horizontal:=Vector2(pos.x-previous_pos.x,pos.z-previous_pos.z).length()
+	hunger_activity[id]=_hunger_rate(horizontal,elapsed)
+	hunger_pose_ms[id]=now
 	positions[id]=pos
 	rotations[id]=float(pose[3])
+	crouch_states[id]=not bool(drown_pending.get(id,false)) and _valid_crouch_report(pos,record.get("crouching",false))
 	profiles[participants[id]]=trusted
 
 @rpc("any_peer","call_remote","unreliable_ordered")
@@ -637,19 +709,23 @@ func _submit_pose(record: Dictionary) -> void:
 func _render_poses(snapshot: Array,day: float) -> void:
 	if not ready_for_play: return
 	game.day_clock=fposmod(day,1600.0)
-	game.apply_daylight()
+	# The actual game interpolates exposure on its local physics clock.
+	# Do not snap its daylight at each 10 Hz network snapshot.
+	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=7 or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=9 or not row[8] is bool or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
 			local_slot=int(row[3])
 			local_label=_slot_label(local_slot,str(row[4]))
-			if game.has_method("lan_set_oxygen") and STORE.valid_number(row[5]) and int(row[6])==local_drown_serial: game.lan_set_oxygen(float(row[5]))
+			if int(row[6])==local_drown_serial:
+				if game.has_method("lan_set_oxygen") and STORE.valid_number(row[5]): game.lan_set_oxygen(float(row[5]))
+				if game.has_method("lan_set_hunger") and STORE.valid_number(row[7]): game.lan_set_hunger(float(row[7]))
 			continue
 		if row[1] is Vector3:
 			active[id]=true
-			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]))
+			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]),bool(row[8]))
 	for id: int in avatars.keys():
 		if not active.has(id): _remove_avatar(id)
 	status="LAN: %d/%d jogadores | PvP %s | Você: %s" % [active.size()+1,MAX_PLAYERS,"ligado" if pvp else "desligado",local_label]
@@ -733,7 +809,7 @@ func _avatar_mesh(slot: int) -> ArrayMesh:
 	avatar_meshes[key]=model
 	return model
 
-func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) -> void:
+func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false) -> void:
 	var avatar: StaticBody3D
 	if not avatars.has(id):
 		avatar=StaticBody3D.new()
@@ -758,6 +834,7 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) 
 		mesh.material_override=material
 		avatar.add_child(mesh)
 		var tag:=Label3D.new()
+		tag.name="PlayerLabel"
 		tag.text=_slot_label(slot,nickname)
 		tag.position.y=2.08
 		tag.billboard=BaseMaterial3D.BILLBOARD_ENABLED
@@ -777,6 +854,7 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String) 
 	avatar.set_meta("pose_target",pos)
 	avatar.set_meta("pose_yaw_target",yaw)
 	avatar.set_meta("pose_elapsed",0.0)
+	avatar.set_meta("crouch_target",AVATAR_CROUCH_SCALE if crouching else 1.0)
 
 func _advance_avatars(dt: float) -> void:
 	for avatar: StaticBody3D in avatars.values():
@@ -786,6 +864,14 @@ func _advance_avatars(dt: float) -> void:
 		avatar.global_position=Vector3(avatar.get_meta("pose_start")).lerp(Vector3(avatar.get_meta("pose_target")),weight)
 		avatar.rotation.y=lerp_angle(float(avatar.get_meta("pose_yaw_start")),float(avatar.get_meta("pose_yaw_target")),weight)
 		avatar.set_meta("pose_elapsed",elapsed)
+		# Compress the visual only, matching the existing .17 m camera
+		# drop. Feet stay anchored, the full-height collision is untouched.
+		var mesh:MeshInstance3D=avatar.get_node_or_null("PlayerVisual")
+		if is_instance_valid(mesh):
+			var scale_y:=move_toward(mesh.scale.y,float(avatar.get_meta("crouch_target",1.0)),(1.0-AVATAR_CROUCH_SCALE)*maxf(dt,0.0)/AVATAR_CROUCH_SECONDS)
+			mesh.scale.y=scale_y
+			var tag:Label3D=avatar.get_node_or_null("PlayerLabel")
+			if is_instance_valid(tag): tag.position.y=2.08-(1.0-scale_y)*1.75
 
 
 func _within_reach(id: int,cell: Vector3i) -> bool:
@@ -1091,7 +1177,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		return
 	if placing and kind in ORIENTED: return
 	if not placing and old==30 and shared_chests.has(cell): return
-	if not placing and old==31 and shared_furnaces.has(cell): return
+	if not placing and old==31 and FURNACE_QUEUE.has_contents(shared_furnaces.get(cell,{})): return
 	var natural_grass: bool=old==1 and not game.changes.has(cell)
 	var next:=0
 	var stock_kind:=old
@@ -1123,6 +1209,9 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 			if turn>=4 and turn<=8 and STORE.torch_normal(turn)==normal and game.block_at(adjacent)==32:
 				detached.append(adjacent)
 		if materials.size()+detached.size()>0 and not _can_spawn_ground(materials.size()+detached.size()): return
+	# A furnace containing only spent/paid residual heat may be broken. Clear
+	# that credit only after all edit/loot-capacity checks have succeeded.
+	if not placing and old==31 and shared_furnaces.has(cell): _broadcast_furnace(cell,{})
 	_apply_block(cell,next,id,stock_kind,delta)
 	for peer: int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,next,id,stock_kind,delta)
@@ -1345,16 +1434,17 @@ func _furnace_request(cell: Vector3i,start: bool,raw: int,fuel: int) -> void:
 func _apply_furnace_request(id: int,cell: Vector3i,start: bool,raw: int,fuel: int) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=31: return
 	if start:
-		if raw not in FURNACE_QUEUE.RAWS or fuel not in FURNACE_QUEUE.FUELS or shared_furnaces.has(cell) or shared_furnaces.size()>=STORE.MAX_FURNACES: return
+		var next: Dictionary=shared_furnaces.get(cell,FURNACE_QUEUE.blank()).duplicate(true)
+		var needs_fuel:=FURNACE_QUEUE.fuel_uses(next)<=0
+		if raw not in FURNACE_QUEUE.RAWS or fuel not in FURNACE_QUEUE.FUELS or FURNACE_QUEUE.has_contents(next) or (not shared_furnaces.has(cell) and shared_furnaces.size()>=STORE.MAX_FURNACES): return
 		var inv:Dictionary=inventories[id]
-		if int(inv.get(raw,0))<1 or int(inv.get(fuel,0))<1: return
+		if int(inv.get(raw,0))<1 or (needs_fuel and int(inv.get(fuel,0))<1): return
 		if not _stock_add(id,raw,-1): return
-		if not _stock_add(id,fuel,-1):
+		if needs_fuel and not _stock_add(id,fuel,-1):
 			_stock_add(id,raw,1)
 			return
-		var next:=FURNACE_QUEUE.blank()
 		FURNACE_QUEUE.deposit(next,FURNACE_QUEUE.RAW,raw,1)
-		FURNACE_QUEUE.deposit(next,FURNACE_QUEUE.FUEL,fuel,1)
+		if needs_fuel: FURNACE_QUEUE.deposit(next,FURNACE_QUEUE.FUEL,fuel,1)
 		_broadcast_furnace(cell,next)
 	else:
 		_change_furnace_stack(id,cell,FURNACE_QUEUE.RESULT,false,0,FURNACE_QUEUE.LIMIT)
@@ -1615,7 +1705,9 @@ func _apply_crop(id: int,planting: bool,cell: Vector3i,seed: int=44) -> void:
 		var food:=int(STORE.CROP_FOOD[seed])
 		var inventory: Dictionary=inventories[id]
 		if int(inventory.get(seed,0))+(2 if ripe else 1)>STORE.MAX_STOCK or (ripe and int(inventory.get(food,0))>=STORE.MAX_STOCK): return
-		_stock_add(id,seed,2 if ripe else 1)
+		# Validate room for the maximum possible harvest before rolling;
+		# a failed capacity check cannot reroll a standing wheat crop.
+		_stock_add(id,seed,STORE.harvest_seed_yield(seed,ripe))
 		if ripe: _stock_add(id,food,1)
 		_send_crop(cell,-1.0,seed)
 	_send_stock(id)
@@ -1673,12 +1765,22 @@ func _apply_eat(id: int,kind: int=45) -> void:
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(record["health"])
 	if id==1: hp=int(game.health)
-	if hp>=100 or not _stock_add(id,kind,-1): return
-	hp=mini(100,hp+(30 if kind==62 else (12 if kind==61 else 20)))
+	var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
+	if (hp>=100 and food>=99.9) or not _stock_add(id,kind,-1): return
+	var nutrition:=25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0))
+	var healing:=20 if kind==8 else (18 if kind==62 else (8 if kind==61 else 12))
+	hp=mini(100,hp+healing)
+	food=minf(100.0,food+nutrition)
 	record["health"]=hp
+	record["hunger"]=food
+	record["starving_timer"]=0.0
 	_send_stock(id)
-	if id==1: _health_update(hp)
-	else: _health_update.rpc_id(id,hp)
+	if id==1:
+		_health_update(hp)
+		if game.has_method("lan_set_hunger"):
+			game.lan_set_hunger(food)
+			game.starving_timer=0.0
+	else: _send_survival_event(id,0,false,positions[id],"Alimento")
 
 @rpc("authority","call_remote","reliable")
 func _health_update(hp: int) -> void:
