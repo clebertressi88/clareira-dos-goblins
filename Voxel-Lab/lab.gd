@@ -264,6 +264,10 @@ var decay_timer := 0.0
 var grass_timer := 0.0
 var health := 100
 var hunger := 100.0
+# Local host activity is known directly; guest activity is derived from poses.
+var lan_hunger_activity:=.08
+# Cosmetic state follows the existing grounded Shift movement, never swimming.
+var lan_crouching:=false
 var oxygen := 100.0
 var drown_timer := 0.0
 var starving_timer := 0.0
@@ -351,6 +355,11 @@ const DAY_SECONDS := 1200.0
 const NIGHT_SECONDS := 400.0
 var day_clock := 0.0
 var daylight_update_timer := 0.0
+var cave_exposure_target:=1.0
+var cave_exposure_current:=1.0
+var cave_fog_target:=1.0
+var cave_fog_current:=1.0
+const CAVE_EXPOSURE_RATE:=1.8 # complete open-to-closed transition in ~0.56 seconds
 var day_environment: Environment
 var day_sun: DirectionalLight3D
 var selected := GRASS
@@ -1514,7 +1523,7 @@ func harvest_crop(p: Vector3i) -> bool:
 	crop_growth.erase(p)
 	crop_kinds.erase(p)
 	remove_crop_node(p)
-	change_stock(seed,2 if ripe else 1)
+	change_stock(seed,LAN_SESSION.STORE.harvest_seed_yield(seed,ripe))
 	if ripe: change_stock(food,1)
 	hit_text=("Colheu "+item_name(food).to_lower()+" e sementes!") if ripe else "Recolheu semente."
 	hud_update()
@@ -2030,7 +2039,11 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,angle)
 			if bottom: faces+=structure_box(st,p,Vector3(.78,.68,.135),Vector3(.92,.8,.22),4,angle)
 		elif not opened:
-			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,turn)
+			# Paired leaves meet exactly at the center edge. Keep the old
+			# 2% clearance at the outside hinges; no overlapping front faces.
+			var panel_min_x:=.02 if hinge<0 else 0.0
+			var panel_max_x:=1.0 if hinge<0 else .98
+			faces+=structure_box(st,p,Vector3(panel_min_x,0,.035),Vector3(panel_max_x,1,.135),8,turn)
 			if bottom:
 				var knob_x:=.78 if hinge<0 else .08
 				faces+=structure_box(st,p,Vector3(knob_x,.68,.135),Vector3(knob_x+.14,.8,.22),4,turn)
@@ -2504,7 +2517,7 @@ func dig_structure(p: Vector3i,kind: int,to_ground: bool=false) -> int:
 		return AIR
 	if item==FURNACE:
 		var state: Dictionary=furnace_states.get(p,{})
-		if not state.is_empty():
+		if FURNACE_QUEUE.has_contents(state):
 			hit_text="Retire a produção da fornalha antes de quebrar."
 			return AIR
 	if item==CHEST: chest_contents.erase(p)
@@ -2951,9 +2964,12 @@ func advance_torches(dt: float) -> void:
 		torch_lights[p]=light
 
 func player_on_ladder() -> bool:
-	var base:=Vector3i(floori(player.position.x),floori(player.position.y+.6),floori(player.position.z))
+	return ladder_near_position(player.position)
+
+func ladder_near_position(pos: Vector3) -> bool:
+	var base:=Vector3i(floori(pos.x),floori(pos.y+.6),floori(pos.z))
 	for p: Vector3i in [base,base+Vector3i.DOWN,base+Vector3i.LEFT,base+Vector3i.RIGHT,base+Vector3i.FORWARD,base+Vector3i.BACK]:
-		if block_at(p)==WOOD_LADDER and player.position.distance_to(Vector3(p)+Vector3(.5,-.1,.5))<1.2: return true
+		if block_at(p)==WOOD_LADDER and pos.distance_to(Vector3(p)+Vector3(.5,-.1,.5))<1.2: return true
 	return false
 
 func make_texture() -> ImageTexture:
@@ -3126,6 +3142,7 @@ func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 	hit_text="%s: %d" % [reason,amount]
 	if health==0:
+		lan_crouching=false
 		player_knockback_timer=0.0
 		player_knockback=Vector3.ZERO
 		health=100
@@ -3203,7 +3220,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.78"
+	title.text="Reino Goblin 0.1.79"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -3492,12 +3509,14 @@ func furnace_output(raw: int) -> int:
 
 # Single-item backward compatible API; visual UI deposits actual stacks.
 func furnace_start(cell: Vector3i,raw: int,fuel: int) -> bool:
-	if lan_mode or block_at(cell)!=FURNACE or raw not in FURNACE_QUEUE.RAWS or fuel not in FURNACE_QUEUE.FUELS or furnace_states.has(cell) or stock(raw)<1 or stock(fuel)<1: return false
+	var state: Dictionary=furnace_states.get(cell,FURNACE_QUEUE.blank()).duplicate(true)
+	var needs_fuel:=FURNACE_QUEUE.fuel_uses(state)<=0
+	if lan_mode or block_at(cell)!=FURNACE or raw not in FURNACE_QUEUE.RAWS or fuel not in FURNACE_QUEUE.FUELS or FURNACE_QUEUE.has_contents(state) or stock(raw)<1 or (needs_fuel and stock(fuel)<1): return false
 	change_stock(raw,-1)
-	change_stock(fuel,-1)
-	var state:=FURNACE_QUEUE.blank()
 	FURNACE_QUEUE.deposit(state,FURNACE_QUEUE.RAW,raw,1)
-	FURNACE_QUEUE.deposit(state,FURNACE_QUEUE.FUEL,fuel,1)
+	if needs_fuel:
+		change_stock(fuel,-1)
+		FURNACE_QUEUE.deposit(state,FURNACE_QUEUE.FUEL,fuel,1)
 	furnace_states[cell]=state
 	furnace_fire_timer=.35
 	hud_update()
@@ -3722,10 +3741,15 @@ func _refresh_furnace_panel() -> void:
 		storage_summary.text="%s pronto: %d/64. Clique no resultado para recolher." % [item_name(int(state["output"])),int(state["output_count"])]
 	elif FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.RAW)>0:
 		storage_summary.text="Aguardando combustível."
-	elif FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.FUEL)>0:
+	elif FURNACE_QUEUE.slot_count(state,FURNACE_QUEUE.FUEL)>0 or FURNACE_QUEUE.fuel_uses(state)>0:
 		storage_summary.text="Aguardando material."
 	else:
 		storage_summary.text="Coloque material e combustível. Fundição automática, 1 por vez, pilhas de até 64."
+	var paid:=FURNACE_QUEUE.fuel_uses(state)
+	if not pending:
+		storage_summary.text+="\nCarvão mineral: 8 itens por unidade. Calor restante: %d item(ns)." % paid
+	if not pending and paid>0:
+		furnace_fuel_slot.tooltip_text+=" · %d uso(s) já pagos, não retirável" % paid
 
 func make_storage_panel(root: Control) -> void:
 	storage_panel=PanelContainer.new()
@@ -5131,6 +5155,13 @@ func leave_lan_session(return_solo: bool) -> void:
 			return
 	get_tree().quit()
 
+# Host-side plausibility check for a transient cosmetic pose. The player's
+# existing capsule and movement rules are deliberately unchanged.
+func lan_crouch_pose_valid(pos: Vector3) -> bool:
+	if not pos.is_finite() or terrain_generation==0: return false
+	ensure_dynamic_tree(sector_at(Vector3i(floori(pos.x),0,floori(pos.z))))
+	return has_edge_support(pos) and not in_water(pos+Vector3(0,.15,0)) and not ladder_near_position(pos)
+
 func lan_capture_profile() -> Dictionary:
 	var pos: Vector3=player.position
 	if not pos.is_finite() or pos.y<=-40.0 or pos.y>=80.0: pos=safe_spawn()
@@ -5141,7 +5172,7 @@ func lan_capture_profile() -> Dictionary:
 	var inventory: Array=[]
 	for kind: int in LAN_SESSION.ITEMS:
 		if stock(kind)>0: inventory.append([kind,stock(kind)])
-	return {"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"oxygen":oxygen,"drown_timer":drown_timer,"slots":slots,"selected":clampi(selected,1,6),"inventory":inventory}
+	return {"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"oxygen":oxygen,"drown_timer":drown_timer,"hunger":hunger,"starving_timer":starving_timer,"slots":slots,"selected":clampi(selected,1,6),"inventory":inventory,"crouching":lan_crouching}
 
 func lan_apply_tools(rows: Array) -> void:
 	for kind: int in LAN_SESSION.STORE.TOOL_IDS: tool_durability.erase(kind)
@@ -5165,6 +5196,7 @@ func lan_apply_inventory(rows: Array) -> void:
 		else: refresh_inventory()
 
 func lan_restore_profile(record: Dictionary) -> void:
+	lan_crouching=false
 	var pose: Array=record["pose"]
 	var pos:=Vector3(float(pose[0]),float(pose[1]),float(pose[2]))
 	ensure_dynamic_tree(sector_at(Vector3i(floori(pos.x),0,floori(pos.z))))
@@ -5180,6 +5212,8 @@ func lan_restore_profile(record: Dictionary) -> void:
 	health=clampi(int(record["health"]),1,100)
 	oxygen=clampf(float(record.get("oxygen",100.0)),0.0,100.0)
 	drown_timer=clampf(float(record.get("drown_timer",0.0)),0.0,.999999)
+	hunger=clampf(float(record.get("hunger",100.0)),0.0,100.0)
+	starving_timer=clampf(float(record.get("starving_timer",0.0)),0.0,4.999999)
 	for i in range(6): slot_items[i]=int(record["slots"][i])
 	selected=clampi(int(record["selected"]),1,6)
 	lan_apply_tools(record.get("tools",[]))
@@ -5198,13 +5232,20 @@ func lan_set_oxygen(air: float) -> void:
 	oxygen=clampf(air,0.0,100.0)
 	if is_instance_valid(hotbar): hotbar.call("set_survival",ceili(hunger),ceili(oxygen))
 
-# Host already computed the damage and respawn. Never run local damage again.
-func lan_drown_damage(hp: int,amount: int,dead: bool,spawn: Vector3) -> void:
+func lan_set_hunger(food: float) -> void:
+	hunger=clampf(food,0.0,100.0)
+	if is_instance_valid(hotbar): hotbar.call("set_survival",ceili(hunger),ceili(oxygen))
+
+# Host already computed the health, survival values and respawn. Never apply damage a second time.
+func lan_survival_event(hp: int,amount: int,dead: bool,spawn: Vector3,reason: String,air: float,food: float) -> void:
 	health=clampi(hp,1,100)
-	hit_flash=.55
-	if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
-	hit_text="Afogamento: %d" % amount
+	if amount>0:
+		hit_flash=.55
+		if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
+		hit_text="%s: %d" % [reason,amount]
+	else: hit_text="LAN: alimento recuperou fome e vida."
 	if dead:
+		lan_crouching=false
 		reset_survival()
 		player_knockback_timer=0.0
 		player_knockback=Vector3.ZERO
@@ -5213,9 +5254,10 @@ func lan_drown_damage(hp: int,amount: int,dead: bool,spawn: Vector3) -> void:
 		player.velocity=Vector3.ZERO
 		fall_tracking=false
 		edge_anchor=false
-		hit_text="Você morreu afogado e voltou ao nascimento."
+		hit_text="Você morreu de fome e voltou ao nascimento." if reason=="Fome" else "Você morreu afogado e voltou ao nascimento."
 	update_health()
-	lan_set_oxygen(oxygen)
+	lan_set_hunger(food)
+	lan_set_oxygen(air)
 
 func lan_set_health(hp: int) -> void:
 	health=clampi(hp,1,100)
@@ -5521,7 +5563,7 @@ func _ready() -> void:
 	terrain_generation=0 if pending_guest else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1)
 	get_tree().auto_accept_quit=false
 	world_biomes=not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args)
-	get_window().title = "Reino Goblin 0.1.78"
+	get_window().title = "Reino Goblin 0.1.79"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -6384,18 +6426,49 @@ func cave_skylight(at: Vector3) -> float:
 			var step:=distance+1
 			distances[next]=step
 			if cave_column_sees_sky(next):
+				# An outdoor head at the edge of a step/overhang is still in
+				# daylight when there is an adjacent open sky column. Only
+				# below terrain (or further under cover) use the cave falloff.
+				if step==1 and direction.y==0 and origin.y>height_at(origin.x,origin.z): return 1.0
 				return pow(1.0-float(step)/float(CAVE_SKY_RADIUS+1),1.35)
 			queue.append(next)
 	return 0.0
 
+func camera_sky_exposure() -> float:
+	if not is_instance_valid(camera): return 1.0
+	var at: Vector3=camera.global_position
+	var cell:=Vector3i(floori(at.x),floori(at.y),floori(at.z))
+	# Crouch lean can put the camera just inside a neighboring rock voxel.
+	# Sample the player's actual head column instead of treating that visual
+	# offset as entering a separate cavern. Never sample through solid walls.
+	if is_instance_valid(player) and not cave_light_passes(solid_at(cell)):
+		var fallback:=Vector3(player.global_position.x,at.y,player.global_position.z)
+		var safe_cell:=Vector3i(floori(fallback.x),floori(fallback.y),floori(fallback.z))
+		if cave_light_passes(solid_at(safe_cell)): at=fallback
+	return cave_skylight(at)
+
+# Hide distant underground geometry with cave fog, but keep the visible
+# horizon/day sky outside an above-ground building matching the actual time.
+func sky_fog_exposure(exposure: float) -> float:
+	if not is_instance_valid(camera): return 1.0
+	var p: Vector3=camera.global_position
+	return exposure if floori(p.y)<=height_at(floori(p.x),floori(p.z)) else 1.0
+
+# Explicit reinitialization / test call, e.g. loading a LAN world snapshot.
 func apply_daylight() -> void:
+	cave_exposure_target=camera_sky_exposure()
+	cave_exposure_current=cave_exposure_target
+	cave_fog_target=sky_fog_exposure(cave_exposure_target)
+	cave_fog_current=cave_fog_target
+	_render_daylight(cave_exposure_current)
+
+func _render_daylight(exposure: float) -> void:
 	if not is_instance_valid(day_environment) or not is_instance_valid(day_sun): return
 	var light:=daylight_factor(day_clock)
 	var sky:=Color("#14243d").lerp(Color("#9bbcc5"),light)
-	var exposure:=cave_skylight(camera.global_position) if is_instance_valid(camera) else 1.0
 	day_environment.background_color=sky
 	# Keep the real sky visible and only dim fog in distant closed tunnels.
-	day_environment.fog_light_color=Color("#15171b").lerp(sky,exposure)
+	day_environment.fog_light_color=Color("#15171b").lerp(sky,cave_fog_current)
 	var outside_ambient:=Color("#7c98c8").lerp(Color("#d6e5d9"),light)
 	day_environment.ambient_light_color=Color("#a5a8ab").lerp(outside_ambient,exposure)
 	day_environment.ambient_light_energy=lerpf(.045,lerpf(.18,.75,light),exposure)
@@ -6405,10 +6478,25 @@ func apply_daylight() -> void:
 
 func advance_daylight(dt: float) -> void:
 	day_clock=fposmod(day_clock+dt,DAY_SECONDS+NIGHT_SECONDS)
+
+# Sample geometry only at the old 4 Hz rate, even on LAN. Interpolate the
+# lighting parameters cheaply during transitions to avoid whole-scene flashes
+# while crossing a voxel edge, landing, or entering/exiting underground.
+func advance_cave_light(dt: float) -> void:
 	daylight_update_timer+=dt
+	var sampled:=false
 	if daylight_update_timer>=.25:
-		daylight_update_timer=0.0
-		apply_daylight()
+		daylight_update_timer=fmod(daylight_update_timer,.25)
+		cave_exposure_target=camera_sky_exposure()
+		cave_fog_target=sky_fog_exposure(cave_exposure_target)
+		sampled=true
+	var step:=minf(dt,.1)*CAVE_EXPOSURE_RATE
+	var next:=move_toward(cave_exposure_current,cave_exposure_target,step)
+	var next_fog:=move_toward(cave_fog_current,cave_fog_target,step)
+	if sampled or not is_equal_approx(next,cave_exposure_current) or not is_equal_approx(next_fog,cave_fog_current):
+		cave_exposure_current=next
+		cave_fog_current=next_fog
+		_render_daylight(next)
 
 func day_label() -> String:
 	var minutes:=0
@@ -6422,6 +6510,9 @@ func day_label() -> String:
 	return "%s %02d:%02d" % [label,floori(float(minutes)/60.0),minutes%60]
 
 func _physics_process(dt: float) -> void:
+	advance_cave_light(dt)
+	lan_hunger_activity=.08
+	lan_crouching=false
 	chest_lid_tick+=dt
 	if chest_lid_tick>=.25:
 		chest_lid_tick=0.0
@@ -6442,6 +6533,7 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_S): move.z+=1.0
 	if Input.is_physical_key_pressed(KEY_A): move.x-=1.0
 	if Input.is_physical_key_pressed(KEY_D): move.x+=1.0
+	if move.length_squared()>.001: lan_hunger_activity=.50 if Input.is_physical_key_pressed(KEY_CTRL) else .22
 	var grounded := player.is_on_floor() or edge_anchor
 	if grounded: airborne_support_placed=false
 	var jumping := not grounded or Input.is_physical_key_pressed(KEY_SPACE)
@@ -6494,6 +6586,7 @@ func _physics_process(dt: float) -> void:
 	else:
 		edge_anchor=false
 		edge_safe_valid=false
+	lan_crouching=cautious and (player.is_on_floor() or edge_anchor) and not in_water(player.position+Vector3(0,.15,0)) and not player_on_ladder()
 	var lean := Vector3.ZERO
 	if cautious:
 		var preferred := direction if direction.length_squared()>.001 else player.basis.z
@@ -6793,7 +6886,7 @@ func mining_target_allowed(p: Vector3i,kind: int) -> bool:
 	if kind in [AIR,BEDROCK,WATER]: return false
 	if lan_mode and kind not in LAN_SESSION.BLOCKS: return false
 	if kind==CHEST and not chest_contents.get(p,{}).is_empty(): return false
-	if kind==FURNACE and not furnace_states.get(p,{}).is_empty(): return false
+	if kind==FURNACE and FURNACE_QUEUE.has_contents(furnace_states.get(p,{})): return false
 	return true
 
 func reset_mining_retry() -> void:
@@ -7122,7 +7215,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			var point_lan: Vector3=hit_lan.position-hit_lan.normal*.015
 			var cell_lan:=Vector3i(floori(point_lan.x),floori(point_lan.y),floori(point_lan.z))
-			if block_at(cell_lan)==FURNACE and furnace_states.has(cell_lan):
+			if block_at(cell_lan)==FURNACE and FURNACE_QUEUE.has_contents(furnace_states.get(cell_lan,{})):
 				hit_text="Recolha o produto antes de quebrar a fornalha."
 				hud_update()
 				return
@@ -7200,11 +7293,17 @@ func _unhandled_input(event: InputEvent) -> void:
 func hud_update() -> void:
 	if not is_instance_valid(hud):
 		return
+	# While the guest has no confirmed terrain, motion MUST stay paused.
+	# Put the reason first, rather than showing a normal flying/void HUD.
+	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play")) or lan_exit_pending):
+		var state:=str(lan.get("status")) if is_instance_valid(lan) else "LAN: iniciando"
+		hud.text="REINO GOBLIN • ENTRADA LAN\n"+state+"\nMovimento pausado até o mapa estar sincronizado.\nSe não entrar, confira se todos estão na mesma versão e o anfitrião está aberto.\nT: /lan sair | ESC: menu"
+		return
 	var pos := player.position
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.78 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.79 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
