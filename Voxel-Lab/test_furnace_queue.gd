@@ -62,16 +62,38 @@ func pure_checks() -> void:
 	QUEUE.advance(state,4.9)
 	check(int(state.output_count)==0 and state.remaining>0.0,"not instantaneous")
 	QUEUE.advance(state,.2)
-	check(int(state.output_count)==1 and int(state.raw_count)==62 and int(state.fuel_count)==62 and state.remaining>0.0,"one completion and next job paid once")
+	check(int(state.output_count)==1 and int(state.raw_count)==62 and int(state.fuel_count)==63 and QUEUE.fuel_uses(state)==6 and state.remaining>0.0,"one completion and next job paid once")
 	QUEUE.advance(state,321.0)
-	check(int(state.output_count)==64 and int(state.raw_count)==0 and int(state.fuel_count)==0 and state.remaining==0.0,"64 sequential output cap")
-	check(QUEUE.deposit(state,QUEUE.RAW,41,4)==4 and QUEUE.deposit(state,QUEUE.FUEL,40,4)==4 and state.remaining==0.0,"full output pauses even with supplied ingredients")
+	check(int(state.output_count)==64 and int(state.raw_count)==0 and int(state.fuel_count)==56 and QUEUE.fuel_uses(state)==0 and state.remaining==0.0,"64 sequential outputs consume exactly 8 mineral coal")
+	check(QUEUE.withdraw(state,QUEUE.FUEL,64)==Vector2i(40,56),"unburnt mineral coal refundable")
+	check(QUEUE.deposit(state,QUEUE.RAW,41,4)==4 and QUEUE.deposit(state,QUEUE.FUEL,10,4)==4 and state.remaining==0.0,"full output pauses even with supplied ingredients")
 	check(QUEUE.withdraw(state,QUEUE.RESULT,1)==Vector2i(43,1) and state.remaining==5.0 and int(state.output_count)==63 and int(state.raw_count)==3 and int(state.fuel_count)==3,"withdraw frees capacity and resumes")
 	QUEUE.advance(state,100.0)
 	check(int(state.output_count)==64 and state.remaining==0.0 and int(state.raw_count)==3 and int(state.fuel_count)==3,"one more job only while capacity permits")
 	check(QUEUE.withdraw(state,QUEUE.RAW,64)==Vector2i(41,3),"withdraw unprocessed escrow")
-	check(QUEUE.withdraw(state,QUEUE.FUEL,64)==Vector2i(40,3),"withdraw unused fuel")
+	check(QUEUE.withdraw(state,QUEUE.FUEL,64)==Vector2i(10,3),"other fuel remains one item per use")
 	check(QUEUE.withdraw(state,QUEUE.RESULT,64)==Vector2i(43,64) and QUEUE.empty(state),"all stack retrieval exact")
+	var one:=QUEUE.blank()
+	check(QUEUE.deposit(one,QUEUE.RAW,41,1)==1 and QUEUE.deposit(one,QUEUE.FUEL,40,1)==1 and QUEUE.fuel_uses(one)==7,"one coal pays eight jobs total")
+	QUEUE.advance(one,5.0)
+	check(QUEUE.withdraw(one,QUEUE.RESULT,1)==Vector2i(43,1) and not QUEUE.empty(one) and not QUEUE.has_contents(one),"unused heat remains after output removed, contains no items")
+	QUEUE.advance(one,999.0)
+	check(QUEUE.fuel_uses(one)==7 and QUEUE.withdraw(one,QUEUE.FUEL,64)==Vector2i.ZERO,"idle heat does not burn away or return coal")
+	one=QUEUE.from_wire(QUEUE.wire(one))
+	check(QUEUE.fuel_uses(one)==7,"idle paid heat persists")
+	QUEUE.deposit(one,QUEUE.RAW,41,8)
+	QUEUE.advance(one,999.0)
+	check(int(one.output_count)==7 and int(one.raw_count)==1 and int(one.fuel_count)==0 and QUEUE.fuel_uses(one)==0 and one.remaining==0.0,"one coal never makes ninth output")
+	var old:=QUEUE.from_wire([2.0,43,41,2,40,1,0])
+	check(QUEUE.fuel_uses(old)==0 and old.queue_version==3 and int(old.raw_count)==2 and int(old.fuel_count)==1,"legacy v2 active job and stock migrated without free fuel")
+	QUEUE.advance(old,2.0)
+	check(int(old.output_count)==1 and int(old.fuel_count)==0 and QUEUE.fuel_uses(old)==7,"only subsequent real coal grants paid credit")
+	var malformed:=QUEUE.wire(old)
+	malformed[7]=8
+	check(QUEUE.from_wire(malformed).is_empty(),"reject oversized credit")
+	malformed=QUEUE.wire(old)
+	malformed[7]=1.5
+	check(QUEUE.from_wire(malformed).is_empty(),"reject fractional credit")
 	var legacy:=QUEUE.from_wire([0.0,43])
 	check(int(legacy.output_count)==1 and legacy.remaining==0.0,"migrate completed single job")
 	legacy=QUEUE.from_save({"remaining":2.0,"output":36})
@@ -101,7 +123,7 @@ func _run() -> void:
 	game.get("structure_orientation")[cell]=1
 	game.call("rebuild_around",cell)
 	set_stock(41,64)
-	set_stock(40,64)
+	set_stock(40,8)
 	set_stock(43,0)
 	game.call("open_storage",cell,31)
 	await process_frame
@@ -117,9 +139,9 @@ func _run() -> void:
 	await drag(source[41],raw_slot)
 	check(stock(41)==0 and int(state_at(cell).get("raw_count",0))==64 and state_at(cell).remaining==0.0,"drag escrows raw without fuel")
 	await click(source[40],true)
-	check(stock(40)==63 and state_at(cell).remaining==5.0 and int(state_at(cell).raw_count)==63,"right-click adds one fuel, auto begins")
+	check(stock(40)==7 and state_at(cell).remaining==5.0 and int(state_at(cell).raw_count)==63,"right-click adds one fuel, auto begins")
 	await click(source[40])
-	check(stock(40)==0 and int(state_at(cell).fuel_count)==63,"click loads remaining stack")
+	check(stock(40)==0 and int(state_at(cell).fuel_count)==7,"click loads remaining stack")
 	game.call("advance_furnaces",.36)
 	var fire: Dictionary=game.get("furnace_fire_nodes")
 	check(fire.has(cell) and fire[cell].get_node("GlowingFront").mesh is QuadMesh and fire[cell].get_node("WarmGlow").visible,"visible oriented fire and warm light")
@@ -149,6 +171,23 @@ func _run() -> void:
 	check(stock(43)==64 and state_at(cell).is_empty(),"output all 64 conserved across menu reopen")
 	game.call("set_inventory",false)
 
+	# An idle paid remainder is persisted but never refunded as an item.
+	set_stock(41,1)
+	set_stock(40,1)
+	check(game.call("furnace_start",cell,41,40),"start one mineral coal")
+	game.call("advance_furnaces",5.0)
+	check(game.call("furnace_take",cell) and QUEUE.fuel_uses(state_at(cell))==7 and stock(40)==0,"one item collected leaves paid heat only")
+	check(game.call("save_lab"),"persist idle paid heat")
+	recovery=preload("res://solo_store.gd").recover(game.call("active_save_path"),false)
+	found=false
+	for row in recovery.get("data",{}).get("furnace_states",[]):
+		if Vector3i(int(row[0]),int(row[1]),int(row[2]))==cell: found=QUEUE.fuel_uses(QUEUE.from_save(row[3]))==7
+	check(found,"idle paid heat survives actual solo save")
+	check(game.call("dig_block",cell)==31 and state_at(cell).is_empty() and stock(40)==0,"break empty furnace discards paid heat without coal refund")
+	game.get("changes")[cell]=31
+	game.get("structure_orientation")[cell]=1
+	game.call("rebuild_around",cell)
+
 	# LAN local host path uses exact authority transfer, sync and ack, no socket.
 	var host:=LAN.new()
 	host.game=game
@@ -156,7 +195,7 @@ func _run() -> void:
 	host.ready_for_play=true
 	host.participants[1]="test"
 	host.profiles["test"]={"inventory":[]}
-	host.inventories[1]={41:70,40:70}
+	host.inventories[1]={41:70,40:8}
 	host.positions[1]=player.position
 	game.set("lan",host)
 	game.set("lan_mode",true)
@@ -168,7 +207,7 @@ func _run() -> void:
 	check(int(host.inventories[1].get(41,0))==6 and int(host.shared_furnaces[cell].raw_count)==64,"LAN authority escrows 64")
 	await create_timer(.12).timeout
 	await click(source[40])
-	check(int(host.inventories[1].get(40,0))==6 and int(host.shared_furnaces[cell].fuel_count)==63 and int(host.shared_furnaces[cell].raw_count)==63,"LAN auto-start from two stack transfers")
+	check(int(host.inventories[1].get(40,0))==0 and int(host.shared_furnaces[cell].fuel_count)==7 and int(host.shared_furnaces[cell].raw_count)==63,"LAN auto-start from two stack transfers")
 	var last_serial:=int(host.furnace_request_seen[1]["serial"])
 	var before: Dictionary=host.inventories[1].duplicate(true)
 	await create_timer(.12).timeout
