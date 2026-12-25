@@ -124,6 +124,16 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_line(p+Vector2(-4,1),p+Vector2(2,5),Color("#b9672b"),2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Sem. cenoura" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+	elif item==66 and amount>0:
+		var p:=center+Vector2(0,-3)
+		var outer:=PackedVector2Array([p+Vector2(-8,-23),p+Vector2(8,-23),p+Vector2(11,-13),p+Vector2(21,-15),p+Vector2(20,-4),p+Vector2(12,-1),p+Vector2(21,12),p+Vector2(17,21),p+Vector2(8,16),p+Vector2(5,24),p+Vector2(-8,22),p+Vector2(-12,15),p+Vector2(-21,19),p+Vector2(-22,10),p+Vector2(-13,-2),p+Vector2(-21,-6),p+Vector2(-20,-15),p+Vector2(-11,-12)])
+		draw_colored_polygon(outer,Color("#825334"))
+		var inner:=PackedVector2Array()
+		for point:Vector2 in outer:inner.append(p+(point-p)*.79)
+		draw_colored_polygon(inner,Color("#c39a6e"))
+		draw_line(p+Vector2(-2,-17),p+Vector2(2,17),Color("#e8cda7"),3,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Couro coelho",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==65 and amount>0:
 		var p:=center+Vector2(0,-2)
 		if atlas!=null: draw_texture_rect_region(atlas,Rect2(p-Vector2(20,20),Vector2(40,40)),Rect2(416,0,32,32))
