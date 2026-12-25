@@ -62,16 +62,17 @@ func run()->void:
 		check(game.stock(5)==0 and game.stock(10)==400,"all 100 logs at once, not capped at 64")
 		check(game.craft_cells.count(0)==9 and game.craft_cursor_count==0,"no orphan reservations")
 		check(game.recipe_book_panel.visible,"book stays open")
-		set_stock(5,4);set_stock(10,999996)
+		set_stock(5,40);set_stock(10,60);set_stock(1,1152)
 		await select_recipe(10)
-		check(game.stock(5)==3 and game.stock(10)==STORE.MAX_STOCK,"output cap and exact debit")
+		check(game.stock(5)==39 and game.stock(10)==64,"physical 20 slots, maximum one batch with exact debit")
+		set_stock(1,0);set_stock(5,0)
 		set_stock(10,100);set_stock(11,100)
 		var picks:Array=game.equipment_items(17)
-		for i in range(63): picks.append(1)
+		for i in range(15): picks.append(1)
 		await select_recipe(17)
-		check(game.stock(17)==64 and picks[0]==1 and picks[63]==30 and game.stock(10)==97 and game.stock(11)==98,"durable cap and prior wear")
+		check(game.stock(17)==16 and picks[0]==1 and picks[15]==30 and game.stock(10)==97 and game.stock(11)==98,"durable cap and prior wear")
 		await select_recipe(17)
-		check(game.stock(17)==64 and game.stock(10)==97 and game.stock(11)==98,"full durable inventory has no charge")
+		check(game.stock(17)==16 and game.stock(10)==97 and game.stock(11)==98,"full durable inventory has no charge")
 		print("RECIPE MAX SOLO errors=",errors);quit(0 if errors==0 else 1);return
 	var lan:Node=game.lan
 	var host:=args[0]=="--lan-host"

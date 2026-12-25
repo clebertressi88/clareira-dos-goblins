@@ -78,10 +78,10 @@ func run() -> void:
 			g.goblin_waiting_spawn=false
 			g.goblin.visible=true
 			g.goblin_health=100
-			# Choose deterministic host RNG whose next roll is below 20%.
+			# Choose deterministic host RNG whose next roll is below 10%.
 			for i in range(1000):
 				seed(i)
-				if randf()<.2:
+				if randf()<.1:
 					seed(i)
 					break
 			var tool_profile: Dictionary=l.profiles[l.participants[fighter]]

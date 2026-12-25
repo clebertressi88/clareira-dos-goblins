@@ -22,26 +22,22 @@ func check_equal(before: Dictionary,expected_delta: Dictionary,label: String) ->
 		if now[kind]!=int(before[kind])+int(expected_delta.get(kind,0)):
 			fail("%s stock %s: %d -> %d expected %d" % [label,game.call("item_name",kind),before[kind],now[kind],int(before[kind])+int(expected_delta.get(kind,0))])
 
-# Inventory now presents 20 kinds per page. Move to the relevant page
-# before exercising the same real mouse drag/click of every ingredient.
+# Legacy fixture stocks every known kind. The one-page inventory exposes
+# old excess via name search, without adding hidden gameplay capacity.
 func show_inventory_kind(kind: int) -> void:
-	var index:=0
-	for item: int in game.inventory_kinds():
-		if game.stock(item)<=0: continue
-		if item==kind:
-			var page:=floori(float(index)/game.INVENTORY_PAGE_SIZE)
-			if game.inventory_page!=page:
-				game.inventory_page=page
-				game.refresh_inventory()
-			return
-		index+=1
+	var query:String=game.item_name(kind)
+	if game.inventory_search.text==query:return
+	game.inventory_search.text=query
+	game.refresh_inventory()
+	game.inventory_search.release_focus()
 
 func visible_inventory(kind: int,quantity: int) -> bool:
 	show_inventory_kind(kind)
+	var total:=0
 	for child in game.get("inventory_items").get_children():
 		var icon: Control=child.get_child(0)
-		if int(icon.get("inventory_id"))==kind and int(icon.get("inventory_amount"))==quantity: return true
-	return false
+		if int(icon.get("inventory_id"))==kind:total+=int(icon.get("inventory_amount"))
+	return total==quantity
 
 func input_motion(pos: Vector2,rel: Vector2,held: bool) -> void:
 	var e:=InputEventMouseMotion.new()
@@ -135,6 +131,12 @@ func reserve_one(kind: int,dest: Vector2) -> bool:
 func check_recipe(label: String,pattern: Array,result_kind: int,amount: int,durable: int=0) -> void:
 	cases+=1
 	var error_before:=errors
+	# Independent recipes: replenish a legal backpack, instead of accumulating
+	# hundreds of each material and every product from previous cases.
+	for kind:int in game.inventory_kinds():
+		if game.durable_item(kind):game.equipment_items(kind).clear()
+		else:game.change_stock(kind,-game.stock(kind))
+	for kind:int in [3,5,6,10,11,36,40,43,59,65,66]:game.change_stock(kind,32)
 	game.call("set_inventory",true,pattern.size()==9)
 	await process_frame
 	var before:=snapshot()
@@ -143,7 +145,9 @@ func check_recipe(label: String,pattern: Array,result_kind: int,amount: int,dura
 		var kind: int=pattern[i]
 		if kind==0: continue
 		var data={"inventory_item":kind}
-		if not game.call("_craft_accept",Vector2.ZERO,data,i): fail(label+" valid ingredient rejected")
+		if game._craft_available(kind)>0 and not game.call("_craft_accept",Vector2.ZERO,data,i): fail(label+" valid ingredient rejected")
+		# When a held cursor already reserves the remaining stock, its own
+		# right-click deposit is validated separately by reserve_one.
 		var slot: Control=game.get("craft_grid").get_child(i)
 		if not await reserve_one(kind,slot.get_global_rect().get_center()): fail(label+" right-pick/one deposit did not succeed")
 		if int(game.get("craft_cells")[i])!=kind: fail(label+" drag callback did not set cell")
@@ -183,7 +187,7 @@ func _run() -> void:
 	root.add_child(game)
 	await process_frame
 	await physics_frame
-	for kind in [3,5,6,10,11,36,40,43,59,66]: game.call("change_stock",kind,200)
+	for kind in [3,5,6,10,11,36,40,43,59,66]: game.call("change_stock",kind,32)
 	await check_recipe("Areia de pedra",[3,0,0,0],46,2)
 	await check_recipe("Tábuas 2x2",[5,0,0,0],10,4)
 	await check_recipe("Gravetos 2x2 esquerda",[10,0,10,0],11,4)
@@ -288,7 +292,7 @@ func _run() -> void:
 		if not visible_inventory(kind,int(game.call("stock",kind))): fail("inventory visibility "+str(kind))
 		if not game.call("_hotbar_accept_drop",spot,{"inventory_item":kind}): fail("hotbar drag rejected "+str(kind))
 		if not await drag_inventory(kind,hotbar.get_global_rect().position+spot): fail("hotbar mouse drag did not start "+str(kind))
-		if game.get("slot_items")[2]!=kind or int(game.get("selected"))!=3 or int(hotbar.get("amounts")[2])!=int(game.call("stock",kind)): fail("hotbar drag mapping "+str(kind))
+		if game.get("slot_items")[2]!=kind or int(game.get("selected"))!=3 or int(hotbar.get("amounts")[2])!=mini(int(game.call("stock",kind)),game.LAN_SESSION.STORE.inventory_stack_size(kind)): fail("hotbar drag mapping "+str(kind))
 		var arr: Array=game.get("slot_items")
 		if arr.count(kind)!=1: fail("hotbar duplicate "+str(kind))
 	check_equal(select_before,{},"hotbar assignments")

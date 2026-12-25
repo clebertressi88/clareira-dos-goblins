@@ -45,8 +45,15 @@ func run()->void:
 	await drive(2.5)
 	var gap:=Vector2(wolf.position.x-wolf2.position.x,wolf.position.z-wolf2.position.z).length()
 	if not check(gap>=.60 and gap<.90,"wolf collision distance "+str(gap)):return
-	for salt in range(30):
-		if not check(manager.habitat_species(0,salt,false)=="rabbit" and manager.habitat_species(3,salt,false)=="","habitat preference"):return
+	var plain_rabbits:=0
+	var day_wolves:=0
+	var night_wolves:=0
+	for salt in range(180):
+		if manager.habitat_species(0,salt,false)=="rabbit":plain_rabbits+=1
+		if manager.habitat_species(1,salt,false)=="wolf":day_wolves+=1
+		if manager.habitat_species(1,salt,true)=="wolf":night_wolves+=1
+		if not check(manager.habitat_species(3,salt,false)=="" and manager.habitat_species(3,salt,true)=="","desert remains empty"):return
+	if not check(plain_rabbits>150 and day_wolves>0 and night_wolves>day_wolves,"habitat preference + wolves rare day and commoner night"):return
 	if not check(manager.habitat_species(1,3,false)=="" and manager.habitat_species(1,4,false)=="rabbit","less forest rabbits"):return
 	print("WOLF TERRAIN OK: one block up/down, gap ",gap)
 	quit(0)

@@ -1,4 +1,5 @@
 extends RefCounted
+const SEEDS=preload("res://world_seeds.gd")
 const TREE_LOOT=preload("res://tree_loot.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 # Solo save storage. No LAN paths or profile selection are changed here.
@@ -13,15 +14,17 @@ static func whole(value: Variant,lo: int,hi: int) -> bool:
 static func valid_xyz(row: Array,start: int=0) -> bool:
 	return row.size()>=start+3 and whole(row[start],-100000,99999) and whole(row[start+1],-100000,100000) and whole(row[start+2],-100000,99999)
 
-static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1) -> bool:
+static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary: return false
 	if not TREE_LOOT.valid_rows(data.get("sapling_sites",[])): return false
 	if not whole(data.get("rabbit_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.
-	if terrain_generation not in [1,2] or not whole(data.get("terrain_generation",1),1,2) or int(data.get("terrain_generation",1))!=terrain_generation: return false
-	if biomes and terrain_generation!=1: return false
-	if biomes:
+	if terrain_generation not in [1,2,5] or not whole(data.get("terrain_generation",1),1,5) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation==5:
+		if not biomes or not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed or data.get("world_profile")!="unified-v1":return false
+	elif biomes and terrain_generation!=1: return false
+	elif biomes:
 		if data.get("world_profile","")!="biomes-v1": return false
 	elif data.has("world_profile") and data["world_profile"]!="classic-v1": return false
 	# The original soloplayer format already had these two essential fields.
@@ -86,14 +89,14 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1) -> 
 		if FURNACE_QUEUE.from_save(row[3]).is_empty(): return false
 	return true
 
-static func read_valid(path: String,biomes: bool,terrain_generation: int=1) -> Dictionary:
+static func read_valid(path: String,biomes: bool,terrain_generation: int=1,seed:int=0) -> Dictionary:
 	if not FileAccess.file_exists(path): return {}
 	var file:=FileAccess.open(path,FileAccess.READ)
 	if file==null or file.get_length()>MAX_FILE_BYTES: return {}
 	var parser:=JSON.new()
 	if parser.parse(file.get_as_text())!=OK: return {}
 	var data: Variant=parser.data
-	if not valid_data(data,biomes,terrain_generation): return {}
+	if not valid_data(data,biomes,terrain_generation,seed): return {}
 	return data
 
 static func staged_paths(path: String) -> Array[String]:
@@ -106,20 +109,20 @@ static func staged_paths(path: String) -> Array[String]:
 	result.sort_custom(func(a: String,b: String): return FileAccess.get_modified_time(a)>FileAccess.get_modified_time(b))
 	return result
 
-static func recover(path: String,biomes: bool,terrain_generation: int=1) -> Dictionary:
+static func recover(path: String,biomes: bool,terrain_generation: int=1,seed:int=0) -> Dictionary:
 	var candidates: Array[String]=[path,path+".bak",path+".tmp"]
 	candidates.append_array(staged_paths(path))
 	var exists:=false
 	for candidate: String in candidates:
 		if not FileAccess.file_exists(candidate): continue
 		exists=true
-		var data:=read_valid(candidate,biomes,terrain_generation)
+		var data:=read_valid(candidate,biomes,terrain_generation,seed)
 		if not data.is_empty(): return {"ok":true,"exists":true,"data":data,"source":candidate}
 	return {"ok":not exists,"exists":exists}
 
-static func write_atomic(path: String,data: Dictionary,biomes: bool,terrain_generation: int=1) -> bool:
-	if not valid_data(data,biomes,terrain_generation): return false
-	var existing:=recover(path,biomes,terrain_generation)
+static func write_atomic(path: String,data: Dictionary,biomes: bool,terrain_generation: int=1,seed:int=0) -> bool:
+	if not valid_data(data,biomes,terrain_generation,seed): return false
+	var existing:=recover(path,biomes,terrain_generation,seed)
 	# Never replace an existing unreadable world when no recoverable copy exists.
 	if not bool(existing.get("ok",false)): return false
 	var staged:=path+".tmp-"+str(OS.get_process_id())+"-"+str(Time.get_ticks_usec())
@@ -129,11 +132,11 @@ static func write_atomic(path: String,data: Dictionary,biomes: bool,terrain_gene
 	file.flush()
 	var ok:=file.get_error()==OK
 	file.close()
-	if not ok or read_valid(staged,biomes,terrain_generation).is_empty(): return false
+	if not ok or read_valid(staged,biomes,terrain_generation,seed).is_empty(): return false
 	var final_path:=ProjectSettings.globalize_path(path)
 	var backup:=ProjectSettings.globalize_path(path+".bak")
 	if FileAccess.file_exists(path):
-		if not read_valid(path,biomes,terrain_generation).is_empty():
+		if not read_valid(path,biomes,terrain_generation,seed).is_empty():
 			if FileAccess.file_exists(path+".bak") and DirAccess.remove_absolute(backup)!=OK: return false
 			if DirAccess.rename_absolute(final_path,backup)!=OK: return false
 		else:

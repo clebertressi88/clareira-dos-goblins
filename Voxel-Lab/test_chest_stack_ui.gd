@@ -105,9 +105,9 @@ func solo() -> void:
 	game.refresh_storage_panel()
 	await settle()
 	await right_click(game.chest_inventory_buttons[game.ITEM_WOOD_PICK])
-	check(game.equipment_items(game.ITEM_WOOD_PICK)==[22] and game.chest_contents[cell][game.ITEM_WOOD_PICK]==[2,[12,7]],"half durable stack preserves individual wear")
+	check(game.equipment_items(game.ITEM_WOOD_PICK)==[7,22] and game.chest_contents[cell][game.ITEM_WOOD_PICK]==[1,[12]],"one durable per slot preserves individual wear")
 	await right_click(chest_tile(game.ITEM_WOOD_PICK),true)
-	check(game.equipment_items(game.ITEM_WOOD_PICK)==[22,12,7],"withdraw durable stack exact")
+	check(game.equipment_items(game.ITEM_WOOD_PICK)==[7,22,12],"withdraw durable item exact")
 	game.equipment_items(game.ITEM_WOOD_PICK).clear()
 	for i in range(64): game.grant_tool(game.ITEM_WOOD_PICK,12)
 	game.grant_tool(game.ITEM_WOOD_PICK,3)
@@ -116,8 +116,12 @@ func solo() -> void:
 	await settle()
 	await right_click(chest_tile(game.ITEM_WOOD_PICK,64),true)
 	check(game.equipment_items(game.ITEM_WOOD_PICK)==[3] and amount(game.ITEM_WOOD_PICK)==64 and game.chest_contents[cell][game.ITEM_WOOD_PICK][1].count(12)==64,"durable second stack keeps selected wear")
+	var durable_room:int=game.inventory_room(game.ITEM_WOOD_PICK)
 	await right_click(chest_tile(game.ITEM_WOOD_PICK),true)
-	check(game.equipment_items(game.ITEM_WOOD_PICK).size()==65 and game.equipment_items(game.ITEM_WOOD_PICK).count(12)==64,"durable first stack recovered exactly")
+	check(game.equipment_items(game.ITEM_WOOD_PICK).size()==1+durable_room and game.equipment_items(game.ITEM_WOOD_PICK).count(12)==durable_room and amount(game.ITEM_WOOD_PICK)==64-durable_room,"durable partial withdrawal preserves uncollected wear")
+	# Reset synthetic fixture for existing chest overflow test.
+	game.equipment_items(game.ITEM_WOOD_PICK).clear()
+	game.chest_contents.erase(cell)
 	# Simulate a recovered overflow save, no deposit allowed until withdrawn.
 	var stored: Dictionary={}
 	for kind: int in game.inventory_kinds():

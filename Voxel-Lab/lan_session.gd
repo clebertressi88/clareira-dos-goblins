@@ -1,5 +1,6 @@
 extends Node
 # Private, host-authoritative LAN for eight players (host + seven guests). No UPnP, relay or solo save access.
+const SEEDS=preload("res://world_seeds.gd")
 const STORE = preload("res://lan_store.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 const SUFFOCATION=preload("res://suffocation.gd")
@@ -7,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 20
+const PROTOCOL := 21
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -128,7 +129,7 @@ static func local_addresses() -> PackedStringArray:
 		if private_address(address) and not address.begins_with("127."): result.append(address)
 	return result
 
-func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host_save: String=HOST_SAVE, device_save: String=DEVICE_SAVE,nickname: String="",map_generation: int=1) -> bool:
+func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host_save: String=HOST_SAVE, device_save: String=DEVICE_SAVE,nickname: String="",map_generation: int=1,map_seed:int=0) -> bool:
 	game=world
 	hosting=host
 	pvp=allow_pvp if host else false
@@ -142,19 +143,19 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE):
+		if map_generation not in [1,2,3,4,5] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation==5 and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true))) or (map_generation!=5 and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
-		var recovered:=STORE.load_recovery(world_path,false,map_generation)
+		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
 		if not bool(recovered.get("ok",false)):
 			status="LAN: arquivo do mundo inválido; cópias preservadas. Não foi sobrescrito."
 			return false
 		# Host generation is fixed before any host save edits or restored position.
-		if not _prepare_world_generation(map_generation):
+		if not _prepare_world_generation(map_generation,map_seed):
 			status="LAN: geração incompatível com o terreno selecionado."
 			return false
 		terrain_generation=map_generation
-		terrain_seed=BIOME_V4.SEED if map_generation==4 else 0
+		terrain_seed=BIOME_V4.SEED if map_generation==4 else map_seed
 		terrain_descriptor_received=true
 		if bool(recovered.get("exists",false)):
 			var data: Dictionary=recovered["data"]
@@ -248,9 +249,11 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: conectando a %s:%d" % [address,PORT]
 	return true
 
-func _prepare_world_generation(value: int) -> bool:
-	if value not in [1,2,3,4]: return false
-	if game.has_method("lan_prepare_generation"): return bool(game.call("lan_prepare_generation",value))
+func _prepare_world_generation(value: int,seed:int=0) -> bool:
+	if value not in [1,2,3,4,5]: return false
+	if game.has_method("lan_prepare_generation"):
+		if value==5:return bool(game.call("lan_prepare_generation",value,seed))
+		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
 
@@ -307,8 +310,8 @@ func save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation==4: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation):
+	if terrain_generation in [4,5]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation==5 else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -533,7 +536,7 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4] or seed!=(BIOME_V4.SEED if value==4 else 0) or not STORE.valid_token(id) or not _prepare_world_generation(value):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5] or (not SEEDS.valid(seed) if value==5 else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value==5 else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -567,7 +570,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -1139,11 +1142,12 @@ func _rate_limit(id: int) -> bool:
 	last_actions[id]=now
 	return true
 
-func _stock_add(id: int,kind: int,delta: int) -> bool:
+func _stock_add(id: int,kind: int,delta: int,legacy_refund:bool=false) -> bool:
 	if not inventories.has(id) or kind not in ITEMS or kind in STORE.TOOL_IDS: return false
 	var inventory: Dictionary=inventories[id]
 	var next:=int(inventory.get(kind,0))+delta
 	if next<0 or next>STORE.MAX_STOCK: return false
+	if delta>0 and not legacy_refund and delta>STORE.inventory_room(inventory,kind):return false
 	if next==0: inventory.erase(kind)
 	else: inventory[kind]=next
 	inventories[id]=inventory
@@ -1208,7 +1212,7 @@ func _mining_feedback(serial:int,status:String,remaining:int) -> void:
 	mining_local_feedback={"serial":serial,"status":status,"ready_at":Time.get_ticks_msec()+clampi(remaining,0,6000)}
 
 func request_mining_begin(cell: Vector3i,kind: int) -> int:
-	if not ready_for_play:return 0
+	if not ready_for_play or kind in [16,23]:return 0
 	mining_request_serial+=1
 	var serial:=mining_request_serial
 	mining_local_feedback={"serial":serial,"status":"pending","ready_at":0}
@@ -1221,7 +1225,12 @@ func request_mining_begin(cell: Vector3i,kind: int) -> int:
 func _mine_begin_request(cell: Vector3i,tool: int,serial:int) -> void:
 	if multiplayer.is_server(): _mining_begin(multiplayer.get_remote_sender_id(),cell,tool,serial)
 
+func _mining_sword_equipped(id:int)->bool:
+	var held:=int(game.selected_material()) if id==1 and game.has_method("selected_material") else _held_item_kind(id)
+	return held in [16,23]
+
 func _valid_mining_tool(id: int,tool: int) -> bool:
+	if _mining_sword_equipped(id):return false
 	if tool==0:return true
 	if tool not in STORE.MINING_TOOL_IDS or int(inventories.get(id,{}).get(tool,0))<=0 or not participants.has(id):return false
 	var uses: Array=STORE.tools_from_rows(profiles[participants[id]].get("tools",[])).get(tool,[])
@@ -1470,7 +1479,7 @@ func _give_ground_tool(id: int,kind: int,uses: int,amount: int) -> bool:
 	var record: Dictionary=profiles[participants[id]]
 	var tools:=STORE.tools_from_rows(record.get("tools",[]))
 	var held: Array=tools.get(kind,[])
-	if held.size()!=int(inventories[id].get(kind,0)) or held.size()+amount>STORE.MAX_TOOL_STACK: return false
+	if held.size()!=int(inventories[id].get(kind,0)) or held.size()+amount>STORE.MAX_TOOL_STACK or amount>STORE.inventory_room(inventories[id],kind): return false
 	for i in range(amount): held.append(uses)
 	tools[kind]=held
 	inventories[id][kind]=held.size()
@@ -1575,13 +1584,20 @@ func _advance_ground_drops(dt: float) -> void:
 		candidates.sort_custom(func(a: Array,b: Array): return a[2]<b[2] if is_equal_approx(float(a[1]),float(b[1])) else float(a[1])<float(b[1]))
 		for candidate: Array in candidates:
 			var peer:=int(candidate[0])
+			var take:=mini(int(record["amount"]),STORE.inventory_room(inventories[peer],int(record["kind"])))
+			if take<=0:continue
 			if int(record["kind"]) in STORE.TOOL_IDS:
-				if not _give_ground_tool(peer,int(record["kind"]),int(record["uses"]),int(record["amount"])): continue
+				if not _give_ground_tool(peer,int(record["kind"]),int(record["uses"]),take): continue
 				collected_tools[peer]=true
-			elif not _stock_add(peer,int(record["kind"]),int(record["amount"])): continue
-			ground_item_total-=int(record["amount"])
-			ground_drops.erase(id)
-			removed.append(id)
+			elif not _stock_add(peer,int(record["kind"]),take): continue
+			ground_item_total-=take
+			if take==int(record["amount"]):
+				ground_drops.erase(id)
+				removed.append(id)
+			else:
+				record["amount"]=int(record["amount"])-take
+				record["batches"]=STORE.inventory_remainder(record["batches"],take)
+				dirty[id]=true
 			collected[peer]=true
 			break
 	for peer: int in collected: _send_stock(peer)
@@ -1589,6 +1605,7 @@ func _advance_ground_drops(dt: float) -> void:
 	_publish_ground_drops(dirty.keys(),removed)
 
 func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: int=-1,mount: int=4) -> void:
+	if not placing and _mining_sword_equipped(id):return
 	if not _within_reach(id,cell) or not _rate_limit(id) or (not placing and kind in STORE.TOOL_IDS): return
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
@@ -1724,7 +1741,7 @@ func _try_trapped_rollback(id:int,cell:Vector3i,pos:Vector3,prior:Vector3,elapse
 	for peer:int in participants:
 		if participants[peer]==owner: owner_id=peer
 	if owner_id!=0:
-		if not _stock_add(owner_id,kind,1): return
+		if not _stock_add(owner_id,kind,1,true): return
 	else:
 		var inventory:=STORE.inventory_from_rows(profiles[owner]["inventory"])
 		var count:=int(inventory.get(kind,0))
@@ -2073,7 +2090,7 @@ func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount
 		if source not in group: return
 		group=[source]
 	var own:=int(inventories[id].get(kind,0))
-	var requested:=mini(own,amount) if deposit else mini(STORE.MAX_STOCK-own,amount)
+	var requested:=mini(own,amount) if deposit else mini(STORE.inventory_room(inventories[id],kind),amount)
 	var moved:=0
 	var changes:Dictionary={}
 	var new_records:=0
@@ -2137,7 +2154,7 @@ func _apply_furnace_request(id: int,cell: Vector3i,start: bool,raw: int,fuel: in
 		if int(inv.get(raw,0))<1 or (needs_fuel and int(inv.get(fuel,0))<1): return
 		if not _stock_add(id,raw,-1): return
 		if needs_fuel and not _stock_add(id,fuel,-1):
-			_stock_add(id,raw,1)
+			_stock_add(id,raw,1,true)
 			return
 		FURNACE_QUEUE.deposit(next,FURNACE_QUEUE.RAW,raw,1)
 		if needs_fuel: FURNACE_QUEUE.deposit(next,FURNACE_QUEUE.FUEL,fuel,1)
@@ -2187,7 +2204,7 @@ func _change_furnace_stack(id: int,cell: Vector3i,slot: int,deposit: bool,kind: 
 	else:
 		var item:=FURNACE_QUEUE.slot_kind(next,slot)
 		if item==0: return false
-		var moved:=FURNACE_QUEUE.withdraw(next,slot,mini(amount,STORE.MAX_STOCK-int(inv.get(item,0))))
+		var moved:=FURNACE_QUEUE.withdraw(next,slot,mini(amount,STORE.inventory_room(inv,item)))
 		if moved.y<=0 or not _stock_add(id,moved.x,moved.y): return false
 	_broadcast_furnace(cell,next)
 	_send_stock(id)
@@ -2218,7 +2235,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation==5 else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:
@@ -2487,10 +2504,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 			var per_lot:Dictionary={}
 			for kind in cells:
 				if int(kind)!=0: per_lot[int(kind)]=int(per_lot.get(int(kind),0))+1
-			var cap:=STORE.MAX_TOOL_STACK if recipe.x in STORE.TOOL_IDS else STORE.MAX_STOCK
-			batches=maxi(0,floori(float(cap-int(result.get(recipe.x,0)))/float(recipe.y)))
-			for kind: int in per_lot:
-				batches=mini(batches,floori(float(int(result.get(kind,0)))/float(per_lot[kind])))
+			batches=STORE.inventory_recipe_limit(result,per_lot,recipe.x,recipe.y)
 	var ok:=permitted and batches>=1 and (maximum or batches<=64)
 	var produced:=recipe.y*batches if ok else 0
 	if ok:
@@ -2504,6 +2518,10 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 		if ok:
 			for kind: int in needed: result[kind]=int(result.get(kind,0))-int(needed[kind])
 		if int(result.get(recipe.x,0))+produced>(STORE.MAX_TOOL_STACK if recipe.x in STORE.TOOL_IDS else STORE.MAX_STOCK): ok=false
+		if ok:
+			var trial:=result.duplicate()
+			trial[recipe.x]=int(trial.get(recipe.x,0))+produced
+			if STORE.inventory_occupied(trial)>STORE.INVENTORY_SLOTS:ok=false
 	if ok:
 		result[recipe.x]=int(result.get(recipe.x,0))+produced
 		inventories[id]=result
@@ -2608,7 +2626,10 @@ func _apply_crop(id: int,planting: bool,cell: Vector3i,seed: int=44) -> void:
 		seed=int(game.crop_kinds.get(cell,44))
 		var food:=int(STORE.CROP_FOOD[seed])
 		var inventory: Dictionary=inventories[id]
-		if int(inventory.get(seed,0))+(2 if ripe else 1)>STORE.MAX_STOCK or (ripe and int(inventory.get(food,0))>=STORE.MAX_STOCK): return
+		var trial:=inventory.duplicate()
+		trial[seed]=int(trial.get(seed,0))+(2 if ripe else 1)
+		if ripe:trial[food]=int(trial.get(food,0))+1
+		if STORE.inventory_occupied(trial)>STORE.INVENTORY_SLOTS:return
 		# Validate room for the maximum possible harvest before rolling;
 		# a failed capacity check cannot reroll a standing wheat crop.
 		_stock_add(id,seed,STORE.harvest_seed_yield(seed,ripe))

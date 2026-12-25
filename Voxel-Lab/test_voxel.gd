@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.87" or game.get_window().title!="Reino Goblin 0.1.87" or menu_title.text!="Reino Goblin 0.1.87" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.87") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.88" or game.get_window().title!="Reino Goblin 0.1.88" or menu_title.text!="Reino Goblin 0.1.88" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.88") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -826,8 +826,8 @@ func _run() -> void:
 	for id in game.get("drop_kinds").keys():
 		if int(game.get("drop_kinds")[id])==14: game.call("remove_drop",id)
 	var club_id:=int(game.get("next_apple_id"))
-	if game.call("drop_goblin_club",.20) or not game.call("drop_goblin_club",.19):
-		printerr("VOXEL FAIL: 20 percent club drop")
+	if game.call("drop_goblin_club",.10) or not game.call("drop_goblin_club",.099):
+		printerr("VOXEL FAIL: 10 percent club drop")
 		quit(1)
 		return
 	var durability:=int(game.get("drop_club_durability")[club_id])
@@ -841,7 +841,7 @@ func _run() -> void:
 		printerr("VOXEL FAIL: club pickup, swing and durability")
 		quit(1)
 		return
-	print("CLUB OK: 20% drop, worn durability, equipped damage")
+	print("CLUB OK: 10% drop, worn durability, equipped damage")
 	game.set("plank_count",6)
 	game.set("stick_count",1)
 	game.call("build_craft_grid",false)
@@ -1126,6 +1126,11 @@ func _run() -> void:
 		quit(1)
 		return
 	print("CAVERN OK: remote chambers, mineable coal and iron, bedrock preserved")
+	# Independent fixtures: store previous section inventory before exercising the next.
+	for kind:int in game.inventory_kinds():
+		if game.durable_item(kind):game.equipment_items(kind).clear()
+		elif game.stock(kind)>0:game.change_stock(kind,-game.stock(kind))
+	game.slot_items.fill(game.AIR)
 	var crop_cell:=Vector3i(2,20,2)
 	edits[crop_cell+Vector3i.DOWN]=2
 	game.set("seed_count",1)
@@ -1284,6 +1289,11 @@ func _run() -> void:
 		return
 	print("GOBLIN REFINEMENT OK: proportions, attack wind-up, water detour, alternate shore, blocked-step cooldown")
 	print("CREATURES OK: passive rabbit, hostile wolf, local population limits, hit feedback, goblin pose")
+	# Independent fixtures: store previous section inventory before exercising the next.
+	for kind:int in game.inventory_kinds():
+		if game.durable_item(kind):game.equipment_items(kind).clear()
+		elif game.stock(kind)>0:game.change_stock(kind,-game.stock(kind))
+	game.slot_items.fill(game.AIR)
 	game.set("iron_ingot_count",30)
 	game.set("stick_count",20)
 	game.set("plank_count",20)

@@ -72,18 +72,12 @@ func page_test(kind:int,capacity:int)->void:
 	var before:=stock_snapshot()
 	check(before.size()>20,"overflow fixture")
 	await geometry(kind,Vector2i(1280,720),capacity)
-	var union:Array=visible_kinds(view)
-	while not view["next"].disabled:
-		await click(view["next"])
-		for id:int in visible_kinds(view): check(id not in union,"no duplicate across pages")
-		union.append_array(visible_kinds(view))
-	check(union.size()==before.size(),"all stocked kinds accessible")
-	for id:int in before.keys(): check(id in union,"kind "+str(id))
-	var last:int=union[-1]
+	check(not view["next"].visible and not view["prev"].visible,"no player inventory navigation")
+	var last:int=before.keys()[-1]
 	view["search"].text=game.item_name(last)
 	game._station_inventory_search(view["search"].text,kind)
 	await settle()
-	check(last in visible_kinds(view) and game.station_inventory_page==0,"search all pages resets page")
+	check(last in visible_kinds(view) and game.station_inventory_page==0,"legacy hidden stock searchable")
 	view["search"].text=""
 	game._station_inventory_search("",kind)
 	await settle()
@@ -117,7 +111,7 @@ func run()->void:
 		if host:
 			for peer:int in lan.participants:
 				for kind:int in STORE.ITEMS:
-					if kind not in STORE.TOOL_IDS: lan._stock_add(peer,kind,10)
+					if kind not in STORE.TOOL_IDS: lan._stock_add(peer,kind,10,true)
 				lan._send_stock(peer)
 			for c:Vector3i in [cell,second,stove]:
 				lan._apply_block(c,game.FURNACE if c==stove else game.CHEST,0,0,0)

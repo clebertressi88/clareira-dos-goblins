@@ -2,6 +2,7 @@ extends Node3D
 
 # Lightweight runtime population. Dynamic mobs are derived, never written into terrain saves.
 const MAX_CREATURES := 4
+const MAX_RABBITS := 3 # leave one place for a wolf even before sunset
 const MAX_CORPSES := 8
 const CORPSE_SECONDS := 3.0
 const DESPAWN_RANGE := 38.0
@@ -186,24 +187,38 @@ func occupies(cell: Vector3i) -> bool:
 	return false
 
 func hurt_creature(body: Node3D,power: int,authority: bool=false) -> bool:
+	if not authority and player_hit_timer>0.0:return false
+	return _apply_creature_damage(body,power,true)
+
+# Host/solo NPC attack; not a player hit, and not callable as an RPC.
+# The same lethal transition allocates the hide once before removal.
+func hurt_creature_by_mob(id:int,power:int) -> bool:
+	if bool(game.get("lan_mode")):
+		var session:Node=game.get("lan")
+		if not is_instance_valid(session) or not bool(session.get("hosting")):return false
+	if not creatures.has(id):return false
+	return _apply_creature_damage(creatures[id]["body"],power,false)
+
+func _apply_creature_damage(body:Node3D,power:int,player_feedback:bool) -> bool:
+	if not is_instance_valid(body):return false
 	var id:=int(body.get_meta("creature_id",-1))
-	if (not authority and player_hit_timer>0.0) or not creatures.has(id) or power<=0: return false
+	if not creatures.has(id) or power<=0: return false
 	var entry: Dictionary=creatures[id]
 	# A rabbit yields exactly one hide. Allocate before the lethal state
 	# transition so a full authoritative drop pool never loses loot.
 	if entry["species"]=="rabbit" and int(entry["hp"])<=power and game.has_method("drop_rabbit_hide"):
 		if not game.call("drop_rabbit_hide",body.position): return false
 	entry["hp"]=maxi(0,int(entry["hp"])-power)
-	player_hit_timer=.45
+	if player_feedback:player_hit_timer=.45
 	entry["hurt"]=.22
 	var model: MeshInstance3D=entry["model"]
 	var mat:=model.material_override as StandardMaterial3D
 	mat.emission_enabled=true
 	mat.emission=Color("#de4e47")
 	mat.emission_energy_multiplier=.65
-	game.set("hit_text",target_name(body))
+	if player_feedback:game.set("hit_text",target_name(body))
 	if int(entry["hp"])==0:
-		game.set("hit_text","Coelho derrotado!" if entry["species"]=="rabbit" else "Lobo derrotado!")
+		if player_feedback:game.set("hit_text","Coelho derrotado!" if entry["species"]=="rabbit" else "Lobo derrotado!")
 		remove_creature(id,true)
 	return true
 
@@ -228,6 +243,11 @@ func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
 	if creatures.size()>=MAX_CREATURES: return
 	var loaded: Dictionary=game.get("chunks")
 	var night:=float(game.get("day_clock"))>=1200.0
+	var rabbits:=0
+	var wolves:=0
+	for entry:Dictionary in creatures.values():
+		if entry["species"]=="wolf": wolves+=1
+		else: rabbits+=1
 	var candidates: Array[Vector2i]=[]
 	for dx in range(-2,3):
 		for dz in range(-2,3):
@@ -235,6 +255,9 @@ func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
 			if key==current or not loaded.has(key) or sector_members.has(key) or respawn_at.has(key): continue
 			candidates.append(key)
 	candidates.sort_custom(func(a: Vector2i,b: Vector2i): return a.distance_squared_to(current)<b.distance_squared_to(current))
+	var rabbit_site:=Vector3.INF
+	var wolf_site:=Vector3.INF
+	var wolf_priority:=-1
 	for key: Vector2i in candidates:
 		var pos:=dry_spawn(key)
 		if not pos.is_finite(): continue
@@ -245,15 +268,32 @@ func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
 			if target.distance_to(pos)<6.0: occupied=true
 		if occupied: continue
 		var biome:int=game.call("biome_at",floori(pos.x),floori(pos.z))
-		var species:=habitat_species(biome,absi(hash(key)),night)
-		if species.is_empty(): continue
-		if create_creature(species,pos)!=null: break
+		# A region isn't permanently locked into one species by its initial
+		# hash. Change the deterministic roll slowly so a wolf can eventually
+		# occupy nearby valid terrain during daylight as well as at night.
+		var salt:=absi(hash(Vector3i(key.x,key.y,floori(clock/10.0))))
+		var species:=habitat_species(biome,salt,night)
+		if species=="rabbit" and rabbits<MAX_RABBITS and not rabbit_site.is_finite(): rabbit_site=pos
+		if species=="wolf" and wolves<(2 if night else 1):
+			var habitat_priority:=2 if biome in [1,2,4] else 1
+			if habitat_priority>wolf_priority:
+				wolf_priority=habitat_priority
+				wolf_site=pos
+	# Once an eligible roll exists, prefer a missing wolf rather than
+	# letting rabbits monopolize every suitable sector. Existing animals
+	# are never removed merely to change species at dusk or dawn.
+	if wolf_site.is_finite() and (wolves==0 or not rabbit_site.is_finite()):
+		create_creature("wolf",wolf_site)
+	elif rabbit_site.is_finite():
+		create_creature("rabbit",rabbit_site)
 
-# Keep the same global cap. Planícies are the preferred rabbit habitat;
-# forests and rocky/snowy biomes are less populated, deserts have neither.
+# Plains still favour rabbits. Wolves occur by day at lower probability
+# than by night (particularly in forests, hills and snowy regions).
 func habitat_species(biome:int,salt:int,night:bool)->String:
 	if biome==3: return ""
-	if night and (salt%3==0 if biome in [1,2,4] else salt%6==0): return "wolf"
+	var wolf_divisor:=3 if biome in [1,2,4] else 6
+	if not night: wolf_divisor=9 if biome in [1,2,4] else 17
+	if salt%wolf_divisor==0: return "wolf"
 	if biome==0 or (biome==1 and salt%2==0) or (biome in [2,4] and salt%5==0): return "rabbit"
 	return ""
 
@@ -309,6 +349,11 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		var species: String=entry["species"]
 		var hostile:=species=="wolf" and distance<12.0
 		var fleeing:=species=="rabbit" and distance<5.0
+		var predator:Vector3=game.call("goblin_predator_position",id) if species=="rabbit" else Vector3.INF
+		if predator.is_finite() and predator.distance_to(body.position)<5.0 and predator.distance_to(body.position)<distance:
+			fleeing=true
+			to_player=predator-body.position
+			to_player.y=0.0
 		var direction: Vector3=entry["direction"]
 		if hostile: direction=to_player.normalized()
 		elif fleeing: direction=-to_player.normalized()

@@ -29,8 +29,8 @@ static func turn(p:Vector2i,rot:int)->Vector2i:
 		2: return -p
 		3: return Vector2i(p.y,-p.x)
 		_: return p
-static func roll(region:Vector2i,salt:int,limit:int)->int:
-	return posmod(hash(Vector3i(region.x,region.y,salt)),limit)
+static func roll(region:Vector2i,salt:int,limit:int,seed:int=0)->int:
+	return posmod(hash(Vector3i(region.x,region.y,salt if seed==0 else salt^seed)),limit)
 static func ground(p:Vector2i,height:Callable,wet:Callable)->int:
 	if absi(p.x)>=WORLD_EDGE-2 or absi(p.y)>=WORLD_EDGE-2 or bool(wet.call(p)):return -999
 	return int(height.call(p.x,p.y))
@@ -151,26 +151,30 @@ static func emit_house(h:Dictionary,blocks:Dictionary)->void:
 				for y in range(floor_y+4,roof_y):blocks[cell(p,y)]=WOOD if side==0 else PLANKS
 	# Open, two-block-tall doorway; no stateful door/chest/loot generated.
 
-static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Callable,stable_climate:Callable=Callable())->Dictionary:
+static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Callable,stable_climate:Callable=Callable(),seed:int=0)->Dictionary:
 	# One opportunity per region, with gaps; minimum inter-region center spacing
 	# is at least 65 blocks even when neighboring candidates jitter toward one another.
-	if roll(region,9461,4)==0:return {}
+	# New seeded worlds have rare, clustered settlements: 3/20 eligible
+	# regions instead of the legacy 3/4 (80% fewer opportunities).
+	if seed==0:
+		if roll(region,9461,4)==0:return {}
+	elif roll(region,9461,20,seed)>=3:return {}
 	var origin:=region*REGION_SIZE
 	for attempt in range(MAX_ATTEMPTS):
-		var center:=origin+Vector2i(REGION_MARGIN+roll(region,100+attempt*7,REGION_SIZE-2*REGION_MARGIN),REGION_MARGIN+roll(region,103+attempt*7,REGION_SIZE-2*REGION_MARGIN))
+		var center:=origin+Vector2i(REGION_MARGIN+roll(region,100+attempt*7,REGION_SIZE-2*REGION_MARGIN,seed),REGION_MARGIN+roll(region,103+attempt*7,REGION_SIZE-2*REGION_MARGIN,seed))
 		if absi(center.x)<48 and absi(center.y)<48:continue
 		var center_biome:=int(biome.call(center.x,center.y))
 		if stable_climate.is_valid() and not bool(stable_climate.call(center.x,center.y)):continue
-		var rot:=roll(region,710+attempt,4)
-		var count:=4+roll(region,792,2)
+		var rot:=roll(region,710+attempt,4,seed)
+		var count:=4+roll(region,792,2,seed)
 		var houses:Array=[]
 		var occupied:Dictionary={}
 		var valid:=true
-		var variety:=roll(region,880,3)
+		var variety:=roll(region,880,3,seed)
 		for i in range(count):
 			var offset:=BASE_OFFSETS[i]
 			if i<4:
-				offset+=Vector2i(roll(region,1200+attempt*31+i*2,3)-1,roll(region,1201+attempt*31+i*2,3)-1)
+				offset+=Vector2i(roll(region,1200+attempt*31+i*2,3,seed)-1,roll(region,1201+attempt*31+i*2,3,seed)-1)
 			var home_center:=center+turn(offset,rot)
 			if stable_climate.is_valid() and (not bool(stable_climate.call(home_center.x,home_center.y)) or int(biome.call(home_center.x,home_center.y))!=center_biome):
 				valid=false

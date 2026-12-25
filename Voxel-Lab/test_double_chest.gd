@@ -44,8 +44,13 @@ func run()->void:
 		check(game.chest_item_buttons.size()==56,"56 visual slots")
 		check(game.open_chest_cells.has(a) and game.open_chest_cells.has(b),"both lids open")
 		check(game.dig_structure(a,30)==0 and game.dig_structure(b,30)==0,"occupied pair cannot break")
-		for i in range(56): check(game.chest_transfer(b,5,false,64)==64,"withdraw from either half")
-		check(total()==0 and game.stock(5)==3585,"exact conservation")
+		var room:int=game.inventory_room(5)
+		for i in range(ceili(float(room)/64.0)):
+			check(game.chest_transfer(b,5,false,64)>0,"withdraw from either half")
+		check(game.chest_transfer(b,5,false,64)==0 and total()+game.stock(5)==3585 and game.inventory_occupied()==20,"backpack cap and exact conservation")
+		# Reset the test fixture only, after conserving all 3585 items.
+		game.chest_contents.erase(a);game.chest_contents.erase(b)
+		game.change_stock(5,-game.stock(5))
 		game.set_inventory(false)
 		game.open_storage(c,30)
 		await process_frame
@@ -74,7 +79,7 @@ func run()->void:
 	if host:
 		var guest_id:int=lan.participants.keys().filter(func(id):return id!=1)[0]
 		lan._stock_add(1,30,4)
-		lan._stock_add(1,5,3585)
+		lan._stock_add(1,5,3585,true)
 		lan._send_stock(1)
 		for p in [a,b,c]:
 			game.player.position=Vector3(p)+Vector3(.5,0,-1.5)
@@ -102,10 +107,18 @@ func run()->void:
 		lan._apply_request(1,false,a,0)
 		check(game.block_at(a)==30,"filled pair cannot break")
 		# Drain with one authoritative request per stack, then place 71 and race a 64 stack.
-		for i in range(56):
+		var room:int=game.inventory_room(5)
+		for i in range(ceili(float(room)/64.0)):
 			await create_timer(.09).timeout
 			lan.request_chest_transfer(a,5,false,64)
-		check(total()==0 and game.stock(5)==3585,"drain conserves")
+		check(total()+game.stock(5)==3585 and game.inventory_occupied()==20,"partial drain conserves; fixed backpack cap")
+		# Reset only this synthetic fixture after conservation assertion.
+		lan._chest_sync(a,[]);lan._chest_sync(b,[])
+		for peer:int in lan.participants:
+			if peer!=1:
+				lan._chest_sync.rpc_id(peer,a,[])
+				lan._chest_sync.rpc_id(peer,b,[])
+		lan._stock_add(1,5,71-game.stock(5));lan._send_stock(1)
 		await create_timer(.14).timeout
 		lan.request_chest_transfer(b,5,true,64)
 		await create_timer(.14).timeout
@@ -117,7 +130,7 @@ func run()->void:
 		lan.request_chest_transfer(a,5,false,64)
 		check(await until(func(): return seen("guest-done")),"guest withdrew")
 		var sum:int=total()+game.stock(5)+int(lan.inventories[guest_id].get(5,0))
-		check(sum==3585,"race total conservation")
+		check(sum==71,"race total conservation")
 		# Prepare a mixed save across physical halves directly through authoritative state sync.
 		lan._chest_sync(a,[[5,64]])
 		lan._chest_sync(b,[[5,7]])

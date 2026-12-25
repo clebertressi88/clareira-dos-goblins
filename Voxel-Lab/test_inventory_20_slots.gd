@@ -59,37 +59,26 @@ func layout_test()->void:
 	check(before.size()>20,"overflow inventory fixture")
 	await geometry(Vector2i(1280,720))
 	var first:=visible_kinds()
-	check(first.size()==20 and not game.inventory_next_page.disabled and game.inventory_prev_page.disabled,"first page exact 20")
-	await click(game.inventory_next_page)
-	var second:=visible_kinds()
-	check(not second.is_empty() and not game.inventory_prev_page.disabled,"actual next button")
-	for kind:int in second: check(kind not in first,"no duplicate visible across pages")
+	check(first.size()==20 and not game.inventory_next_page.visible and not game.inventory_prev_page.visible,"fixed 20 and no navigation")
 	var expected:=before.keys()
-	var union:Array=first+second
-	while not game.inventory_next_page.disabled:
-		await click(game.inventory_next_page)
-		union.append_array(visible_kinds())
-	check(union.size()==expected.size(),"all types paginated")
-	for kind:int in expected:check(kind in union,"every stock type accessible")
-	var last_kind:int=union[-1]
+	var last_kind:int=expected[-1]
 	game.inventory_search.text=game.item_name(last_kind)
 	game._inventory_search_changed(game.inventory_search.text)
 	await process_frame;await process_frame
-	check(game.inventory_page==0 and last_kind in visible_kinds(),"search scans whole inventory and resets page")
-	game.inventory_search.text=""
-	game._inventory_search_changed("")
-	await process_frame;await process_frame
-	await click(game.inventory_next_page)
+	check(game.inventory_page==0 and last_kind in visible_kinds(),"legacy hidden stock recoverable via search")
 	var target:Control=game.inventory_items.get_child(0)
 	var target_kind:int=target.get_child(0).inventory_id
 	game.slot_items[0]=game.ITEM_IRON_WATER_BUCKET # zero stock, valid LAN slot id
 	await click(target,MOUSE_BUTTON_RIGHT,true)
-	check(game.slot_items[0]==target_kind,"Shift+right on page 2 goes to hotbar")
+	check(game.slot_items[0]==target_kind,"Shift+right from old excess searchable stock")
 	check(game.stock(target_kind)==before[target_kind],"shortcut does not consume stock")
+	game.inventory_search.text=""
+	game._inventory_search_changed("")
+	await process_frame;await process_frame
 	await geometry(Vector2i(800,600))
 	await geometry(Vector2i(640,480))
 	await geometry(Vector2i(1920,1080))
-	check(stock_snapshot()==before,"paging/search/scaling preserve every item")
+	check(stock_snapshot()==before,"legacy search/scaling preserve every item")
 	game.set_inventory(false)
 func run()->void:
 	root.size=Vector2i(1280,720)
@@ -109,7 +98,7 @@ func run()->void:
 	if host:
 		for id:int in lan.participants:
 			for kind:int in STORE.ITEMS:
-				if kind not in STORE.TOOL_IDS:lan._stock_add(id,kind,10)
+				if kind not in STORE.TOOL_IDS:lan._stock_add(id,kind,10,true)
 			lan._send_stock(id)
 		await layout_test()
 		check(await until(func():return FileAccess.file_exists("res://.godot/inv20-"+lan.world_id)),"guest complete")

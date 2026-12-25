@@ -10,8 +10,9 @@ const DIRECTIONS:= [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]
 static func tile_at(x: int,z: int) -> Vector2i:
 	return Vector2i(floori(float(x)/float(STRIDE)),floori(float(z)/float(STRIDE)))
 
-static func noise01(cell: Vector2i,salt: Vector2i) -> float:
-	return float(posmod(hash(cell+salt),100003))/100002.0
+static func noise01(cell: Vector2i,salt: Vector2i,seed:int=0) -> float:
+	var value:=hash(cell+salt) if seed==0 else hash(Vector3i(cell.x+salt.x,cell.y+salt.y,seed))
+	return float(posmod(value,100003))/100002.0
 
 static func forbidden(tile: Vector2i) -> bool:
 	# Four cells straddle the untouched legacy spawn square [-32,32).
@@ -24,7 +25,7 @@ static func is_ring(tile: Vector2i) -> bool:
 	var d:=core_distance(tile)
 	return maxi(d.x,d.y)==1
 
-static func parent_of(tile: Vector2i) -> Vector2i:
+static func parent_of(tile: Vector2i,seed:int=0) -> Vector2i:
 	# Every outer cell has an edge toward the safe outer ring. The Manhattan
 	# distance to the protected four cells decreases at every parent step, so
 	# no isolated maze component can be generated.
@@ -34,50 +35,50 @@ static func parent_of(tile: Vector2i) -> Vector2i:
 	var toward_z:=Vector2i(0,1 if tile.y<-1 else -1)
 	if d.x==0: return tile+toward_z
 	if d.y==0: return tile+toward_x
-	return tile+(toward_x if noise01(tile,Vector2i(1147,-631))<.5 else toward_z)
+	return tile+(toward_x if noise01(tile,Vector2i(1147,-631),seed)<.5 else toward_z)
 
-static func edge_enabled(a: Vector2i,b: Vector2i) -> bool:
+static func edge_enabled(a: Vector2i,b: Vector2i,seed:int=0) -> bool:
 	var delta:=b-a
 	if absi(delta.x)+absi(delta.y)!=1 or forbidden(a) or forbidden(b): return false
 	# Connect the safe ring around spawn, then the radial branching tree.
 	if is_ring(a) and is_ring(b): return true
-	if parent_of(a)==b or parent_of(b)==a: return true
+	if parent_of(a,seed)==b or parent_of(b,seed)==a: return true
 	# A few optional loops create alternate routes and irregular junctions;
 	# most other potential edges remain solid rock.
 	var first:=a if delta.x+delta.y>0 else b
 	var axis:=0 if delta.x!=0 else 1
-	return noise01(first,Vector2i(8761+axis*91,-2913-axis*103))<.07
+	return noise01(first,Vector2i(8761+axis*91,-2913-axis*103),seed)<.07
 
-static func node_center(tile: Vector2i) -> Vector2:
+static func node_center(tile: Vector2i,seed:int=0) -> Vector2:
 	# The node of each spatial cell is uniquely displaced by up to six blocks.
 	# Neighbor spacing varies from 20 to 44, never a regular 32-block labyrinth.
-	var jitter:=Vector2(roundf(12.0*noise01(tile,Vector2i(3173,-1821))-6.0),roundf(12.0*noise01(tile,Vector2i(-7087,3389))-6.0))
+	var jitter:=Vector2(roundf(12.0*noise01(tile,Vector2i(3173,-1821),seed)-6.0),roundf(12.0*noise01(tile,Vector2i(-7087,3389),seed)-6.0))
 	return Vector2(tile*STRIDE+Vector2i(STRIDE/2,STRIDE/2))+jitter
 
-static func edge_descriptor(a: Vector2i,b: Vector2i) -> Dictionary:
+static func edge_descriptor(a: Vector2i,b: Vector2i,seed:int=0) -> Dictionary:
 	var d:=b-a
 	var first:=a if d.x+d.y>0 else b
 	var second:=b if d.x+d.y>0 else a
 	var axis:=0 if d.x!=0 else 1
-	var phase:=TAU*noise01(first,Vector2i(377+axis*109,9937-axis*281))
-	var bend: float=5.15+.50*noise01(first,Vector2i(2179+axis*31,-8831))
-	if noise01(first,Vector2i(-9359+axis*173,1267))<.5: bend=-bend
-	return {"a":node_center(first),"b":node_center(second),"axis":axis,"phase":phase,"bend":bend}
+	var phase:=TAU*noise01(first,Vector2i(377+axis*109,9937-axis*281),seed)
+	var bend: float=5.15+.50*noise01(first,Vector2i(2179+axis*31,-8831),seed)
+	if noise01(first,Vector2i(-9359+axis*173,1267),seed)<.5: bend=-bend
+	return {"a":node_center(first,seed),"b":node_center(second,seed),"axis":axis,"phase":phase,"bend":bend}
 
-static func describe_tile(tile: Vector2i) -> Dictionary:
+static func describe_tile(tile: Vector2i,seed:int=0) -> Dictionary:
 	if forbidden(tile): return {"edges":[],"degree":0}
 	var edges: Array[Dictionary]=[]
 	for d: Vector2i in DIRECTIONS:
 		var neighbor:=tile+d
-		if edge_enabled(tile,neighbor): edges.append(edge_descriptor(tile,neighbor))
+		if edge_enabled(tile,neighbor,seed): edges.append(edge_descriptor(tile,neighbor,seed))
 	var degree:=edges.size()
-	var phase:=TAU*noise01(tile,Vector2i(-1837,18733))
+	var phase:=TAU*noise01(tile,Vector2i(-1837,18733),seed)
 	# A leaf node is a compact blind pocket. Some bends have small alcoves;
 	# multiple incoming paths can open slightly bigger, still bounded chambers.
 	var base_radius:=3.1 if degree==1 else (3.65 if degree==2 else 4.65)
-	var rx:=base_radius+noise01(tile,Vector2i(17431,331))*2.0
-	var rz:=base_radius+noise01(tile,Vector2i(821,-21413))*1.9
-	return {"center":node_center(tile),"edges":edges,"degree":degree,"phase":phase,"rx":rx,"rz":rz}
+	var rx:=base_radius+noise01(tile,Vector2i(17431,331),seed)*2.0
+	var rz:=base_radius+noise01(tile,Vector2i(821,-21413),seed)*1.9
+	return {"center":node_center(tile,seed),"edges":edges,"degree":degree,"phase":phase,"rx":rx,"rz":rz}
 
 static func span_bits(bottom: int,ceiling: int,max_ceiling: int) -> int:
 	var high:=mini(ceiling,max_ceiling)
@@ -85,9 +86,12 @@ static func span_bits(bottom: int,ceiling: int,max_ceiling: int) -> int:
 	if high<low: return 0
 	return ((1<<(high-low+1))-1)<<(low-MIN_AIR_Y)
 
-static func floor_at(x: int,z: int) -> int:
+static func floor_at(x: int,z: int,seed:int=0) -> int:
 	# Shared smooth floor field across intersecting features. No >1-block cliff
 	# at junctions, with irregular one-step terraces visible inside the cave.
+	if seed!=0:
+		x+=posmod(seed,257)
+		z+=posmod(seed>>8,257)
 	return -10+roundi(.70*sin(float(x)*.107+float(z)*.053)+.30*cos(float(x)*.074-float(z)*.19))
 
 static func edge_mask(x: int,z: int,roof_limit: int,floor_y: int,edge: Dictionary) -> int:
@@ -132,23 +136,23 @@ static func chamber_mask(x: int,z: int,roof_limit: int,floor_y: int,tile: Dictio
 	var headroom:=clampi(roundi(height-2.5*edge+.8*sin(float(x)*.17+float(z)*.23+phase)),2,6)
 	return span_bits(floor_y,floor_y+headroom-1,roof_limit)
 
-static func column_mask_for_tile(x: int,z: int,top: int,tile: Dictionary) -> int:
+static func column_mask_for_tile(x: int,z: int,top: int,tile: Dictionary,seed:int=0) -> int:
 	if absi(x)<32 and absi(z)<32: return 0
 	var roof_limit:=mini(MAX_AIR_Y,top-4)
 	if roof_limit<MIN_AIR_Y+1 or int(tile["degree"])==0: return 0
-	var floor_y:=floor_at(x,z)
+	var floor_y:=floor_at(x,z,seed)
 	var result:=chamber_mask(x,z,roof_limit,floor_y,tile)
 	for edge: Dictionary in tile["edges"]: result|=edge_mask(x,z,roof_limit,floor_y,edge)
 	return result
 
-static func column_mask(x: int,z: int,top: int) -> int:
-	return column_mask_for_tile(x,z,top,describe_tile(tile_at(x,z)))
+static func column_mask(x: int,z: int,top: int,seed:int=0) -> int:
+	return column_mask_for_tile(x,z,top,describe_tile(tile_at(x,z),seed),seed)
 
 static func contains(mask: int,y: int) -> bool:
 	if y<MIN_AIR_Y or y>MAX_AIR_Y: return false
 	return (mask&(1<<(y-MIN_AIR_Y)))!=0
 
-static func keep_ore(seam: Vector3i) -> bool:
+static func keep_ore(seam: Vector3i,seed:int=0) -> bool:
 	# One in five of the old mineral veins becomes ordinary stone. Gate the whole
 	# vein, not individual ore blocks, and preserve coal/iron/biome thresholds.
-	return posmod(hash(seam+Vector3i(13429,-7919,27631)),5)!=0
+	return posmod(hash(seam+Vector3i(13429,-7919,27631)) if seed==0 else hash(seam+Vector3i(posmod(seed,100003),posmod(seed>>8,100003),posmod(seed>>16,100003))),5)!=0

@@ -278,6 +278,19 @@ jobs:
           if ($creatures -notmatch 'CREATURE DRIVE OK') { throw 'Teste de comportamento das criaturas nao passou.' }
           $wolves = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_terrain.gd' (Join-Path $testRoot 'wolf-terrain')
           if ($wolves -notmatch 'WOLF TERRAIN OK') { throw 'Teste de terreno dos lobos nao passou.' }
+          $wolves = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_population.gd' (Join-Path $testRoot 'wolf-population')
+          if ($wolves -notmatch 'WOLF POPULATION OK') { throw 'Teste de populacao dos lobos nao passou.' }
+          $goblinWater = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_water.gd' (Join-Path $testRoot 'goblin-water')
+          if ($goblinWater -notmatch 'GOBLIN WATER OK') { throw 'Teste de nado do goblin nao passou.' }
+          $ecology = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_ecology.gd' (Join-Path $testRoot 'goblin-ecology')
+          if ($ecology -notmatch 'GOBLIN ECOLOGY OK') { throw 'Teste da ecologia nao passou.' }
+          $sword = Run-Godot '--headless --path Voxel-Lab --script res://test_sword_mining.gd' (Join-Path $testRoot 'sword-mining-solo')
+          if ($sword -notmatch 'SWORD MINING OK SOLO') { throw 'Espada minerou em modo solo.' }
+          $sword = Run-Godot '--headless --path Voxel-Lab --script res://test_sword_mining.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'sword-mining-host')
+          if ($sword -notmatch 'SWORD MINING OK HOST') { throw 'Espada minerou no anfitriao.' }
+          $capacity = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_capacity.gd' (Join-Path $testRoot 'inventory-capacity')
+          if ($capacity -notmatch 'INVENTORY CAPACITY.*errors=0') { throw 'Limite da mochila falhou.' }
+
           $bed = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_drive.gd' (Join-Path $testRoot 'bed')
           if ($bed -notmatch 'BED DRIVE OK') { throw 'Interacao com cama falhou.' }
           $biomes = Run-Godot '--headless --path Voxel-Lab --script res://test_biome_drive.gd -- --biomas' (Join-Path $testRoot 'biomes')
@@ -752,6 +765,25 @@ jobs:
           }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_village_spawn.gd -- --lan-host-vilas 127.0.0.1' (Join-Path $testRoot 'goblin-village-spawn')
           if ($extra -notmatch 'GOBLIN VILLAGE OK') { throw 'Protecao de vilas naturais contra spawn falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_seeded_generation.gd' (Join-Path $testRoot 'seeded-generation')
+          if ($extra -notmatch 'SEEDED GENERATION OK') { throw 'Geracao unificada por semente falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_seeded_world.gd' (Join-Path $testRoot 'seeded-world-solo')
+          if ($extra -notmatch 'SEEDED WORLD SOLO OK') { throw 'Troca de mundo solo e saves isolados falharam.' }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_seeded_lan.gd -- --lan-host-seed 127.0.0.1 324553 $phase" (Join-Path $testRoot 'seeded-lan-host')
+            Start-Sleep -Seconds 6
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_seeded_lan.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'seeded-lan-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'SEEDED LAN HOST OK' -or $g -notmatch 'SEEDED LAN GUEST OK') { throw "Mundo unificado LAN $phase falhou." }
+              $hf = [regex]::Match($h,'SEEDED LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              $gf = [regex]::Match($g,'SEEDED LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value.Trim() -ne $gf.Groups[1].Value.Trim()) { throw 'Semente, terreno ou identidade divergiu na LAN.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
@@ -798,4 +830,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
+
 

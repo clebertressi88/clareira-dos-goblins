@@ -98,13 +98,15 @@ func run() -> void:
 		if not check(guest.game.stock(58)==after and guest.game.stock(59)==wheat+1,"remote duplicate harvest cannot reward again"): return
 	# Capacity check leaves crop and all stock untouched until space is available.
 	host._send_crop(cell,40.0,58)
-	host._stock_add(id,58,STORE.MAX_STOCK-1-int(host.inventories[id].get(58,0)))
+	host.inventories[id]={1:1216,58:63}
+	host.profiles[host.participants[id]]["inventory"]=STORE.inventory_rows(host.inventories[id])
 	host._send_stock(id)
 	await create_timer(.25).timeout
 	guest.request_crop(false,cell,58)
 	await create_timer(.25).timeout
-	if not check(host.game.crop_growth.has(cell) and int(host.inventories[id][58])==STORE.MAX_STOCK-1,"capacity rejection preserves crop"): return
+	if not check(host.game.crop_growth.has(cell) and int(host.inventories[id][58])==63,"capacity rejection preserves crop"): return
 	host._stock_add(id,58,-5)
+	host._stock_add(id,1,-64)
 	host._send_stock(id)
 	await create_timer(.2).timeout
 	var start:int=host.inventories[id][58]

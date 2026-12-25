@@ -1,4 +1,5 @@
 extends RefCounted
+const SEEDS=preload("res://world_seeds.gd")
 const TREE_LOOT=preload("res://tree_loot.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 # Isolated save format for the LAN host and the guest device identity.
@@ -59,6 +60,63 @@ static func chest_room(items: Dictionary,kind: int) -> int:
 	if occupied>CHEST_SLOTS: return 0
 	var partial:=posmod(chest_count(items,kind),CHEST_STACK)
 	return (CHEST_SLOTS-occupied)*CHEST_STACK+(CHEST_STACK-partial if partial>0 else 0)
+
+# Player inventory is a single physical 5×4 grid. Old saves remain
+# aggregate counts; no migration deletes or truncates legacy excess.
+const INVENTORY_SLOTS:=20
+const INVENTORY_STACK:=64
+const INVENTORY_DURABLE_IDS:=[12,13,14,16,17,18,19,20,21,22,23,50,51,52,53,54,55,63,64]
+
+static func inventory_stack_size(kind:int)->int:
+	return 1 if kind in INVENTORY_DURABLE_IDS else INVENTORY_STACK
+
+static func inventory_occupied(inv:Dictionary)->int:
+	var occupied:=0
+	for kind:int in inv:
+		occupied+=ceili(float(maxi(0,int(inv[kind])))/inventory_stack_size(kind))
+	return occupied
+
+static func inventory_room(inv:Dictionary,kind:int)->int:
+	var used:=inventory_occupied(inv)
+	if used>INVENTORY_SLOTS:return 0
+	var count:=maxi(0,int(inv.get(kind,0)))
+	var size:=inventory_stack_size(kind)
+	var partial:=posmod(count,size)
+	var room:=(INVENTORY_SLOTS-used)*size+(size-partial if partial>0 else 0)
+	return maxi(0,mini(room,(MAX_TOOL_STACK if kind in INVENTORY_DURABLE_IDS else MAX_STOCK)-count))
+
+static func inventory_recipe_fits(inv:Dictionary,needs:Dictionary,result:int,amount:int,batches:int=1)->bool:
+	if result<=0 or amount<=0 or batches<=0:return false
+	var after:=inv.duplicate()
+	for kind:int in needs:
+		var left:=int(after.get(kind,0))-int(needs[kind])*batches
+		if left<0:return false
+		after[kind]=left
+	after[result]=int(after.get(result,0))+amount*batches
+	if int(after[result])>(MAX_TOOL_STACK if result in INVENTORY_DURABLE_IDS else MAX_STOCK):return false
+	return inventory_occupied(after)<=INVENTORY_SLOTS
+
+static func inventory_recipe_limit(inv:Dictionary,needs:Dictionary,result:int,amount:int,maximum:int=1280)->int:
+	if result<=0 or amount<=0 or needs.is_empty():return 0
+	var limit:=mini(maximum,floori(float(INVENTORY_SLOTS*inventory_stack_size(result))/amount))
+	for kind:int in needs:
+		if int(needs[kind])<=0:return 0
+		limit=mini(limit,floori(float(int(inv.get(kind,0)))/int(needs[kind])))
+	# Non-monotonic near stack boundaries: a later batch can free a slot.
+	# Find the largest fitting whole transaction, never a partial recipe.
+	for count in range(limit,0,-1):
+		if inventory_recipe_fits(inv,needs,result,amount,count):return count
+	return 0
+
+# Keep the remaining drop batches and their original expiration times.
+static func inventory_remainder(batches:Array,taken:int)->Array:
+	var remaining:Array=[]
+	for batch:Array in batches:
+		var remove:=mini(taken,int(batch[0]))
+		taken-=remove
+		var count:=int(batch[0])-remove
+		if count>0:remaining.append([count,float(batch[1])])
+	return remaining
 
 # Deliberately separate chests encode 12..15; modulo 4 is the visual turn.
 static func chest_orientation_valid(turn: int) -> bool:
@@ -256,9 +314,9 @@ static func valid_profile(record: Variant) -> bool:
 		seen[int(row[0])]=true
 	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
-static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1) -> bool:
-	if terrain_generation not in [1,2,3,4]: return false
-	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4] else 0)
+static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
+	if terrain_generation not in [1,2,3,4,5] or (terrain_generation==5 and not SEEDS.valid(seed)): return false
+	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5] else 0)
 	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
 	for index: int in range(2):
 		var rows: Array=custom if index==0 else removed
@@ -268,7 +326,7 @@ static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			if seen.has(cell): return false
 			seen[cell]=true
-			if index==1 and not (cell.y==0 and (Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8 or (terrain_generation in [3,4] and BIOME_WATER.natural_source_cell(cell)))): return false
+			if index==1 and not (cell.y==0 and (Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8 or (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0)))): return false
 	return true
 
 static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
@@ -287,13 +345,14 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 		seen[p]=true
 	return true
 
-static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
+static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2,3,4] or not whole(data.get("terrain_generation",1),1,4) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation not in [1,2,3,4,5] or not whole(data.get("terrain_generation",1),1,5) or int(data.get("terrain_generation",1))!=terrain_generation: return false
 	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
 	if terrain_generation==4 and not whole(data.get("terrain_seed",null),BIOME_V4.SEED,BIOME_V4.SEED): return false
-	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation): return false
+	if terrain_generation==5 and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
+	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed): return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
 	var edits: Variant=data.get("edits",null)
@@ -432,33 +491,33 @@ static func ground_path_clear(world: Node,a: Vector3,b: Vector3) -> bool:
 static func valid_identity(data: Variant) -> bool:
 	return data is Dictionary and data.get("format")==ID_FORMAT and valid_token(data.get("id"))
 
-static func read_valid(path: String,identity: bool,terrain_generation: int=1) -> Dictionary:
+static func read_valid(path: String,identity: bool,terrain_generation: int=1,seed:int=0) -> Dictionary:
 	if not FileAccess.file_exists(path): return {}
 	var file:=FileAccess.open(path,FileAccess.READ)
 	if file==null or file.get_length()>8000000: return {}
 	var parser:=JSON.new()
 	if parser.parse(file.get_as_text())!=OK: return {}
 	var parsed: Variant=parser.data
-	if (valid_identity(parsed) if identity else valid_world(parsed,terrain_generation)): return parsed
+	if (valid_identity(parsed) if identity else valid_world(parsed,terrain_generation,seed)): return parsed
 	return {}
 
-static func load_recovery(path: String,identity: bool=false,terrain_generation: int=1) -> Dictionary:
+static func load_recovery(path: String,identity: bool=false,terrain_generation: int=1,seed:int=0) -> Dictionary:
 	if path.is_empty(): return {"ok":true,"exists":false}
 	var exists:=FileAccess.file_exists(path) or FileAccess.file_exists(path+".bak") or FileAccess.file_exists(path+".tmp")
 	for suffix in ["",".bak",".tmp"]:
-		var data:=read_valid(path+suffix,identity,terrain_generation)
+		var data:=read_valid(path+suffix,identity,terrain_generation,seed)
 		if not data.is_empty(): return {"ok":true,"exists":true,"data":data,"source":suffix}
 	return {"ok":not exists,"exists":exists}
 
 static func absolute(path: String) -> String:
 	return ProjectSettings.globalize_path(path)
 
-static func write_atomic(path: String,data: Dictionary,identity: bool=false,terrain_generation: int=1) -> bool:
+static func write_atomic(path: String,data: Dictionary,identity: bool=false,terrain_generation: int=1,seed:int=0) -> bool:
 	if path.is_empty(): return true
-	if not (valid_identity(data) if identity else valid_world(data,terrain_generation)): return false
+	if not (valid_identity(data) if identity else valid_world(data,terrain_generation,seed)): return false
 	# Direct calls are also fail-closed if every candidate belongs to a
 	# different terrain version or is unreadable.
-	if not bool(load_recovery(path,identity,terrain_generation).get("ok",false)): return false
+	if not bool(load_recovery(path,identity,terrain_generation,seed).get("ok",false)): return false
 	var tmp:=path+".tmp"
 	var file:=FileAccess.open(tmp,FileAccess.WRITE)
 	if file==null: return false
@@ -466,12 +525,12 @@ static func write_atomic(path: String,data: Dictionary,identity: bool=false,terr
 	file.flush()
 	var ok:=file.get_error()==OK
 	file.close()
-	if not ok or read_valid(tmp,identity,terrain_generation).is_empty(): return false
+	if not ok or read_valid(tmp,identity,terrain_generation,seed).is_empty(): return false
 	var final_path:=absolute(path)
 	var backup:=absolute(path+".bak")
 	if FileAccess.file_exists(path):
 		# Rotate only a known-good primary. If it's corrupt, preserve the backup.
-		if not read_valid(path,identity,terrain_generation).is_empty():
+		if not read_valid(path,identity,terrain_generation,seed).is_empty():
 			if FileAccess.file_exists(path+".bak") and DirAccess.remove_absolute(backup)!=OK: return false
 			if DirAccess.rename_absolute(final_path,backup)!=OK: return false
 		else:

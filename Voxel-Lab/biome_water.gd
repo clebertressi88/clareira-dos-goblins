@@ -30,10 +30,16 @@ static func bed_height(x:int,z:int) -> int:
 		if distance<=width: bed=mini(bed,-3 if distance==0 else -2)
 	return bed
 
-static func natural_source_cell(p:Vector3i) -> bool:
-	return p.y==0 and bed_height(p.x,p.z)<0
+static func offset_for_seed(seed:int)->Vector2i:
+	# Keep waterways within a finite area and away from the spawn pond.
+	if seed==0:return Vector2i.ZERO
+	return Vector2i(posmod(hash(Vector2i(seed,347)),55)-27,posmod(hash(Vector2i(seed,683)),29)+8)
 
-static func prepare() -> Dictionary:
+static func natural_source_cell(p:Vector3i,seed:int=0) -> bool:
+	var offset:=offset_for_seed(seed)
+	return p.y==0 and bed_height(p.x-offset.x,p.z-offset.y)<0
+
+static func prepare(seed:int=0) -> Dictionary:
 	var beds:Dictionary={}
 	for lake in LAKES:
 		for z in range(lake.y-lake.w,lake.y+lake.w+1):
@@ -45,6 +51,11 @@ static func prepare() -> Dictionary:
 		for z in range(center-2,center+3):
 			var depth:=bed_height(x,z)
 			if depth<0: beds[Vector2i(x,z)]=depth
+	if seed!=0:
+		var translated:Dictionary={}
+		var offset:=offset_for_seed(seed)
+		for key:Vector2i in beds:translated[key+offset]=beds[key]
+		beds=translated
 	var regions:Dictionary={}
 	for key:Vector2i in beds:
 		for dz in range(-FLOW_MARGIN,FLOW_MARGIN+1):
