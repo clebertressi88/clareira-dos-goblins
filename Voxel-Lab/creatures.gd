@@ -74,14 +74,15 @@ func make_creature_mesh(species: String) -> ArrayMesh:
 func mob_sector(pos: Vector3) -> Vector2i:
 	return game.call("sector_at",Vector3i(floori(pos.x),0,floori(pos.z)))
 
-func create_creature(species: String,pos: Vector3) -> CharacterBody3D:
+func create_creature(species: String,pos: Vector3,remote_id: int=0) -> CharacterBody3D:
 	if not meshes.has(species) or creatures.size()>=MAX_CREATURES: return null
 	var key:=mob_sector(pos)
-	if sector_members.has(key): return null
+	if remote_id==0 and sector_members.has(key): return null
+	var id:=next_id if remote_id==0 else remote_id
 	var body:=CharacterBody3D.new()
-	body.name=("Coelho" if species=="rabbit" else "Lobo")+str(next_id)
+	body.name=("Coelho" if species=="rabbit" else "Lobo")+str(id)
 	body.collision_layer=2
-	body.collision_mask=1
+	body.collision_mask=1 if remote_id==0 else 0
 	var shape:=CapsuleShape3D.new()
 	shape.radius=.23 if species=="rabbit" else .32
 	shape.height=.65 if species=="rabbit" else .92
@@ -96,11 +97,11 @@ func create_creature(species: String,pos: Vector3) -> CharacterBody3D:
 	body.add_child(model)
 	add_child(body)
 	body.position=pos
-	body.set_meta("creature_id",next_id)
+	body.set_meta("creature_id",id)
 	var hp: int=30 if species=="rabbit" else 70
-	creatures[next_id]={"body":body,"model":model,"species":species,"hp":hp,"max_hp":hp,"sector":key,"attack":0.0,"think":0.0,"direction":Vector3.ZERO,"phase":float(next_id),"hurt":0.0}
-	sector_members[key]=next_id
-	next_id+=1
+	creatures[id]={"body":body,"model":model,"species":species,"hp":hp,"max_hp":hp,"sector":key,"attack":0.0,"think":0.0,"direction":Vector3.ZERO,"phase":float(id),"hurt":0.0}
+	if remote_id==0: sector_members[key]=id
+	next_id=maxi(next_id,id+1)
 	return body
 
 func remove_creature(id: int,defeated: bool=false) -> void:
@@ -112,7 +113,9 @@ func remove_creature(id: int,defeated: bool=false) -> void:
 	if defeated:
 		respawn_at[key]=clock+SPAWN_COOLDOWN
 		body.collision_layer=0
-	if is_instance_valid(body): body.queue_free()
+	if is_instance_valid(body):
+		body.collision_layer=0
+		body.queue_free()
 	creatures.erase(id)
 
 func target_name(body: Node3D) -> String:
@@ -129,9 +132,9 @@ func occupies(cell: Vector3i) -> bool:
 		if AABB(body.position+Vector3(-radius,0,-radius),Vector3(radius*2.0,height,radius*2.0)).intersects(AABB(Vector3(cell),Vector3.ONE)): return true
 	return false
 
-func hurt_creature(body: Node3D,power: int) -> bool:
+func hurt_creature(body: Node3D,power: int,authority: bool=false) -> bool:
 	var id:=int(body.get_meta("creature_id",-1))
-	if player_hit_timer>0.0 or not creatures.has(id) or power<=0: return false
+	if (not authority and player_hit_timer>0.0) or not creatures.has(id) or power<=0: return false
 	var entry: Dictionary=creatures[id]
 	entry["hp"]=maxi(0,int(entry["hp"])-power)
 	player_hit_timer=.45
@@ -159,7 +162,10 @@ func dry_spawn(key: Vector2i) -> Vector3:
 	return Vector3.INF
 
 func fill_population(player: CharacterBody3D) -> void:
-	var current:=mob_sector(player.position)
+	fill_population_at(player.position)
+
+func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
+	var current:=mob_sector(origin)
 	for key: Vector2i in respawn_at.keys():
 		if float(respawn_at[key])<=clock or key.distance_to(current)>8.0: respawn_at.erase(key)
 	if creatures.size()>=MAX_CREATURES: return
@@ -175,8 +181,12 @@ func fill_population(player: CharacterBody3D) -> void:
 	for key: Vector2i in candidates:
 		var pos:=dry_spawn(key)
 		if not pos.is_finite(): continue
-		var distance:=pos.distance_to(player.position)
+		var distance:=pos.distance_to(origin)
 		if distance<8.0 or distance>30.0: continue
+		var occupied:=false
+		for target: Vector3 in targets.values():
+			if target.distance_to(pos)<6.0: occupied=true
+		if occupied: continue
 		var species: String="wolf" if night and absi(hash(key))%3==0 else "rabbit"
 		if create_creature(species,pos)!=null: break
 
@@ -184,22 +194,39 @@ func clear_attack(body: CharacterBody3D,player: CharacterBody3D) -> bool:
 	var ray:=PhysicsRayQueryParameters3D.create(body.position+Vector3.UP*.45,player.position+Vector3.UP*.70,1,[body.get_rid(),player.get_rid()])
 	return get_world_3d().direct_space_state.intersect_ray(ray).is_empty()
 
-func advance(dt: float) -> void:
+func nearest_target(pos: Vector3,targets: Dictionary) -> int:
+	var nearest:=0
+	var best:=INF
+	for peer: int in targets:
+		var distance:=pos.distance_squared_to(Vector3(targets[peer]))
+		if distance<best:
+			best=distance
+			nearest=peer
+	return nearest
+
+func advance(dt: float,targets: Dictionary={}) -> void:
 	if not is_instance_valid(game): return
 	var player: CharacterBody3D=game.get("player")
 	if not is_instance_valid(player): return
+	var authority: bool=bool(game.get("lan_mode"))
+	if authority and targets.is_empty(): return
+	if not authority: targets={1:player.position}
 	clock+=dt
 	player_hit_timer=maxf(0.0,player_hit_timer-dt)
 	population_tick+=dt
 	if population_tick>=2.0:
 		population_tick=0.0
-		fill_population(player)
+		var peers:=targets.keys()
+		var pick:=int(floorf(clock/2.0))%peers.size()
+		fill_population_at(targets[peers[pick]],targets if authority else {})
 	var loaded: Dictionary=game.get("chunks")
 	for id: int in creatures.keys():
 		var entry: Dictionary=creatures[id]
 		var body: CharacterBody3D=entry["body"]
 		var model: MeshInstance3D=entry["model"]
-		var distance:=body.position.distance_to(player.position)
+		var target_id:=nearest_target(body.position,targets)
+		var target: Vector3=targets.get(target_id,player.position)
+		var distance:=body.position.distance_to(target)
 		if distance>DESPAWN_RANGE or not loaded.has(mob_sector(body.position)) or body.position.y<-16.0:
 			remove_creature(id)
 			continue
@@ -209,7 +236,7 @@ func advance(dt: float) -> void:
 		if float(entry["hurt"])<=0.0:
 			var mat:=model.material_override as StandardMaterial3D
 			mat.emission_enabled=false
-		var to_player:=player.position-body.position
+		var to_player:=target-body.position
 		to_player.y=0.0
 		var species: String=entry["species"]
 		var hostile:=species=="wolf" and distance<12.0
@@ -224,9 +251,10 @@ func advance(dt: float) -> void:
 			entry["think"]=2.4
 		if hostile and distance<1.55:
 			direction=Vector3.ZERO
-			if float(entry["attack"])<=0.0 and clear_attack(body,player):
+			if float(entry["attack"])<=0.0 and (bool(game.call("lan_mob_clear_path",body.position+Vector3.UP*.45,target+Vector3.UP*.70)) if authority else clear_attack(body,player)):
 				entry["attack"]=1.35
-				game.call("apply_combat_damage",8,body.position,"Ataque de lobo")
+				if authority: game.call("lan_mob_damage_player",target_id,8,body.position,"Ataque de lobo")
+				else: game.call("apply_combat_damage",8,body.position,"Ataque de lobo")
 		var ahead:=body.position+direction*.45
 		var foot:=Vector3i(floori(ahead.x),floori(ahead.y+.05),floori(ahead.z))
 		var next_kind: int=game.call("block_at",foot)
@@ -248,3 +276,60 @@ func advance(dt: float) -> void:
 		model.position.y=lerpf(model.position.y,bob,dt*9.0)
 		model.rotation.z=lerpf(model.rotation.z,sin(float(entry["phase"]))*.035 if direction.length_squared()>.01 else 0.0,dt*9.0)
 
+
+# Only the authority creates these state rows. A guest creates a visual body
+# with no movement/collision mask and interpolates it, never simulating AI.
+func network_rows() -> Array:
+	var rows: Array=[]
+	for id: int in creatures:
+		var e: Dictionary=creatures[id]
+		var body: CharacterBody3D=e["body"]
+		rows.append([id,e["species"],body.position,body.rotation.y,int(e["hp"]),float(e["hurt"])>0.0,Vector2(body.velocity.x,body.velocity.z).length()>.12])
+	return rows
+
+func sync_remote_rows(rows: Array) -> void:
+	var seen: Dictionary={}
+	var accepted: Array=[]
+	for row in rows:
+		if not row is Array or row.size()!=7 or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in ["rabbit","wolf"] or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
+		var id:=int(row[0])
+		var maxhp:=30 if row[1]=="rabbit" else 70
+		if int(row[4])<=0 or int(row[4])>maxhp or seen.has(id) or seen.size()>=MAX_CREATURES: continue
+		seen[id]=true
+		accepted.append(row)
+		if creatures.has(id) and creatures[id]["species"]!=row[1]: remove_creature(id)
+	for id: int in creatures.keys():
+		if not seen.has(id): remove_creature(id)
+	for row in accepted:
+		var id:=int(row[0])
+		if not creatures.has(id):
+			if create_creature(str(row[1]),row[2],id)==null: continue
+			creatures[id]["body"].rotation.y=float(row[3])
+		var e: Dictionary=creatures[id]
+		var body: CharacterBody3D=e["body"]
+		e["pose_from"]=body.position
+		e["pose_to"]=row[2]
+		e["yaw_from"]=body.rotation.y
+		e["yaw_to"]=float(row[3])
+		e["pose_dt"]=0.0
+		e["hp"]=int(row[4])
+		e["moving"]=bool(row[6])
+		var mat: StandardMaterial3D=e["model"].material_override
+		mat.emission_enabled=bool(row[5])
+		mat.emission=Color("#de4e47")
+		mat.emission_energy_multiplier=.65
+
+func advance_remote(dt: float,observer: Vector3) -> void:
+	for e: Dictionary in creatures.values():
+		var body: CharacterBody3D=e["body"]
+		if not e.has("pose_to"): continue
+		e["pose_dt"]=minf(.10,float(e["pose_dt"])+dt)
+		var weight:=float(e["pose_dt"])/.10
+		body.position=Vector3(e["pose_from"]).lerp(e["pose_to"],weight)
+		body.rotation.y=lerp_angle(float(e["yaw_from"]),float(e["yaw_to"]),weight)
+		body.visible=body.position.distance_to(observer)<DESPAWN_RANGE
+		body.collision_layer=2 if body.visible else 0
+		var model: MeshInstance3D=e["model"]
+		e["phase"]=float(e["phase"])+dt*(12.0 if e["moving"] else 2.0)
+		model.position.y=absf(sin(float(e["phase"]))) * (.07 if e["species"]=="rabbit" else .025)
+		model.rotation.z=sin(float(e["phase"]))*.035 if e["moving"] else 0.0
