@@ -89,8 +89,13 @@ func _run() -> void:
 			game.call("advance_furnaces",5.1)
 			take_button.pressed.emit()
 			take_button.pressed.emit()
-			if game.get("furnace_states").has(furnace) or int(game.call("stock",output))!=output_before+1-(1 if output==fuel else 0): fail("furnace output/duplicate "+str([raw,fuel]))
+			var paid: Dictionary=game.get("furnace_states").get(furnace,{})
+			var uses_expected:=7 if fuel==40 else 0
+			if (not paid.is_empty())!=(uses_expected>0) or int(paid.get("fuel_uses",0))!=uses_expected or float(paid.get("remaining",0.0))!=0.0 or int(paid.get("raw_count",0))!=0 or int(paid.get("fuel_count",0))!=0 or int(paid.get("output_count",0))!=0 or int(game.call("stock",output))!=output_before+1-(1 if output==fuel else 0): fail("furnace output/duplicate/paid credit "+str([raw,fuel]))
 			game.call("set_inventory",false)
+			# Each of the nine recipe/fuel combinations has an independent, fresh
+			# furnace fixture; retained mineral credit is verified above.
+			game.get("furnace_states").erase(furnace)
 			print("FURNACE RECIPE OK: %s + %s -> %s" % [game.call("item_name",raw),game.call("item_name",fuel),game.call("item_name",output)])
 	print("ITEM LIFECYCLE AUDIT: %d types, nine furnace recipes, %d errors" % [checked,errors])
 	quit(0 if errors==0 else 1)
