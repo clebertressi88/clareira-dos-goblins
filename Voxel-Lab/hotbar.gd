@@ -130,9 +130,19 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 				draw_colored_polygon(PackedVector2Array([p+off+Vector2(-6,3),p+off+Vector2(-1,-8),p+off+Vector2(5,-2),p+off+Vector2(0,7)]),Color("#c9d88e"))
 			label="Sem. trigo"
 		elif item==59:
-			for x: float in [-10,0,10]:
-				draw_line(p+Vector2(x,18),p+Vector2(x,-17),Color("#a49657"),3,true)
-				for y: float in [-14,-8,-2]: draw_circle(p+Vector2(x,y),4.5,Color("#ecd16d"))
+			for i in range(3):
+				var x:=float(i-1)*12.0
+				var top:=float(i%2)*4.0-22.0
+				draw_line(p+Vector2(x,20),p+Vector2(x,top),Color("#a49657"),2.5,true)
+				for k in range(4):
+					var y:=top+float(k)*5.5+5.0
+					for sign_value:float in [-1.0,1.0]:
+						var base:=p+Vector2(x,y+3)
+						var tip:=p+Vector2(x+sign_value*5.5,y-5)
+						var a:=base+Vector2(sign_value*6.3,-1)
+						var b:=base+Vector2(0,-5.0)
+						draw_colored_polygon(PackedVector2Array([base,a,tip,b]),Color("#efd386"))
+						draw_polyline(PackedVector2Array([base,a,tip,b,base]),Color("#a47639"),.8,true)
 			label="Trigo"
 		elif item in [60,61]:
 			var r:=12.0 if item==60 else 17.0
@@ -210,14 +220,22 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 
 	elif item==9 and amount>0:
 		var p:=center+Vector2(0,2)
-		draw_line(p+Vector2(0,18),p+Vector2(0,-20),Color("#8b613f"),4,true)
-		draw_line(p+Vector2(0,3),p+Vector2(-17,-5),Color("#a5804c"),2,true)
-		draw_line(p+Vector2(0,-8),p+Vector2(17,-18),Color("#a5804c"),2,true)
-		draw_colored_polygon(PackedVector2Array([p+Vector2(-2,3),p+Vector2(-15,1),p+Vector2(-21,-9),p+Vector2(-9,-10)]),Color("#6da747"))
-		draw_colored_polygon(PackedVector2Array([p+Vector2(-2,3),p+Vector2(-21,-9),p+Vector2(-9,-5)]),Color("#a0c96b"))
-		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-8),p+Vector2(9,-22),p+Vector2(21,-23),p+Vector2(16,-10)]),Color("#79ad54"))
-		draw_line(p+Vector2(0,-8),p+Vector2(20,-22),Color("#b6d67c"),1.5,true)
-		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-20),p+Vector2(-9,-24),p+Vector2(-5,-13)]),Color("#a5c66a"))
+		draw_line(p+Vector2(0,18),p+Vector2(0,-22),Color("#61452e"),5,true)
+		draw_line(p+Vector2(-1,17),p+Vector2(-1,-21),Color("#c0a06a"),1.5,true)
+		for pair: Array in [[Vector2(0,5),Vector2(-22,-6),7.0],[Vector2(0,1),Vector2(22,-9),7.0],[Vector2(0,-8),Vector2(-17,-19),6.0],[Vector2(0,-11),Vector2(17,-23),6.0],[Vector2(0,-18),Vector2(-5,-27),3.5]]:
+			var base:Vector2=p+pair[0]
+			var tip:Vector2=p+pair[1]
+			var axis:Vector2=tip-base
+			var tangent:=Vector2(-axis.y,axis.x).normalized()*float(pair[2])
+			var middle:=base+axis*.56
+			var a:=base+axis*.28+tangent*.8
+			var b:=base+axis*.65+tangent
+			var c:=base+axis*.65-tangent
+			var d:=base+axis*.28-tangent*.8
+			draw_colored_polygon(PackedVector2Array([base,a,b,tip,middle]),Color("#70984b"))
+			draw_colored_polygon(PackedVector2Array([base,middle,tip,c,d]),Color("#a8c66e"))
+			draw_polyline(PackedVector2Array([base,a,b,tip,c,d,base]),Color("#365339"),1.25,true)
+			draw_line(base,tip,Color("#e0d69c"),1.25,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
@@ -229,15 +247,16 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
-	elif item in [12,13] and amount>0:
+	elif item in [12,13,63,64] and amount>0:
 		var p:=center+Vector2(0,-1)
+		var iron:=item in [63,64]
 		draw_arc(p+Vector2(0,-8),19,PI,TAU,18,Color("#bb9975"),3,true)
-		draw_colored_polygon(PackedVector2Array([p+Vector2(-18,-11),p+Vector2(18,-11),p+Vector2(12,18),p+Vector2(-12,18)]),Color("#9e7345"))
-		draw_colored_polygon(PackedVector2Array([p+Vector2(-18,-11),p+Vector2(18,-11),p+Vector2(12,-4),p+Vector2(-12,-4)]),Color("#5c4229") if item==12 else Color("#48a7d7"))
-		for x in [-8,0,8]: draw_line(p+Vector2(x,-2),p+Vector2(x*.7,16),Color("#72512f"),1.5,true)
-		draw_line(p+Vector2(-15,10),p+Vector2(15,10),Color("#d0b18b"),2,true)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-18,-11),p+Vector2(18,-11),p+Vector2(12,18),p+Vector2(-12,18)]),Color("#b1bec5") if iron else Color("#9e7345"))
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-18,-11),p+Vector2(18,-11),p+Vector2(12,-4),p+Vector2(-12,-4)]),(Color("#52636e") if iron else Color("#5c4229")) if item in [12,63] else Color("#48a7d7"))
+		for x in ([] if iron else [-8,0,8]): draw_line(p+Vector2(x,-2),p+Vector2(x*.7,16),Color("#72512f"),1.5,true)
+		draw_line(p+Vector2(-15,10),p+Vector2(15,10),Color("#e0e8ec") if iron else Color("#d0b18b"),2,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),("Balde F." if iron else "Balde M.") if item in [12,63] else ("Água F." if iron else "Água M."),HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item==14 and amount>0:
 		var p:=center+Vector2(0,-2)
