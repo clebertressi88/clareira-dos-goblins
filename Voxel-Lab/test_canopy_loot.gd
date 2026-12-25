@@ -59,7 +59,7 @@ func run() -> void:
 	if not check(apple_leaf.y!=999 and sapling_leaf.y!=999,"natural loot fixtures"): return
 	solo.dig_block(apple_leaf,true)
 	if sapling_leaf!=apple_leaf: solo.dig_block(sapling_leaf,true)
-	if not check(solo_count(solo,8)>=1 and solo_count(solo,9)>=1,"solo manual natural loot"): return
+	if not check(solo_count(solo,8)>=1 and solo_count(solo,9)>=1 and solo_count(solo,6)==0 and solo.stock(6)==0,"solo natural loot without leaf blocks"): return
 	var record:Dictionary=solo.tree_records[Vector2i(8,6)]
 	var expected:Dictionary={8:0,9:0}
 	for leaf:Vector3i in record["leaves"]:
@@ -84,18 +84,33 @@ func run() -> void:
 	await create_timer(LAN.mining_duration(6,0)+.2).timeout
 	guest.request_mining_finish(apple_leaf,0)
 	await create_timer(.25).timeout
-	if not check(host.game.block_at(apple_leaf)==0 and guest.game.block_at(apple_leaf)==0 and count_kind(host,8)==1 and 8 in guest.game.drop_kinds.values(),"manual ENet apple loot replicated"): return
+	if not check(host.game.block_at(apple_leaf)==0 and guest.game.block_at(apple_leaf)==0 and count_kind(host,8)==1 and count_kind(host,6)==0 and 6 not in guest.game.drop_kinds.values() and 8 in guest.game.drop_kinds.values(),"manual ENet apple loot replicated without leaf blocks"): return
 	guest.request_block(false,apple_leaf,6)
 	await create_timer(.25).timeout
 	if not check(count_kind(host,8)==1,"already-removed leaf cannot duplicate"): return
+	if not check(host._stock_add(id,6,1),"placed leaf fixture"): return
+	host._send_stock(id)
+	guest.request_block(true,apple_leaf,6)
+	await create_timer(.25).timeout
+	if not check(host.game.block_at(apple_leaf)==6,"leaf replacement"): return
+	guest.request_block(false,apple_leaf,6)
+	await create_timer(.25).timeout
+	if not check(host.game.block_at(apple_leaf)==0 and count_kind(host,8)==1 and count_kind(host,6)==0 and guest.game.stock(6)==0,"placed leaf yields neither fruit nor leaf blocks"): return
 	host.game.player.position=host.game.safe_spawn()
 	guest.game.player.position=host.game.safe_spawn()+Vector3(4,0,0)
 	await create_timer(.25).timeout
-	var target:Dictionary=host.game.tree_records[Vector2i(8,6)]
+	var target:Dictionary={}
 	var expected_lan:Dictionary={8:0,9:0}
-	for leaf:Vector3i in target["leaves"]:
-		if host.game.block_at(leaf)!=6: continue
-		for k:int in STORE.natural_leaf_loot(leaf): expected_lan[k]+=1
+	for tree:Dictionary in host.game.tree_records.values():
+		var expected_tree:Dictionary={8:0,9:0}
+		for leaf:Vector3i in tree["leaves"]:
+			if host.game.block_at(leaf)!=6: continue
+			for k:int in STORE.natural_leaf_loot(leaf): expected_tree[k]+=1
+		if expected_tree[8]>0 and expected_tree[9]>0:
+			target=tree
+			expected_lan=expected_tree
+			break
+	if not check(not target.is_empty(),"tree with both rolls fixture"): return
 	var old_apple:=count_kind(host,8)
 	var old_seed:=count_kind(host,9)
 	for stem:Vector3i in target["trunks"]:
@@ -107,6 +122,7 @@ func run() -> void:
 	if not check(host.save_now(),"save valid"): return
 	var saved:=STORE.load_recovery(prefix+"_host.json")
 	if not check(bool(saved.get("ok",false)) and saved["data"].get("drops",[]).size()>0,"persisted ground loot"): return
+	for i in range(25): host._advance_ground_drops(.2)
 	var pickup:Vector3=Vector3.INF
 	for r:Dictionary in host.ground_drops.values():
 		if r["kind"]==8: pickup=r["pos"]; break
@@ -124,5 +140,5 @@ func run() -> void:
 	if not check(guest.game.stock(8)==apples-1 and guest.game.health==85 and int(host.profiles[identity]["health"])==85,"authoritative apple consumption"): return
 	await close_peer(guest)
 	await close_peer(host)
-	print("CANOPY LOOT OK: solo mine/decay, sparse natural rewards, ENet mine/decay, no duplicate, save, pickup and food")
+	print("CANOPY LOOT OK: solo mine/decay, sparse natural fruit and saplings, ENet mine/decay, zero leaf-block drops, no duplicate, save, pickup and food")
 	quit(0)
