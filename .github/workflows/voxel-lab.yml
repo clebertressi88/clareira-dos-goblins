@@ -276,6 +276,8 @@ jobs:
           if ($lanMenu -notmatch 'LAN MENU OK') { throw 'Menu e busca de LAN falharam.' }
           $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd' (Join-Path $testRoot 'creatures')
           if ($creatures -notmatch 'CREATURE DRIVE OK') { throw 'Teste de comportamento das criaturas nao passou.' }
+          $wolves = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_terrain.gd' (Join-Path $testRoot 'wolf-terrain')
+          if ($wolves -notmatch 'WOLF TERRAIN OK') { throw 'Teste de terreno dos lobos nao passou.' }
           $bed = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_drive.gd' (Join-Path $testRoot 'bed')
           if ($bed -notmatch 'BED DRIVE OK') { throw 'Interacao com cama falhou.' }
           $biomes = Run-Godot '--headless --path Voxel-Lab --script res://test_biome_drive.gd -- --biomas' (Join-Path $testRoot 'biomes')

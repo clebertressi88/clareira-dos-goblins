@@ -85,7 +85,7 @@ func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse
 	var body:=CharacterBody3D.new()
 	body.name=("Coelho" if species=="rabbit" else "Lobo")+str(id)
 	body.collision_layer=2
-	body.collision_mask=1 if remote_id==0 else 0
+	body.collision_mask=3 if remote_id==0 else 0
 	var shape:=CapsuleShape3D.new()
 	shape.radius=.23 if species=="rabbit" else .32
 	shape.height=.65 if species=="rabbit" else .92
@@ -244,8 +244,18 @@ func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
 		for target: Vector3 in targets.values():
 			if target.distance_to(pos)<6.0: occupied=true
 		if occupied: continue
-		var species: String="wolf" if night and absi(hash(key))%3==0 else "rabbit"
+		var biome:int=game.call("biome_at",floori(pos.x),floori(pos.z))
+		var species:=habitat_species(biome,absi(hash(key)),night)
+		if species.is_empty(): continue
 		if create_creature(species,pos)!=null: break
+
+# Keep the same global cap. Planícies are the preferred rabbit habitat;
+# forests and rocky/snowy biomes are less populated, deserts have neither.
+func habitat_species(biome:int,salt:int,night:bool)->String:
+	if biome==3: return ""
+	if night and (salt%3==0 if biome in [1,2,4] else salt%6==0): return "wolf"
+	if biome==0 or (biome==1 and salt%2==0) or (biome in [2,4] and salt%5==0): return "rabbit"
+	return ""
 
 func clear_attack(body: CharacterBody3D,player: CharacterBody3D) -> bool:
 	var ray:=PhysicsRayQueryParameters3D.create(body.position+Vector3.UP*.45,player.position+Vector3.UP*.70,1,[body.get_rid(),player.get_rid()])
@@ -313,19 +323,29 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 				entry["attack"]=1.35
 				if authority: game.call("lan_mob_damage_player",target_id,8,body.position,"Ataque de lobo")
 				else: game.call("apply_combat_damage",8,body.position,"Ataque de lobo")
-		var ahead:=body.position+direction*.45
-		var foot:=Vector3i(floori(ahead.x),floori(ahead.y+.05),floori(ahead.z))
+		var ahead:=body.position+direction*.55
+		var foot:=Vector3i(floori(ahead.x),floori(ahead.y+.08),floori(ahead.z))
 		var next_kind: int=game.call("block_at",foot)
 		var support_kind: int=game.call("block_at",foot+Vector3i.DOWN)
-		if next_kind==7 or (next_kind==0 and support_kind in [0,7]):
-			direction=Vector3.ZERO
-			entry["think"]=0.0
+		var lower_kind: int=game.call("block_at",foot+Vector3i.DOWN*2)
+		var grounded:=body.is_on_floor()
+		var step_up:=false
+		if grounded and direction.length_squared()>.01:
+			# A one-block descent is safe. Refuse deep holes and water.
+			var safe_down:=support_kind==0 and lower_kind not in [0,7]
+			var clear_above:=int(game.call("block_at",foot+Vector3i.UP))==0 and int(game.call("block_at",foot+Vector3i.UP*2))==0
+			# Do not turn fences, closed gates, or doors into parkour steps.
+			step_up=next_kind in [1,2,3,4,5,6,10,46,65] and clear_above
+			if next_kind==7 or (next_kind==0 and support_kind in [0,7] and not safe_down) or (next_kind not in [0,7] and not step_up):
+				direction=Vector3.ZERO
+				entry["think"]=0.0
 		var speed:=2.4 if hostile or fleeing else (1.05 if species=="rabbit" else 1.30)
 		body.velocity.x=direction.x*speed
 		body.velocity.z=direction.z*speed
-		if body.is_on_floor():
-			body.velocity.y=4.2 if next_kind not in [0,7] and direction.length_squared()>.01 and int(game.call("block_at",foot+Vector3i.UP))==0 else -.05
-		else: body.velocity.y-=12.0*dt
+		if grounded:
+			# 5.8 m/s under 12 m/s² gravity clears a full voxel, not just .7 m.
+			body.velocity.y=5.8 if step_up and direction.length_squared()>.01 else -.05
+		else: body.velocity.y=maxf(-18.0,body.velocity.y-12.0*dt)
 		if game.call("in_water",body.position+Vector3.UP*.2): body.velocity.y=1.2
 		if direction.length_squared()>.001: body.rotation.y=lerp_angle(body.rotation.y,atan2(direction.x,direction.z),minf(1.,dt*8.0))
 		body.move_and_slide()
