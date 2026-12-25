@@ -14,6 +14,8 @@ class FakeWorld:
 	var torch_cells: Dictionary={}
 	var hit_text: String=""
 	var health:=100
+	const DAY_SECONDS:=1200.0
+	var sleep_dawn_committed:=false
 	var day_clock:=0.0
 	var slots: Array=[1,2,3,5,6,10]
 	var selected:=1
