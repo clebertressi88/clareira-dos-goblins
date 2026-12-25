@@ -134,10 +134,11 @@ func run() -> void:
 	if not check(guest.game.stock(8)>0 and host.inventories[id].get(8,0)>0,"walking pickup authority"): return
 	var apples:int=guest.game.stock(8)
 	guest.game.health=65
+	host.profiles[identity]["hunger"]=60.0
 	await create_timer(.25).timeout
 	guest.request_eat(8)
 	await create_timer(.25).timeout
-	if not check(guest.game.stock(8)==apples-1 and guest.game.health==85 and int(host.profiles[identity]["health"])==85,"authoritative apple consumption"): return
+	if not check(guest.game.stock(8)==apples-1 and guest.game.health==65 and int(host.profiles[identity]["health"])==65 and guest.game.hunger>84.0,"authoritative apple consumption"): return
 	await close_peer(guest)
 	await close_peer(host)
 	print("CANOPY LOOT OK: solo mine/decay, sparse natural fruit and saplings, ENet mine/decay, zero leaf-block drops, no duplicate, save, pickup and food")
