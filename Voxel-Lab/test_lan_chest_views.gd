@@ -33,7 +33,7 @@ func run() -> void:
 	if not check(await wait_for(func(): return lan.ready_for_play and (lan.participants.size()==2 if host else lan.avatars.has(1)),20),"LAN ready"): return
 	var world_id: String=lan.world_id
 	if not check(not world_id.is_empty(),"shared test world identifier"): return
-	var stages:=["one_viewer","closed_out_of_range","second_open"]
+	var stages:=["one_viewer","closed_out_of_range","guest_returned","guest_reopened","second_open"]
 	if host:
 		for stage: String in stages:
 			var path:=stage_path(world_id,stage)
@@ -63,8 +63,14 @@ func run() -> void:
 		if not check(await wait_for(func(): return lan.chest_viewers.is_empty(),15),"out-of-range cleanup"): return
 		if not check(await wait_for(func(): return not game.chest_lids.has(cell)),"host remote closing"): return
 		if not check(mark_observed(world_id,"closed_out_of_range"),"mark out-of-range observation"): return
+		var guest_id:=0
+		for peer: int in lan.participants:
+			if peer!=1: guest_id=peer; break
+		if not check(guest_id!=0 and await wait_for(func(): return lan._within_reach(guest_id,cell),15),"host received returning guest pose"): return
+		if not check(mark_observed(world_id,"guest_returned"),"mark returning guest pose"): return
 		if not check(await wait_for(func(): return lan.chest_viewers.size()==1),"guest reopened after returning"): return
 		if not check(await wait_for(func(): return open_visible(game,cell)),"host remote open"): return
+		if not check(await wait_for(func(): return observed(world_id,"guest_reopened"),15),"guest observed reopened lid before destruction"): return
 		lan.request_block(false,cell,0)
 		if not check(game.block_at(cell)==game.AIR and lan.chest_viewers.is_empty() and not game.chest_lids.has(cell),"breaking viewed empty chest clears viewers and visual"): return
 		if not check(await wait_for(func(): return open_visible(game,cell2)),"host sees second chest opened"): return
@@ -89,9 +95,10 @@ func run() -> void:
 		game.set_inventory(false)
 		game.player.position=near
 		game.refresh_chest_lids()
-		await create_timer(.4).timeout
+		if not check(await wait_for(func(): return observed(world_id,"guest_returned"),15),"host received returning pose before reopening"): return
 		game.open_storage(cell,game.CHEST)
 		if not check(await wait_for(func(): return open_visible(game,cell)),"guest reopened"): return
+		if not check(mark_observed(world_id,"guest_reopened"),"mark guest reopened lid"): return
 		if not check(await wait_for(func(): return game.block_at(cell)==game.AIR and not game.chest_lids.has(cell)),"guest sees removal and close"): return
 		if not check(not game.inventory_open and not game.open_chest_cells.has(cell),"guest storage closes on break"): return
 		game.open_storage(cell2,game.CHEST)
