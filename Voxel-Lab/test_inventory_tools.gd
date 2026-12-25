@@ -76,7 +76,7 @@ func _run() -> void:
 	root.add_child(game)
 	await process_frame
 	await physics_frame
-	for kind: int in [3,5,6,10,11,36,40,43,59,65]: game.call("change_stock",kind,200)
+	for kind: int in [3,5,6,10,11,36,40,43,59,65,66]: game.call("change_stock",kind,200)
 	game.call("set_inventory",true,false)
 	await process_frame
 	var search: LineEdit=game.get("inventory_search")
