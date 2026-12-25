@@ -16,6 +16,7 @@ static func valid_xyz(row: Array,start: int=0) -> bool:
 static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1) -> bool:
 	if not data is Dictionary: return false
 	if not TREE_LOOT.valid_rows(data.get("sapling_sites",[])): return false
+	if not whole(data.get("rabbit_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.
 	if terrain_generation not in [1,2] or not whole(data.get("terrain_generation",1),1,2) or int(data.get("terrain_generation",1))!=terrain_generation: return false
