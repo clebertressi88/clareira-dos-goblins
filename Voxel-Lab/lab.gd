@@ -64,6 +64,8 @@ var crop_growth: Dictionary={}
 var crop_kinds: Dictionary={}
 var crop_variant_meshes: Dictionary={}
 var wheat_stage_meshes: Array[ArrayMesh]=[]
+var carrot_stage_meshes: Array[ArrayMesh]=[]
+var potato_stage_meshes: Array[ArrayMesh]=[]
 var farm_drop_meshes: Dictionary={}
 var crop_nodes: Dictionary={}
 var crop_tick := 0.0
@@ -154,6 +156,8 @@ var storage_buttons: HBoxContainer
 var chest_grid_panel: HBoxContainer
 var chest_slot_grid: GridContainer
 var chest_inventory_buttons: Dictionary={}
+var station_inventory_views:Dictionary={}
+var station_inventory_page:=0
 var chest_item_buttons: Array[Button]=[]
 var chest_page_controls: HBoxContainer
 var chest_page_label: Label
@@ -359,10 +363,16 @@ var wood_count := 0
 var leaf_count := 0
 var apple_count := 0
 var sapling_count := 0
+var hotbar_clear_click:=false
 var slot_items: Array[int]=[GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE]
 var inventory_open := false
 var inventory_panel: PanelContainer
 var inventory_items: GridContainer
+const INVENTORY_PAGE_SIZE:=20
+var inventory_page:=0
+var inventory_page_label: Label
+var inventory_prev_page: Button
+var inventory_next_page: Button
 var inventory_slot: OptionButton
 var inventory_search: LineEdit
 var inventory_count_label: Label
@@ -370,6 +380,9 @@ var recipe_picker: OptionButton # Internal recipe index; image book is the visib
 var recipe_book_button: Button
 var recipe_book_panel: ScrollContainer
 var recipe_book_grid: GridContainer
+var recipe_unavailable_material: ShaderMaterial
+var recipe_availability_queued:=false
+var recipe_book_detail_index:=0
 var recipe_book_shift_click:=false
 var active_bench_cell:=Vector3i(0,-999,0)
 var recipe_crafting_row: HBoxContainer
@@ -931,6 +944,7 @@ func apple_rest_y(pos: Vector3) -> float:
 	return float(MIN_Y)+1.2
 
 func change_stock(kind: int,delta: int) -> void:
+	if delta!=0: _queue_recipe_book_availability()
 	match kind:
 		GRASS: grass_count+=delta
 		DIRT: dirt_count+=delta
@@ -978,6 +992,7 @@ func tool_remaining(kind: int) -> int:
 	return int(uses[0]) if not uses.is_empty() else 0
 
 func grant_tool(kind: int,uses: int) -> void:
+	_queue_recipe_book_availability()
 	if not tool_durability.has(kind): tool_durability[kind]=[]
 	var items: Array=tool_durability[kind]
 	items.append(clampi(uses,1,tool_max(kind)))
@@ -1152,9 +1167,10 @@ func make_small_drop(kind: int) -> ArrayMesh:
 			drop_lathe(st,pos,PackedVector2Array([Vector2(.02,-.035),Vector2(.045,-.01),Vector2(.04,.024),Vector2(.015,.035)]),PackedColorArray([Color("#768449"),Color("#a5b85a"),Color("#d5e7a1")]),7,.51,.04)
 	elif kind in [ITEM_POTATO_SEED,ITEM_POTATO]:
 		var radius:=.095 if kind==ITEM_POTATO_SEED else .159
-		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(radius*.5,-radius*.6),Vector2(radius,-radius*.32),Vector2(radius*.98,radius*.27),Vector2(radius*.55,radius*.60)]),PackedColorArray([Color("#8e6137"),Color("#bc8c50"),Color("#d6a96d")]),9,.79,.1)
-		for pos: Vector3 in [Vector3(.035,radius*.49,.02),Vector3(-.05,radius*.47,-.025)]:
-			tool_box(st,pos,Vector3(.021,.014,.020),Color("#81542c"))
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(radius*.48,-radius*.53),Vector2(radius,-radius*.29),Vector2(radius*.97,radius*.24),Vector2(radius*.45,radius*.53)]),PackedColorArray([Color("#8e6137"),Color("#bc8c50"),Color("#d6a96d")]),9,1.35,.19)
+		for pos: Vector3 in [Vector3(.035,radius*.49,.02),Vector3(-.05,radius*.47,-.025),Vector3(radius*.58,radius*.28,-.04)]:
+			tool_box(st,pos,Vector3(.025,.011,.022),Color("#81542c"))
+			tool_box(st,pos+Vector3(.005,.006,.004),Vector3(.009,.008,.008),Color("#dcc198"))
 		if kind==ITEM_POTATO_SEED:
 			tool_box(st,Vector3(.018,radius*.77,0),Vector3(.022,.085,.022),Color("#88cb7b"))
 	elif kind==ITEM_BREAD:
@@ -1794,18 +1810,90 @@ func advance_plantings(dt: float) -> void:
 		sapling_nodes.erase(p)
 		hit_text="Uma árvore cresceu!"
 
-func make_crop_mesh() -> ArrayMesh:
+# Carrot: tall fern-like compound foliage and exposed orange root shoulder
+# only when harvest-ready. Potato: low branching stems with broad leaves
+# and raised contrasting midribs; never a pink flower-shaped rosette.
+func crop_leaf(st:SurfaceTool,base:Vector3,tip:Vector3,width:float,tint:Color,rounded:bool=false) -> void:
+	var axis:=Vector3(tip.x-base.x,0,tip.z-base.z).normalized()
+	if axis.is_zero_approx(): axis=Vector3.RIGHT
+	var side:=Vector3(-axis.z,0,axis.x)*width
+	var mid:=base.lerp(tip,.5)
+	var ridge:=mid+Vector3.UP*width*.12
+	var a:=mid+side
+	var b:=mid-side
+	if rounded:
+		var a2:=base.lerp(tip,.72)+side*.72
+		var b2:=base.lerp(tip,.72)-side*.72
+		sprout_triangle(st,base,a,ridge,tint.darkened(.20))
+		sprout_triangle(st,a,a2,ridge,tint.darkened(.15))
+		sprout_triangle(st,a2,tip,ridge,tint.darkened(.12))
+		sprout_triangle(st,base,ridge,b,tint.lightened(.10))
+		sprout_triangle(st,b,ridge,b2,tint.lightened(.12))
+		sprout_triangle(st,b2,ridge,tip,tint.lightened(.04))
+	else:
+		sprout_triangle(st,base,a,ridge,tint.darkened(.16))
+		sprout_triangle(st,a,tip,ridge,tint.darkened(.10))
+		sprout_triangle(st,base,ridge,b,tint.lightened(.10))
+		sprout_triangle(st,b,ridge,tip,tint.lightened(.05))
+
+func crop_stem(st:SurfaceTool,start:Vector3,end:Vector3,width:float,tint:Color) -> void:
+	var n:Vector3=(end-start).cross(Vector3.FORWARD).normalized()
+	if n.is_zero_approx(): n=Vector3.RIGHT
+	for side:Vector3 in [n*width,n.cross((end-start).normalized())*width]:
+		sprout_triangle(st,start-side,start+side,end+side*.35,tint)
+		sprout_triangle(st,start-side,end+side*.35,end-side*.35,tint.lightened(.15))
+
+func carrot_frond(st:SurfaceTool,origin:Vector3,dir:Vector3,height:float,spread:float,pairs:int) -> void:
+	var axis:=Vector3(-dir.z,0,dir.x)
+	var tip:=origin+dir*spread+Vector3.UP*height
+	crop_stem(st,origin,tip,.008,Color("#567f31"))
+	for i in range(pairs):
+		var fraction:=.35+float(i)*.47/float(maxi(1,pairs-1))
+		var base:=origin.lerp(tip,fraction)
+		var length:=.065*(1.12-fraction)
+		for sign_value:float in [-1.0,1.0]:
+			var leaf_tip:=base+axis*sign_value*length+dir*.018+Vector3.UP*.037
+			crop_leaf(st,base,leaf_tip,.013*(1.20-fraction),Color("#8fbe5b"))
+	crop_leaf(st,tip.lerp(origin,.24),tip+Vector3.UP*.026,.012,Color("#a8ce72"))
+
+func make_carrot_crop_mesh(stage:int) -> ArrayMesh:
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for axis: Vector3 in [Vector3.RIGHT,Vector3.BACK]:
-		var a:=axis*.045
-		var b:=Vector3.UP*.11
-		var top:=axis*.28+Vector3.UP*.35
-		var side:=axis*.13+Vector3.UP*.25
-		sprout_triangle(st,b,top,side,Color("#76ad45"))
-		sprout_triangle(st,b,-top+Vector3.UP*.68,-side+Vector3.UP*.48,Color("#93c568"))
-		sprout_triangle(st,-a,b+Vector3.UP*.20,a,Color("#5e913f"))
+	var count:int=[2,3,4,5][stage]
+	var height:float=[.135,.22,.28,.33][stage]
+	var shoulder:float=.042 if stage==3 else 0.0
+	if stage==3:
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.070,0),Vector2(.087,.027),Vector2(.063,.052),Vector2(.028,.057)]),PackedColorArray([Color("#b86b27"),Color("#f2983f"),Color("#ffd08a")]),8,1.0,.03)
+	for i in range(count):
+		var angle:=.31+float(i)*TAU/float(count)
+		var dir:=Vector3(cos(angle),0,sin(angle))
+		carrot_frond(st,Vector3.UP*shoulder,dir,height-.025*float(i%2)-shoulder,.045+float(stage)*.033,mini(3,stage+1))
 	return st.commit()
+
+func make_potato_crop_mesh(stage:int) -> ArrayMesh:
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var count:int=[2,3,4,5][stage]
+	var height:float=[.10,.17,.22,.27][stage]
+	var spread:float=[.06,.11,.15,.195][stage]
+	for i in range(count):
+		var angle:=.48+float(i)*TAU/float(count)
+		var dir:=Vector3(cos(angle),0,sin(angle))
+		var side:=Vector3(-dir.z,0,dir.x)
+		var origin:=Vector3.UP*.015
+		var middle:=dir*spread*.55+Vector3.UP*height*.52
+		var tip:=dir*spread+Vector3.UP*(height-.022*float(i%2))
+		crop_stem(st,origin,middle,.011,Color("#45672f"))
+		crop_stem(st,middle,tip,.008,Color("#577c36"))
+		if stage>0:
+			for sign_value:float in [-1.0,1.0]:
+				var leaf_tip:=middle+side*sign_value*spread*.63+dir*.045+Vector3.UP*.045
+				crop_leaf(st,middle,leaf_tip,.023+float(stage)*.007,Color("#74a851"),true)
+		crop_leaf(st,tip.lerp(middle,.35),tip+dir*.045+Vector3.UP*.045,.028+float(stage)*.006,Color("#9bc56a"),true)
+	return st.commit()
+
+func make_crop_mesh() -> ArrayMesh:
+	return make_carrot_crop_mesh(3)
 
 # Wheat heads are made of alternating pointed kernels (two crossed planes
 # per kernel), not a rectangular stack of cubes. Four cached meshes show
@@ -1872,21 +1960,16 @@ func wheat_stage_index(progress: float) -> int:
 func crop_visual_mesh(seed: int,progress: float) -> ArrayMesh:
 	if seed==ITEM_WHEAT_SEED and wheat_stage_meshes.size()==4:
 		return wheat_stage_meshes[wheat_stage_index(progress)]
+	if seed==ITEM_SEED and carrot_stage_meshes.size()==4:
+		return carrot_stage_meshes[wheat_stage_index(progress)]
+	if seed==ITEM_POTATO_SEED and potato_stage_meshes.size()==4:
+		return potato_stage_meshes[wheat_stage_index(progress)]
 	return crop_variant_meshes.get(seed,crop_mesh)
 
 func make_variant_crop_mesh(seed: int) -> ArrayMesh:
 	if seed==ITEM_WHEAT_SEED: return make_wheat_crop_mesh(3)
-	var st:=SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for axis: Vector3 in [Vector3.RIGHT,Vector3.LEFT,Vector3.BACK,Vector3.FORWARD]:
-		var base:=Vector3.UP*.04
-		var mid:=axis*.17+Vector3.UP*.18
-		var side:=axis.cross(Vector3.UP)*.10
-		var end:=axis*.33+Vector3.UP*.23
-		sprout_triangle(st,base,mid+side,end,Color("#50863c"))
-		sprout_triangle(st,base,end,mid-side,Color("#8fc761"))
-		tool_box(st,mid+Vector3.UP*.06,Vector3(.05,.035,.05),Color("#bd9acb"))
-	return st.commit()
+	if seed==ITEM_POTATO_SEED: return make_potato_crop_mesh(3)
+	return make_carrot_crop_mesh(3)
 
 func plant_seed(p: Vector3i,kind: int=ITEM_SEED) -> bool:
 	if kind not in CROP_SEEDS or stock(kind)<=0 or crop_growth.has(p) or plantings.has(p) or crop_growth.size()>=256 or p.y>=MAX_Y or p.y<=MIN_Y or absi(p.x)>=MAX_X or absi(p.z)>=MAX_Z:
@@ -3951,7 +4034,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	hotbar.offset_top=-164
 	hotbar.offset_bottom=-12
 	hotbar.call("set_atlas",material.albedo_texture)
-	hotbar.set_drag_forwarding(Callable(),_hotbar_accept_drop,_hotbar_receive_drop)
+	hotbar.set_drag_forwarding(_hotbar_drag,_hotbar_accept_drop,_hotbar_receive_drop)
 	update_health()
 	pause_panel=PanelContainer.new()
 	root.add_child(pause_panel)
@@ -3963,7 +4046,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.81"
+	title.text="Reino Goblin 0.1.82"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -4504,7 +4587,7 @@ func _furnace_slot_right(event: InputEvent,slot: int) -> void:
 		get_viewport().set_input_as_handled()
 
 func _furnace_drag(_pos: Vector2,kind: int,source: Control) -> Variant:
-	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or stock(kind)<=0: return null
+	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or stock(kind)<=0 or _furnace_input_kind(kind)<0: return null
 	var preview: Control=HOTBAR.new()
 	preview.size=Vector2(76,76)
 	preview.call("set_atlas",material.albedo_texture)
@@ -4538,8 +4621,11 @@ func _refresh_furnace_panel() -> void:
 		var button: Button=furnace_available_buttons[kind]
 		var quantity:=stock(kind)
 		button.get_child(0).call("set_inventory_icon",kind,quantity)
-		button.disabled=pending or not _furnace_source_available(state,kind)
+		button.disabled=pending or _furnace_input_kind(kind)<0 or not _furnace_source_available(state,kind)
 		button.tooltip_text="%s × %d · clique/arraste até 64; direito: metade; Shift+direito: tudo" % [item_name(kind),quantity]
+		if _furnace_input_kind(kind)<0: button.tooltip_text="%s × %d · não é ingrediente nem combustível" % [item_name(kind),quantity]
+		button.accessibility_name=button.tooltip_text
+	_refresh_station_player_inventory(FURNACE)
 	for slot: int in [FURNACE_QUEUE.RAW,FURNACE_QUEUE.FUEL,FURNACE_QUEUE.RESULT]:
 		var button: Button=furnace_input_slot if slot==FURNACE_QUEUE.RAW else (furnace_fuel_slot if slot==FURNACE_QUEUE.FUEL else furnace_output_slot)
 		var kind:=FURNACE_QUEUE.slot_kind(state,slot)
@@ -4652,50 +4738,130 @@ func _make_chest_tile(parent: Control,kind: int,inventory_side: bool) -> Button:
 	button.set_drag_forwarding(_chest_drag.bind(button,inventory_side),_chest_can_drop.bind(inventory_side),_chest_drop.bind(inventory_side))
 	return button
 
+func _make_storage_player_inventory(parent:Control,for_chest:bool) -> void:
+	var frame:=VBoxContainer.new()
+	parent.add_child(frame)
+	var label:=Label.new()
+	label.text="Seu inventário"
+	frame.add_child(label)
+	var search_row:=HBoxContainer.new()
+	frame.add_child(search_row)
+	var search:=LineEdit.new()
+	search.placeholder_text="Buscar item por nome"
+	search.clear_button_enabled=true
+	search.max_length=48
+	search.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	search_row.add_child(search)
+	var count:=Label.new()
+	count.custom_minimum_size.x=78
+	count.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	search_row.add_child(count)
+	var grid:=GridContainer.new()
+	grid.columns=5
+	grid.add_theme_constant_override("h_separation",8)
+	grid.add_theme_constant_override("v_separation",6)
+	frame.add_child(grid)
+	var buttons:Dictionary=chest_inventory_buttons if for_chest else furnace_available_buttons
+	for kind:int in inventory_kinds():
+		var source:Button
+		if for_chest:
+			source=_make_chest_tile(grid,kind,true)
+		else:
+			source=_make_furnace_slot(grid,item_name(kind),_furnace_inventory_click.bind(kind))
+			source.gui_input.connect(_furnace_inventory_right.bind(kind))
+			source.set_drag_forwarding(_furnace_drag.bind(kind,source),Callable(),Callable())
+		source.custom_minimum_size=Vector2(86,78)
+		buttons[kind]=source
+	var blanks:Array[Button]=[]
+	for i:int in range(INVENTORY_PAGE_SIZE):
+		var blank:Button
+		if for_chest: blank=_make_chest_tile(grid,AIR,true)
+		else: blank=_make_furnace_slot(grid,"Espaço livre",func():pass)
+		blank.custom_minimum_size=Vector2(86,78)
+		blank.tooltip_text="Espaço livre"
+		blank.accessibility_name=blank.tooltip_text
+		blanks.append(blank)
+	var navigation:=HBoxContainer.new()
+	navigation.add_theme_constant_override("separation",8)
+	frame.add_child(navigation)
+	var prev:=Button.new()
+	prev.text="‹ Anterior"
+	navigation.add_child(prev)
+	var page:=Label.new()
+	page.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	page.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	navigation.add_child(page)
+	var next:=Button.new()
+	next.text="Próxima ›"
+	navigation.add_child(next)
+	var key:=CHEST if for_chest else FURNACE
+	station_inventory_views[key]={"frame":frame,"grid":grid,"search":search,"count":count,"prev":prev,"page":page,"next":next,"blanks":blanks}
+	search.text_changed.connect(_station_inventory_search.bind(key))
+	search.text_submitted.connect(func(_text:String):search.release_focus())
+	prev.pressed.connect(_station_inventory_change_page.bind(-1,key))
+	next.pressed.connect(_station_inventory_change_page.bind(1,key))
+	if for_chest:
+		for target:Control in [frame,grid]:
+			target.set_drag_forwarding(Callable(),_chest_can_drop.bind(true),_chest_drop.bind(true))
+
+func _station_inventory_search(_text:String,key:int) -> void:
+	if active_storage_kind!=key: return
+	station_inventory_page=0
+	refresh_storage_panel()
+
+func _station_inventory_change_page(direction:int,key:int) -> void:
+	if active_storage_kind!=key: return
+	station_inventory_page+=direction
+	station_inventory_views[key]["search"].release_focus()
+	refresh_storage_panel()
+
+func _refresh_station_player_inventory(key:int) -> void:
+	if not station_inventory_views.has(key): return
+	var view:Dictionary=station_inventory_views[key]
+	var query:=inventory_search_key(view["search"].text)
+	var buttons:Dictionary=chest_inventory_buttons if key==CHEST else furnace_available_buttons
+	var matches:Array[int]=[]
+	var total:=0
+	for kind:int in inventory_kinds():
+		if stock(kind)<=0: continue
+		total+=1
+		if query.is_empty() or inventory_search_key(item_name(kind)).contains(query): matches.append(kind)
+	var pages:=maxi(1,ceili(float(matches.size())/INVENTORY_PAGE_SIZE))
+	station_inventory_page=clampi(station_inventory_page,0,pages-1)
+	var first:=station_inventory_page*INVENTORY_PAGE_SIZE
+	var last:=mini(matches.size(),first+INVENTORY_PAGE_SIZE)
+	for kind:int in buttons:
+		var item:Button=buttons[kind]
+		item.visible=false
+	for index in range(first,last):
+		var item:Button=buttons[matches[index]]
+		item.visible=true
+	for i in range(view["blanks"].size()):
+		view["blanks"][i].visible=i<INVENTORY_PAGE_SIZE-(last-first)
+	view["count"].text="%d de %d" % [matches.size(),total]
+	view["page"].text="Página %d de %d · %d–%d" % [station_inventory_page+1,pages,first+1 if not matches.is_empty() else 0,last]
+	view["prev"].disabled=station_inventory_page<=0
+	view["next"].disabled=station_inventory_page>=pages-1
+	_fit_storage_panel.call_deferred()
+
 func _make_chest_grid(parent: Control) -> void:
 	chest_grid_panel=HBoxContainer.new()
 	chest_grid_panel.add_theme_constant_override("separation",20)
 	parent.add_child(chest_grid_panel)
-	var left:=VBoxContainer.new()
-	left.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	chest_grid_panel.add_child(left)
-	var inventory_label:=Label.new()
-	inventory_label.text="Seu inventário"
-	left.add_child(inventory_label)
-	var scroll:=ScrollContainer.new()
-	scroll.custom_minimum_size=Vector2(360,290)
-	scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
-	left.add_child(scroll)
-	var inventory_grid:=GridContainer.new()
-	inventory_grid.columns=5
-	inventory_grid.add_theme_constant_override("h_separation",3)
-	inventory_grid.add_theme_constant_override("v_separation",3)
-	inventory_grid.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	scroll.add_child(inventory_grid)
-	# Drops anywhere in the opposite panel work, including empty inventory.
-	for target: Control in [left,scroll,inventory_grid]:
-		target.set_drag_forwarding(Callable(),_chest_can_drop.bind(true),_chest_drop.bind(true))
-	for kind: int in inventory_kinds():
-		chest_inventory_buttons[kind]=_make_chest_tile(inventory_grid,kind,true)
+	_make_storage_player_inventory(chest_grid_panel,true)
 	var right:=VBoxContainer.new()
 	right.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	chest_grid_panel.add_child(right)
 	var chest_label:=Label.new()
 	chest_label.text="Itens do baú"
 	right.add_child(chest_label)
-	var chest_scroll:=ScrollContainer.new()
-	chest_scroll.custom_minimum_size=Vector2(475,290)
-	chest_scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
-	chest_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
-	right.add_child(chest_scroll)
 	var chest_grid:=GridContainer.new()
 	chest_slot_grid=chest_grid
 	chest_grid.columns=7
 	chest_grid.add_theme_constant_override("h_separation",3)
 	chest_grid.add_theme_constant_override("v_separation",3)
-	chest_scroll.add_child(chest_grid)
-	for target: Control in [right,chest_scroll,chest_grid]:
+	right.add_child(chest_grid)
+	for target:Control in [right,chest_grid]:
 		target.set_drag_forwarding(Callable(),_chest_can_drop.bind(false),_chest_drop.bind(false))
 	for i in range(LAN_SESSION.STORE.CHEST_SLOTS):
 		chest_item_buttons.append(_make_chest_tile(chest_grid,AIR,false))
@@ -4732,10 +4898,12 @@ func _refresh_chest_grid() -> void:
 	for kind: int in chest_inventory_buttons:
 		var button: Button=chest_inventory_buttons[kind]
 		var quantity:=stock(kind)
-		button.visible=_chest_item_allowed(kind) and quantity>0
+		button.disabled=not _chest_item_allowed(kind)
 		button.get_child(0).call("set_inventory_icon",kind,quantity)
 		button.tooltip_text="%s × %d · arraste/Shift + direito até 64; direito metade" % [item_name(kind),quantity]
+		if not _chest_item_allowed(kind): button.tooltip_text="%s × %d · não pode guardar neste baú" % [item_name(kind),quantity]
 		button.accessibility_name=button.tooltip_text
+	_refresh_station_player_inventory(CHEST)
 	var group:=chest_group(active_storage_cell)
 	var capacity:=LAN_SESSION.STORE.CHEST_SLOTS*group.size()
 	while chest_item_buttons.size()<capacity: chest_item_buttons.append(_make_chest_tile(chest_slot_grid,AIR,false))
@@ -4774,10 +4942,10 @@ func make_storage_panel(root: Control) -> void:
 	storage_panel=PanelContainer.new()
 	root.add_child(storage_panel)
 	storage_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	storage_panel.offset_left=-320
-	storage_panel.offset_right=320
-	storage_panel.offset_top=-180
-	storage_panel.offset_bottom=180
+	storage_panel.grow_horizontal=Control.GROW_DIRECTION_BOTH
+	storage_panel.grow_vertical=Control.GROW_DIRECTION_BOTH
+	get_viewport().size_changed.connect(_fit_storage_panel)
+	storage_panel.resized.connect(_fit_storage_panel)
 	var box:=VBoxContainer.new()
 	storage_panel.add_child(box)
 	storage_heading=Label.new()
@@ -4802,26 +4970,7 @@ func make_storage_panel(root: Control) -> void:
 	furnace_buttons=HBoxContainer.new()
 	furnace_buttons.add_theme_constant_override("separation",18)
 	box.add_child(furnace_buttons)
-	var available:=VBoxContainer.new()
-	available.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	furnace_buttons.add_child(available)
-	var available_label:=Label.new()
-	available_label.text="Ingredientes do inventário"
-	available.add_child(available_label)
-	var available_grid:=GridContainer.new()
-	available_grid.columns=3
-	available_grid.add_theme_constant_override("h_separation",4)
-	available_grid.add_theme_constant_override("v_separation",2)
-	available.add_child(available_grid)
-	for kind: int in FURNACE_QUEUE.RAWS+FURNACE_QUEUE.FUELS:
-		var source:=_make_furnace_slot(available_grid,item_name(kind),_furnace_inventory_click.bind(kind))
-		source.gui_input.connect(_furnace_inventory_right.bind(kind))
-		source.set_drag_forwarding(_furnace_drag.bind(kind,source),Callable(),Callable())
-		furnace_available_buttons[kind]=source
-	var instructions:=Label.new()
-	instructions.text="Clique ou arraste: até 64 · direito: metade · Shift+direito: tudo"
-	instructions.add_theme_font_size_override("font_size",13)
-	available.add_child(instructions)
+	_make_storage_player_inventory(furnace_buttons,false)
 	var ingredients:=VBoxContainer.new()
 	ingredients.alignment=BoxContainer.ALIGNMENT_CENTER
 	furnace_buttons.add_child(ingredients)
@@ -4866,6 +5015,18 @@ func make_storage_panel(root: Control) -> void:
 	close.pressed.connect(func(): set_inventory(false))
 	box.add_child(close)
 	storage_panel.hide()
+
+func _fit_storage_panel() -> void:
+	if not is_instance_valid(storage_panel) or not storage_panel.visible: return
+	var viewport_size:=get_viewport().get_visible_rect().size
+	var available:=Vector2(maxf(1.0,viewport_size.x-20),maxf(1.0,viewport_size.y-20.0))
+	# Double chests expose all 56 slots; fit the complete frame, never scroll.
+	var extent:=storage_panel.get_combined_minimum_size()
+	if not storage_panel.size.is_equal_approx(extent): storage_panel.size=extent
+	storage_panel.pivot_offset=extent*.5
+	var factor:=clampf(minf(available.x/maxf(1.0,extent.x),available.y/maxf(1.0,extent.y)),.05,1.0)
+	storage_panel.scale=Vector2.ONE*factor
+	storage_panel.position=viewport_size*.5-extent*.5
 
 func storage_action(action: int) -> void:
 	if active_storage_kind!=CHEST: return
@@ -5032,13 +5193,12 @@ func open_storage(cell: Vector3i,kind: int) -> void:
 	storage_select.hide()
 	storage_buttons.hide()
 	chest_grid_panel.visible=kind==CHEST
-	storage_panel.offset_left=-460 if kind==CHEST else -320
-	storage_panel.offset_right=460 if kind==CHEST else 320
-	storage_panel.offset_top=-250 if kind==CHEST else -180
-	storage_panel.offset_bottom=250 if kind==CHEST else 180
+	station_inventory_page=0
+	station_inventory_views[kind]["search"].text=""
 	furnace_buttons.visible=kind==FURNACE
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
 	refresh_storage_panel()
+	_fit_storage_panel.call_deferred()
 
 func toggle_armor(kind: int) -> bool:
 	if lan_mode or kind not in ARMOR_ITEMS: return false
@@ -5158,10 +5318,10 @@ func make_inventory(root: Control) -> void:
 	inventory_panel=PanelContainer.new()
 	root.add_child(inventory_panel)
 	inventory_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	inventory_panel.offset_left=-425
-	inventory_panel.offset_right=425
-	inventory_panel.offset_top=-225
-	inventory_panel.offset_bottom=225
+	inventory_panel.offset_left=-480
+	inventory_panel.offset_right=480
+	inventory_panel.offset_top=-285
+	inventory_panel.offset_bottom=285
 	inventory_panel.grow_horizontal=Control.GROW_DIRECTION_BOTH
 	inventory_panel.grow_vertical=Control.GROW_DIRECTION_BOTH
 	inventory_panel.resized.connect(_fit_inventory_panel)
@@ -5169,7 +5329,8 @@ func make_inventory(root: Control) -> void:
 	var box:=VBoxContainer.new()
 	inventory_panel.add_child(box)
 	var title:=Label.new()
-	title.text="Inventário · arraste para a hotbar; Shift + direito: espaço livre"
+	title.text="Inventário · arraste para a hotbar; Shift + direito: espaço livre
+Direito na hotbar: esvaziar atalho (sem jogar o item fora)"
 	box.add_child(title)
 	var layout:=HBoxContainer.new()
 	layout.add_theme_constant_override("separation",18)
@@ -5195,15 +5356,36 @@ func make_inventory(root: Control) -> void:
 	inventory_count_label.add_theme_font_size_override("font_size",14)
 	search_row.add_child(inventory_count_label)
 	var scroll:=ScrollContainer.new()
-	scroll.custom_minimum_size=Vector2(420,236)
+	# The first four rows must fit without scrolling, at every viewport.
+	scroll.custom_minimum_size=Vector2(480,336)
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	left.add_child(scroll)
 	inventory_items=GridContainer.new()
-	inventory_items.columns=4
+	inventory_items.columns=5
 	inventory_items.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
 	inventory_items.add_theme_constant_override("h_separation",8)
 	inventory_items.add_theme_constant_override("v_separation",6)
 	scroll.add_child(inventory_items)
+	for target:Control in [scroll,inventory_items]: target.set_drag_forwarding(Callable(),_hotbar_return_accept,_hotbar_return_drop)
+	var pagination:=HBoxContainer.new()
+	pagination.add_theme_constant_override("separation",8)
+	left.add_child(pagination)
+	inventory_prev_page=Button.new()
+	inventory_prev_page.text="‹ Anterior"
+	inventory_prev_page.tooltip_text="Mostrar os 20 tipos anteriores"
+	inventory_prev_page.pressed.connect(_inventory_change_page.bind(-1))
+	pagination.add_child(inventory_prev_page)
+	inventory_page_label=Label.new()
+	inventory_page_label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	inventory_page_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	inventory_page_label.text="Página 1 de 1"
+	pagination.add_child(inventory_page_label)
+	inventory_next_page=Button.new()
+	inventory_next_page.text="Próxima ›"
+	inventory_next_page.tooltip_text="Mostrar os próximos 20 tipos"
+	inventory_next_page.pressed.connect(_inventory_change_page.bind(1))
+	pagination.add_child(inventory_next_page)
 	var right:=VBoxContainer.new()
 	right.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	layout.add_child(right)
@@ -5307,11 +5489,16 @@ func make_inventory(root: Control) -> void:
 
 func _fit_inventory_panel() -> void:
 	if not is_instance_valid(inventory_panel): return
-	var available:=get_viewport().get_visible_rect().size-Vector2(20,20)
+	var viewport_size:=get_viewport().get_visible_rect().size
+	# The six-slot hotbar is a drag target while inventory is open; never
+	# let the larger panel overlap it. Center the panel in the upper region.
+	var reserved_bottom:=164.0
+	var available:=Vector2(maxf(1.0,viewport_size.x-20.0),maxf(1.0,viewport_size.y-reserved_bottom-20.0))
 	var extent:=inventory_panel.size
 	inventory_panel.pivot_offset=extent*.5
-	var scale_factor:=clampf(minf(available.x/maxf(1.0,extent.x),available.y/maxf(1.0,extent.y)),.2,1.0)
+	var scale_factor:=clampf(minf(available.x/maxf(1.0,extent.x),available.y/maxf(1.0,extent.y)),.05,1.0)
 	inventory_panel.scale=Vector2.ONE*scale_factor
+	inventory_panel.position=Vector2(viewport_size.x*.5,(viewport_size.y-reserved_bottom)*.5)-extent*.5
 
 func _recipe_book_icon() -> Texture2D:
 	# Repo-native, high-contrast open-book silhouette, independent of system emoji fonts.
@@ -5322,15 +5509,93 @@ func _recipe_book_icon() -> Texture2D:
 func _set_recipe_book(open: bool) -> void:
 	_reset_craft_gesture()
 	if not is_instance_valid(recipe_book_panel) or not is_instance_valid(recipe_book_button): return
+	recipe_book_detail_index=0
 	recipe_book_button.set_pressed_no_signal(open)
 	recipe_book_panel.visible=open
 	recipe_crafting_row.visible=not open
 	if open:
 		recipe_book_panel.scroll_vertical=0
+		_refresh_recipe_book_availability()
 		if is_instance_valid(inventory_search): inventory_search.release_focus()
+
+# Exact output quantity for both LAN-supported and solo-only catalog entries.
+func _recipe_book_output(entry: Array) -> int:
+	var kind:int=entry[0]
+	var result:=LAN_SESSION.craft_preview(entry[1])
+	if result.x==kind: return result.y
+	match kind:
+		ITEM_ARROW,WOOD_STAIRS: return 4
+		WOOD_LADDER: return 3
+	return 1
+
+func _recipe_book_status(entry: Array) -> Dictionary:
+	var kind:int=entry[0]
+	var amount:=_recipe_book_output(entry)
+	var needs:=recipe_ingredients(entry[1])
+	var missing:=PackedStringArray()
+	var ingredients:=PackedStringArray()
+	for ingredient:int in needs:
+		var required:=int(needs[ingredient])
+		var owned:=stock(ingredient)
+		var absent:=maxi(0,required-owned)
+		ingredients.append("%s: %d necessário(s), %d no estoque%s" % [item_name(ingredient),required,owned," · faltam %d" % absent if absent>0 else " · OK"])
+		if absent>0: missing.append("%d %s" % [absent,item_name(ingredient)])
+	var cap:=LAN_SESSION.STORE.MAX_TOOL_STACK if durable_item(kind) else LAN_SESSION.STORE.MAX_STOCK
+	var capacity_ok:=stock(kind)+amount<=cap
+	var ready:=missing.is_empty() and capacity_ok
+	var pending:bool=lan_mode and (not is_instance_valid(lan) or not lan.ready_for_play or lan.craft_pending)
+	var reason: String=""
+	if not missing.is_empty(): reason="Faltam: "+", ".join(missing)
+	if not capacity_ok: reason+=(" · " if not reason.is_empty() else "")+"Sem espaço para o resultado."
+	if pending: reason+=(" · " if not reason.is_empty() else "")+"Aguardando o anfitrião."
+	ready=ready and not pending
+	var heading: String="%s × %d — %s" % [item_name(kind),amount,"Disponível" if ready else "Indisponível"]
+	var tooltip: String=heading+"
+Ingredientes:
+"+ "
+".join(ingredients)
+	if not reason.is_empty(): tooltip+="
+"+reason
+	if ready:
+		tooltip+="
+Clique: montar receita."
+		if craft_at_bench: tooltip+=" Shift + esquerdo: fabricar máximo."
+	return {"ready":ready,"tooltip":tooltip,"reason":reason}
+
+func _queue_recipe_book_availability() -> void:
+	# A stock sync can change dozens of kinds in one packet. Coalesce updates
+	# without rebuilding controls, moving scroll, or altering reservations.
+	if recipe_availability_queued or not is_instance_valid(recipe_book_panel) or not recipe_book_panel.visible: return
+	recipe_availability_queued=true
+	_refresh_recipe_book_availability.call_deferred()
+
+func _refresh_recipe_book_availability(force: bool=false) -> void:
+	recipe_availability_queued=false
+	if not is_instance_valid(recipe_book_grid) or (not force and not recipe_book_panel.visible): return
+	for i in range(mini(recipe_patterns.size(),recipe_book_grid.get_child_count())):
+		var button:Button=recipe_book_grid.get_child(i)
+		var info:=_recipe_book_status(recipe_patterns[i])
+		var ready:=bool(info["ready"])
+		var icon:Control=button.get_child(0)
+		icon.material=null if ready else recipe_unavailable_material
+		icon.modulate=Color.WHITE if ready else Color(.64,.64,.64,.95)
+		var frame:Panel=button.get_node("AvailabilityFrame")
+		frame.visible=ready
+		var badge:Label=button.get_node("AvailabilityBadge/AvailabilitySymbol")
+		badge.text="✓" if ready else "×"
+		button.set_meta("recipe_available",ready)
+		button.tooltip_text=info["tooltip"]
+		button.accessibility_name=button.tooltip_text
+	if recipe_book_detail_index>0 and recipe_book_detail_index<=recipe_patterns.size() and is_instance_valid(recipe_feedback):
+		recipe_feedback.text=_recipe_book_status(recipe_patterns[recipe_book_detail_index-1])["tooltip"]
 
 func _refresh_recipe_book() -> void:
 	if not is_instance_valid(recipe_book_grid): return
+	if recipe_unavailable_material==null:
+		var shader:=Shader.new()
+		shader.code="shader_type canvas_item; void fragment() { float grey = dot(COLOR.rgb, vec3(0.299, 0.587, 0.114)); COLOR = vec4(vec3(grey * 0.78), COLOR.a); }"
+		recipe_unavailable_material=ShaderMaterial.new()
+		recipe_unavailable_material.shader=shader
 	for child in recipe_book_grid.get_children():
 		recipe_book_grid.remove_child(child)
 		child.queue_free()
@@ -5340,8 +5605,6 @@ func _refresh_recipe_book() -> void:
 		var button:=Button.new()
 		button.flat=true
 		button.custom_minimum_size=Vector2(72,72)
-		button.tooltip_text=recipe_picker.get_item_text(i+1)+(" · Shift + esquerdo: fabricar máximo" if craft_at_bench else "")
-		button.accessibility_name=button.tooltip_text
 		button.pressed.connect(_select_book_recipe.bind(i+1))
 		recipe_book_grid.add_child(button)
 		var icon: Control=HOTBAR.new()
@@ -5349,9 +5612,44 @@ func _refresh_recipe_book() -> void:
 		icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
 		icon.call("set_atlas",material.albedo_texture)
-		var result:=LAN_SESSION.craft_preview(entry[1])
-		var amount:=result.y if result.x==kind else (4 if kind==ITEM_ARROW else 1)
-		icon.call("set_inventory_icon",kind,amount)
+		icon.call("set_inventory_icon",kind,_recipe_book_output(entry))
+		# A bright frame + checkmark distinguishes availability by shape,
+		# not hue alone. An unavailable item retains its picture + cross.
+		var frame:=Panel.new()
+		frame.name="AvailabilityFrame"
+		frame.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		button.add_child(frame)
+		frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var border:=StyleBoxFlat.new()
+		border.bg_color=Color.TRANSPARENT
+		border.border_color=Color("#f0e2b7")
+		border.set_border_width_all(2)
+		border.set_corner_radius_all(7)
+		frame.add_theme_stylebox_override("panel",border)
+		var marker:=PanelContainer.new()
+		marker.name="AvailabilityBadge"
+		marker.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		button.add_child(marker)
+		marker.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+		marker.offset_left=-24
+		marker.offset_right=-2
+		marker.offset_top=2
+		marker.offset_bottom=24
+		var background:=StyleBoxFlat.new()
+		background.bg_color=Color("#24292c")
+		background.border_color=Color("#e6e2d6")
+		background.set_border_width_all(1)
+		background.set_corner_radius_all(4)
+		marker.add_theme_stylebox_override("panel",background)
+		var badge:=Label.new()
+		badge.name="AvailabilitySymbol"
+		badge.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		badge.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		badge.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+		badge.add_theme_font_size_override("font_size",17)
+		badge.add_theme_color_override("font_color",Color.WHITE)
+		marker.add_child(badge)
+	_refresh_recipe_book_availability(true)
 
 # Handle the gesture before the ordinary Button press so releasing the
 # mouse cannot also select/replace the recipe after a bulk transaction.
@@ -5373,6 +5671,12 @@ func _craft_book_max(index: int) -> void:
 	if not inventory_open or not craft_at_bench or active_storage_kind!=AIR or index<=0 or index>recipe_patterns.size(): return
 	if lan_mode and (not is_instance_valid(lan) or not lan.ready_for_play or lan.craft_pending): return
 	var entry:Array=recipe_patterns[index-1]
+	var status:=_recipe_book_status(entry)
+	if not bool(status["ready"]):
+		recipe_book_detail_index=index
+		recipe_feedback.text=status["tooltip"]
+		return
+	recipe_book_detail_index=0
 	# The normal selection already validates the exact catalog pattern against
 	# the current mode and returns the previous cursor's unspent reservation.
 	_pick_recipe(index)
@@ -5412,6 +5716,14 @@ func _craft_book_max(index: int) -> void:
 	hud_update()
 
 func _select_book_recipe(index: int) -> void:
+	if index<=0 or index>recipe_patterns.size(): return
+	var status:=_recipe_book_status(recipe_patterns[index-1])
+	if not bool(status["ready"]):
+		# Do not disable the Button: a player can tap an unavailable
+		# recipe to inspect the full ingredient list and missing stock.
+		recipe_book_detail_index=index
+		recipe_feedback.text=status["tooltip"]
+		return
 	_set_recipe_book(false)
 	_pick_recipe(index)
 
@@ -6005,6 +6317,7 @@ func _craft_consume_reservations(batches: int) -> void:
 
 func refresh_craft_grid() -> void:
 	_craft_normalize_amounts()
+	_refresh_recipe_book_availability()
 	for i in range(craft_icons.size()):
 		craft_icons[i].call("set_inventory_icon",craft_cells[i],craft_amounts[i])
 	if is_instance_valid(inventory_items):
@@ -6022,7 +6335,7 @@ func refresh_craft_grid() -> void:
 	craft_result_icon.call("set_inventory_icon",result.x,result.y if batches>0 else 0)
 	craft_result_button.disabled=result.x==0 or batches==0
 	craft_result_button.tooltip_text="%s × %d · Shift: até %d" % [item_name(result.x),result.y,result.y*batches] if batches>0 else "Nenhuma receita"
-	if is_instance_valid(recipe_feedback): recipe_feedback.text="Resultado: %s × %d · Shift: %d" % [item_name(result.x),result.y,result.y*batches] if batches>0 else "Escolha os ingredientes ou uma receita rápida."
+	if is_instance_valid(recipe_feedback) and not (is_instance_valid(recipe_book_panel) and recipe_book_panel.visible and recipe_book_detail_index>0): recipe_feedback.text="Resultado: %s × %d · Shift: %d" % [item_name(result.x),result.y,result.y*batches] if batches>0 else "Escolha os ingredientes ou uma receita rápida."
 	_craft_update_cursor()
 
 func take_craft_result(maximum: bool=false) -> void:
@@ -6051,6 +6364,14 @@ func inventory_search_key(value: String) -> String:
 	return key
 
 func _inventory_search_changed(_query: String) -> void:
+	inventory_page=0
+	refresh_inventory()
+
+func _inventory_change_page(direction: int) -> void:
+	inventory_page+=direction
+	if is_instance_valid(inventory_search): inventory_search.release_focus()
+	# A page changes only the displayed kinds; the held cursor and grid
+	# reservations still refer to inventory stock, not UI button instances.
 	refresh_inventory()
 
 func refresh_inventory() -> void:
@@ -6058,18 +6379,28 @@ func refresh_inventory() -> void:
 		inventory_items.remove_child(child)
 		child.queue_free()
 	var key:=inventory_search_key(inventory_search.text) if is_instance_valid(inventory_search) else ""
-	var found:=0
+	var matches:Array[int]=[]
 	var total:=0
 	for item: int in inventory_kinds():
 		if stock(item)<=0: continue
 		total+=1
 		if not key.is_empty() and not inventory_search_key(item_name(item)).contains(key): continue
+		matches.append(item)
+	var pages:=maxi(1,ceili(float(matches.size())/INVENTORY_PAGE_SIZE))
+	inventory_page=clampi(inventory_page,0,pages-1)
+	var first:=inventory_page*INVENTORY_PAGE_SIZE
+	var end:=mini(first+INVENTORY_PAGE_SIZE,matches.size())
+	for i in range(first,end):
+		var item:=matches[i]
 		add_inventory_circle(item,stock(item))
-		found+=1
-	if is_instance_valid(inventory_count_label):
-		inventory_count_label.text="%d de %d" % [found,total]
-	while inventory_items.get_child_count()<12:
+	while inventory_items.get_child_count()<INVENTORY_PAGE_SIZE:
 		add_inventory_circle(0,0)
+	if is_instance_valid(inventory_count_label):
+		inventory_count_label.text="%d de %d" % [matches.size(),total]
+	if is_instance_valid(inventory_page_label):
+		inventory_page_label.text="Página %d de %d · %d–%d" % [inventory_page+1,pages,first+1 if not matches.is_empty() else 0,end]
+		inventory_prev_page.disabled=inventory_page<=0
+		inventory_next_page.disabled=inventory_page>=pages-1
 	refresh_craft_grid()
 	refresh_armor_buttons()
 
@@ -6186,7 +6517,7 @@ func add_inventory_circle(item: int, amount: int) -> void:
 		if item==ITEM_WOOD_SWORD and not sword_durability.is_empty(): button.tooltip_text+=" | Durabilidade %d/30" % sword_durability[0]
 		if item in NEW_TOOLS or item in BUCKET_ITEMS: button.tooltip_text+=" | Durabilidade %d/%d" % [tool_remaining(item),tool_max(item)]
 		button.pressed.connect(_assign_inventory_item.bind(item))
-		button.set_drag_forwarding(_inventory_drag.bind(item,button),Callable(),Callable())
+		button.set_drag_forwarding(_inventory_drag.bind(item,button),_hotbar_return_accept,_hotbar_return_drop)
 	else:
 		button.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	inventory_items.add_child(button)
@@ -6216,6 +6547,52 @@ func hotbar_slot_at(pos: Vector2) -> int:
 	var center:=Vector2(start+39.0+78.0*slot,96.0)
 	if center.distance_to(pos)>38.0: return 0
 	return slot+1
+
+# A hotbar slot is an assignment, never a separate stock container.
+func _hotbar_editable() -> bool:
+	return inventory_open and active_storage_kind==AIR and is_instance_valid(inventory_panel) and inventory_panel.is_visible_in_tree()
+
+func clear_hotbar_slot(slot: int) -> bool:
+	if not _hotbar_editable() or slot<1 or slot>6 or slot_items[slot-1]==AIR: return false
+	slot_items[slot-1]=AIR
+	selected=slot
+	if is_instance_valid(inventory_slot): inventory_slot.select(slot-1)
+	hit_text="Mão vazia: atalho removido, item guardado no inventário."
+	hud_update()
+	return true
+
+func _hotbar_drag(pos: Vector2) -> Variant:
+	if not _hotbar_editable(): return null
+	var slot:=hotbar_slot_at(pos)
+	if slot<=0 or slot_items[slot-1]==AIR: return null
+	var kind:=slot_items[slot-1]
+	var preview:Control=HOTBAR.new()
+	preview.size=Vector2(76,76)
+	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	preview.call("set_atlas",material.albedo_texture)
+	preview.call("set_inventory_icon",kind,stock(kind))
+	hotbar.set_drag_preview(preview)
+	return {"hotbar_slot":slot,"hotbar_kind":kind}
+
+func _hotbar_return_accept(_pos: Vector2,data: Variant) -> bool:
+	if not _hotbar_editable() or not data is Dictionary or not data.get("hotbar_slot") is int or not data.get("hotbar_kind") is int: return false
+	var slot:=int(data["hotbar_slot"])
+	return slot>=1 and slot<=6 and slot_items[slot-1]!=AIR and slot_items[slot-1]==int(data["hotbar_kind"])
+
+func _hotbar_return_drop(pos: Vector2,data: Variant) -> void:
+	if _hotbar_return_accept(pos,data): clear_hotbar_slot(int(data["hotbar_slot"]))
+
+func _hotbar_clear_input(event: InputEvent) -> bool:
+	if not event is InputEventMouseButton or event.button_index!=MOUSE_BUTTON_RIGHT: return false
+	if not event.pressed and hotbar_clear_click:
+		hotbar_clear_click=false
+		return true
+	if not event.pressed or not _hotbar_editable() or not is_instance_valid(hotbar): return false
+	var slot:=hotbar_slot_at(event.position-hotbar.get_global_rect().position)
+	if not hotbar.get_global_rect().has_point(event.position) or slot<=0: return false
+	hotbar_clear_click=true
+	clear_hotbar_slot(slot)
+	return true
 
 func _hotbar_accept_drop(pos: Vector2,data: Variant) -> bool:
 	return inventory_open and data is Dictionary and data.has("inventory_item") and stock(int(data["inventory_item"]))>0 and hotbar_slot_at(pos)>0
@@ -6257,10 +6634,12 @@ func set_inventory(open: bool,bench: bool=false,bench_cell: Vector3i=Vector3i(0,
 	hotbar.mouse_filter=Control.MOUSE_FILTER_STOP if open else Control.MOUSE_FILTER_IGNORE
 	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	if open:
+		inventory_page=0
 		inventory_search.text=""
 		build_craft_grid(bench)
 		inventory_slot.select(selected-1)
 		refresh_inventory()
+		_fit_inventory_panel.call_deferred()
 	else:
 		inventory_search.release_focus()
 		craft_cells.fill(0)
@@ -6498,7 +6877,7 @@ func _hotbar_quick_assign(kind: int) -> bool:
 				inventory_slot.select(i)
 				refresh_inventory()
 				return true
-	hit_text="Hotbar cheia: arraste para trocar um espaço."
+	hit_text="Hotbar cheia: direito em um espaço para esvaziar, ou arraste para trocar."
 	hud_update()
 	return false
 
@@ -6518,7 +6897,7 @@ func _input(event: InputEvent) -> void:
 	if lan_disconnected:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE: get_viewport().set_input_as_handled()
 		return
-	if _recipe_book_max_input(event) or _hotbar_shortcut_input(event) or _craft_gesture_input(event):
+	if _hotbar_clear_input(event) or _recipe_book_max_input(event) or _hotbar_shortcut_input(event) or _craft_gesture_input(event):
 		get_viewport().set_input_as_handled()
 		return
 	if inventory_open and event is InputEventKey and event.pressed and event.keycode in [KEY_ESCAPE,KEY_E]:
@@ -6633,7 +7012,7 @@ func lan_capture_profile() -> Dictionary:
 	var slots: Array=[]
 	for i in range(6):
 		var kind:=slot_items[i]
-		slots.append(kind if kind in LAN_SESSION.ITEMS else LAN_SESSION.DEFAULT_SLOTS[i])
+		slots.append(kind if kind==AIR or kind in LAN_SESSION.ITEMS else LAN_SESSION.DEFAULT_SLOTS[i])
 	var inventory: Array=[]
 	for kind: int in LAN_SESSION.ITEMS:
 		if stock(kind)>0: inventory.append([kind,stock(kind)])
@@ -7091,8 +7470,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
+			if not TORCH_RULES.whole(saved_slots[i],0,HAY_BLOCK): continue
 			var kind:=int(saved_slots[i])
-			if kind in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK]: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK]: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -7138,7 +7518,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation==3 or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.81"
+	get_window().title = "Reino Goblin 0.1.82"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -7151,11 +7531,14 @@ func _ready() -> void:
 	load_lab()
 	apple_material.roughness=.70
 	sprout_mesh=make_sprout_mesh()
-	crop_mesh=make_crop_mesh()
+	for stage in range(4):
+		carrot_stage_meshes.append(make_carrot_crop_mesh(stage))
+		potato_stage_meshes.append(make_potato_crop_mesh(stage))
+		wheat_stage_meshes.append(make_wheat_crop_mesh(stage))
+	crop_mesh=carrot_stage_meshes[3]
 	crop_variant_meshes[ITEM_SEED]=crop_mesh
-	for stage in range(4): wheat_stage_meshes.append(make_wheat_crop_mesh(stage))
 	crop_variant_meshes[ITEM_WHEAT_SEED]=wheat_stage_meshes[3]
-	crop_variant_meshes[ITEM_POTATO_SEED]=make_variant_crop_mesh(ITEM_POTATO_SEED)
+	crop_variant_meshes[ITEM_POTATO_SEED]=potato_stage_meshes[3]
 	crop_material.vertex_color_use_as_albedo=true
 	crop_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 	crop_material.cull_mode=BaseMaterial3D.CULL_DISABLED
@@ -7333,6 +7716,37 @@ func crossed_water(from: Vector3,to: Vector3) -> bool:
 func swim_vertical_target(rising: bool,fast_dive: bool) -> float:
 	if rising: return 2.8
 	return -4.0 if fast_dive else -2.0
+
+# Near a real bank, keep rising after the feet break the water surface.
+# The swim/air transition otherwise loses upward thrust while the capsule is
+# still blocked by the bank. No position snap or general air jump.
+func shallow_water_jump(pos: Vector3) -> bool:
+	var cell:=Vector3i(floori(pos.x),floori(pos.y+.15),floori(pos.z))
+	return block_at(cell)==WATER and block_at(cell+Vector3i.UP)!=WATER and surface_height(cell)<=.65
+
+func swim_shore_lip(pos: Vector3,direction: Vector3) -> float:
+	if direction.length_squared()<.01: return -INF
+	var water:=Vector3i(floori(pos.x),floori(pos.y+.15),floori(pos.z))
+	for offset in range(3):
+		var w:=water+Vector3i.DOWN*offset
+		if block_at(w)!=WATER: continue
+		if block_at(w+Vector3i.UP)==WATER: return -INF # rise normally in deep water
+		var surface:=float(w.y)+surface_height(w)
+		if pos.y<surface-.95 or pos.y>surface+1.19: return -INF
+		var ahead:=pos+Vector3(direction.x,0,direction.z).normalized()*.60
+		var cell:=Vector3i(floori(ahead.x),w.y,floori(ahead.z))
+		if cell.x==w.x and cell.z==w.z: return -INF
+		for y in range(floori(surface+1.12)-1,w.y-1,-1):
+			cell.y=y
+			var top:=float(y)+1.0
+			if pos.y>top+.10 or top<surface-.10: continue
+			var center:=Vector3(cell)+Vector3(.5,.99,.5)
+			if not suffocation_solid_point(center): continue
+			var landing:=center+Vector3.UP*.045
+			if not position_is_clear(landing) or in_water(landing+Vector3.UP*.15): continue
+			return top
+		return -INF
+	return -INF
 
 func goblin_ground(cell: Vector3i) -> bool:
 	return solid_at(cell)!=AIR and block_at(cell+Vector3i.UP)==AIR and block_at(cell+Vector3i.UP*2)==AIR
@@ -8277,7 +8691,16 @@ func _physics_process(dt: float) -> void:
 		player.velocity.x=player_knockback.x
 		player.velocity.z=player_knockback.z
 	if cautious: player.velocity=safe_edge_velocity(player.position,player.velocity,dt)
-	if swimming:
+	var shore_lip:float=-INF
+	if jump_pressed and not sneak_pressed and (swimming or not grounded) and player_knockback_timer<=0.0 and move.length_squared()>.01:
+		shore_lip=swim_shore_lip(player.position,direction)
+	if swimming and grounded and jump_pressed and not sneak_pressed and player_knockback_timer<=0.0 and shallow_water_jump(player.position):
+		# Standing on the bed of a shallow stream is a normal ground jump.
+		player.velocity.y=5.4
+	elif is_finite(shore_lip):
+		# Only until the capsule can cross the ledge, always through real physics.
+		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),2.8,dt*12.0)
+	elif swimming:
 		var target_y:=swim_vertical_target(jump_pressed,sneak_pressed)
 		player.velocity.y=move_toward(clampf(player.velocity.y,-5.5,4.5),target_y,dt*8.0)
 	elif not grounded:
@@ -9057,7 +9480,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.81 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.82 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
