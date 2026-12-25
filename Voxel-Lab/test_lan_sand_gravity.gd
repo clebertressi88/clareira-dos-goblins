@@ -17,6 +17,19 @@ func wait_for(test:Callable,seconds:float=25)->bool:
 	return test.call()
 func stacked(g:Node)->bool:
 	return g.block_at(LOW)==g.SAND and g.block_at(LOW+Vector3i.UP)==g.SAND and g.block_at(SOURCE)==g.AIR and g.block_at(SOURCE+Vector3i.UP)==g.AIR
+# Drops now obey gravity and nearby players may collect before the
+# observer's timer fires. Count ground plus canonical inventory together.
+func material_total(l:Node,kind:int)->int:
+	var count:=0
+	for row:Dictionary in l.ground_drops.values():
+		if int(row["kind"])==kind:count+=int(row["amount"])
+	for stock:Dictionary in l.inventories.values():count+=int(stock.get(kind,0))
+	return count
+func ground_material_total(l:Node,kind:int)->int:
+	var count:=0
+	for row:Dictionary in l.ground_drops.values():
+		if int(row["kind"])==kind:count+=int(row["amount"])
+	return count
 func pond_state(g:Node)->bool:
 	return g.block_at(POND)==g.SAND and g.is_natural_water_source(POND) and not g.removed_water_sources.has(POND)
 func run()->void:
@@ -54,11 +67,18 @@ func run()->void:
 					near_guard=near_guard or l.positions[id].distance_to(Vector3(4.5,9.05,4.5))<.1
 					near_other=near_other or l.positions[id].distance_to(Vector3(8.5,10.0,4.5))<.1
 				return near_guard and near_other),"both guests synchronized positions"): return
+			var dirt_before:=material_total(l,g.DIRT)
+			var first_drop:=int(l.next_ground_drop_id)
 			for id:int in l.participants:
 				if id!=1: l._stock_add(id,43,1); l._send_stock(id)
 			if not check(await wait_for(func():return g.block_at(SUPPORT)==g.AIR),"concurrent mining removes support once"): return
 			await create_timer(.5).timeout
-			if not check(l.ground_item_total==1 and g.block_at(SOURCE)==g.SAND and g.block_at(LOW)==g.AIR,"one support drop; remote player blocks fall"): return
+			if not check(int(l.next_ground_drop_id)==first_drop+1 and material_total(l,g.DIRT)==dirt_before+1 and g.block_at(SOURCE)==g.SAND and g.block_at(LOW)==g.AIR,"one support drop or pickup conserved; remote player blocks fall"): return
+			# The removed support falls into the guard's pickup radius. Keep
+			# the guard in place until pickup confirms that physical falling
+			# material cannot bypass the separate sand-body obstruction.
+			if not check(await wait_for(func():return ground_material_total(l,g.DIRT)==0,8),"support drop reaches guard and is automatically collected"):return
+			if not check(material_total(l,g.DIRT)==dirt_before+1 and g.block_at(SOURCE)==g.SAND and g.block_at(LOW)==g.AIR,"pickup conserved once; stationary guard still prevents sand fall"):return
 			for id:int in l.participants:
 				if id!=1: l._stock_add(id,11,1); l._send_stock(id)
 			if not check(await wait_for(func():return g.block_at(LOW)==g.SAND),"guard moved and atomic sand fall resumed"): return
