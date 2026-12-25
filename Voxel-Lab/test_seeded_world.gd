@@ -46,14 +46,14 @@ func run()->void:
 	await scene_changed
 	g=current_scene
 	g.set_physics_process(false)
-	if not check(g.terrain_generation==5 and g.terrain_seed==A and g.world_biomes and g.active_save_path()==SEEDS.path_for(A,false),"new scene has unified seed"):return
+	if not check(g.terrain_generation==6 and g.terrain_seed==A and g.world_biomes and g.active_save_path()==SEEDS.path_for(A,false,6),"new scene has unified seed"):return
 	old_bytes=FileAccess.get_file_as_bytes(old_path) # actual save-before-switch
 	var first:=fingerprint(g)
 	g.changes[EDIT]=g.WOOD
 	g.change_stock(g.STONE,11)
 	if not check(g.save_lab() and SEEDS.exists(g.active_save_path()),"new world's edit and inventory persisted"):return
-	var data:=SOLO.read_valid(g.active_save_path(),true,5,A)
-	if not check(not data.is_empty() and SOLO.read_valid(g.active_save_path(),true,5,B).is_empty() and not SOLO.valid_data(data,true,1),"wrong-seed and legacy read fail closed"):return
+	var data:=SOLO.read_valid(g.active_save_path(),true,6,A)
+	if not check(not data.is_empty() and SOLO.read_valid(g.active_save_path(),true,6,B).is_empty() and not SOLO.valid_data(data,true,1),"wrong-seed and legacy read fail closed"):return
 	var file_a:=FileAccess.get_file_as_bytes(g.active_save_path())
 	g.set_menu(true)
 	g.show_world_menu()
@@ -68,15 +68,15 @@ func run()->void:
 	await scene_changed
 	g=current_scene
 	g.set_physics_process(false)
-	if not check(OS.get_process_id()==pid and g.terrain_generation==5 and g.terrain_seed==B and not g.changes.has(EDIT) and g.stock(g.STONE)!=11,"separate seed, process unchanged, no inventory/edit leak"):return
-	file_a=FileAccess.get_file_as_bytes(SEEDS.path_for(A,false))
+	if not check(OS.get_process_id()==pid and g.terrain_generation==6 and g.terrain_seed==B and not g.changes.has(EDIT) and g.stock(g.STONE)!=11,"separate seed, process unchanged, no inventory/edit leak"):return
+	file_a=FileAccess.get_file_as_bytes(SEEDS.path_for(A,false,6))
 	var second:=fingerprint(g)
 	for key in first:
 		if not check(first[key]!=second[key],"seed changes "+key):return
-	if not check(g.save_lab() and SEEDS.existing(false).size()==2,"two separately saved worlds"):return
+	if not check(g.save_lab() and SEEDS.existing(false,6).size()==2,"two separately saved worlds"):return
 	var path_b:String=g.active_save_path()
 	var file_b:=FileAccess.get_file_as_bytes(path_b)
-	if not check(not g.open_seeded_world(A,false).is_empty() and FileAccess.get_file_as_bytes(SEEDS.path_for(A,false))==file_a,"create existing seed blocked without write"):return
+	if not check(not g.open_seeded_world(A,false).is_empty() and FileAccess.get_file_as_bytes(SEEDS.path_for(A,false,6))==file_a,"create existing seed blocked without write"):return
 	g.set_menu(true)
 	g.show_world_menu()
 	for index in range(g.world_list.item_count):

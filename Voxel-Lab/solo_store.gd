@@ -2,6 +2,7 @@ extends RefCounted
 const SEEDS=preload("res://world_seeds.gd")
 const TREE_LOOT=preload("res://tree_loot.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
+const LAN_STORE=preload("res://lan_store.gd")
 # Solo save storage. No LAN paths or profile selection are changed here.
 const MAX_FILE_BYTES := 134217728
 
@@ -20,9 +21,9 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	if not whole(data.get("rabbit_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.
-	if terrain_generation not in [1,2,5] or not whole(data.get("terrain_generation",1),1,5) or int(data.get("terrain_generation",1))!=terrain_generation: return false
-	if terrain_generation==5:
-		if not biomes or not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed or data.get("world_profile")!="unified-v1":return false
+	if terrain_generation not in [1,2,5,6] or not whole(data.get("terrain_generation",1),1,6) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation in [5,6]:
+		if not biomes or not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed or data.get("world_profile")!=("unified-v2" if terrain_generation==6 else "unified-v1"):return false
 	elif biomes and terrain_generation!=1: return false
 	elif biomes:
 		if data.get("world_profile","")!="biomes-v1": return false
@@ -60,6 +61,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	for key in ["water_sources","removed_water_sources"]:
 		for row in data.get(key,[]):
 			if not row is Array or row.size()!=3 or not valid_xyz(row): return false
+	if terrain_generation==6 and not LAN_STORE.valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),6,seed):return false
 	for row in data.get("suppressed_trees",[]):
 		if not row is Array or row.size()!=2 or not numeric(row[0]) or not numeric(row[1]): return false
 	for row in data.get("apples",[]):

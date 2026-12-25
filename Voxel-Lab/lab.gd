@@ -556,18 +556,26 @@ const CAVERN_CACHE_LIMIT:=40000
 const CAVERN_TILE_CACHE_LIMIT:=1024
 var world_biomes := false
 const BIOME_WATER = preload("res://biome_water.gd")
+const RIVER_VALLEYS=preload("res://river_valleys.gd")
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const VILLAGE_GENERATOR=preload("res://village_generator.gd")
 var village_region_cache:Dictionary={}
 var village_sector_cache:Dictionary={}
 var biome_water_beds:Dictionary={}
 var biome_water_regions:Dictionary={}
+var biome_water_levels:Dictionary={}
+var biome_river_banks:Dictionary={}
 
 func prepare_biome_water() -> void:
 	biome_water_beds.clear()
 	biome_water_regions.clear()
-	if terrain_generation not in [3,4,5]: return
-	var geometry:=BIOME_WATER.prepare(variant_seed())
+	biome_water_levels.clear()
+	biome_river_banks.clear()
+	if terrain_generation not in [3,4,5,6]: return
+	var geometry:=RIVER_VALLEYS.prepare(variant_seed()) if terrain_generation==6 else BIOME_WATER.prepare(variant_seed())
+	if terrain_generation==6:
+		biome_water_levels=geometry["levels"]
+		biome_river_banks=geometry["banks"]
 	biome_water_beds=geometry["beds"]
 	biome_water_regions=geometry["regions"]
 var biome_save_compatible := true
@@ -611,23 +619,23 @@ var lan: Node
 
 
 func active_save_path() -> String:
-	if terrain_generation==5:return SEEDS.path_for(terrain_seed,false)
+	if terrain_generation in [5,6]:return SEEDS.path_for(terrain_seed,false,terrain_generation)
 	if terrain_generation==2: return CAVERN_V2_SAVE_PATH
 	return BIOMES_SAVE_PATH if world_biomes else SAVE_PATH
 
 func variant_seed()->int:
-	return terrain_seed if terrain_generation==5 else 0
+	return terrain_seed if terrain_generation in [5,6] else 0
 
 func lan_prepare_generation(value: int,seed:int=0) -> bool:
-	if not lan_mode or value not in [1,2,3,4,5] or (value==5 and not SEEDS.valid(seed)): return false
+	if not lan_mode or value not in [1,2,3,4,5,6] or (value in [5,6] and not SEEDS.valid(seed)): return false
 	# A host has already selected and generated its explicit map before loading
 	# edits. A guest starts at 0: never change a previously configured world.
-	if terrain_generation==value: return value!=5 or terrain_seed==seed
+	if terrain_generation==value: return value not in [5,6] or terrain_seed==seed
 	if terrain_generation!=0 or not chunks.is_empty() or not changes.is_empty(): return false
 	terrain_generation=value
-	terrain_seed=seed if value==5 else 0
+	terrain_seed=seed if value in [5,6] else 0
 	update_menu_subtitle()
-	world_biomes=value in [3,4,5]
+	world_biomes=value in [3,4,5,6]
 	prepare_biome_water()
 	biome_cache.clear()
 	village_region_cache.clear()
@@ -641,10 +649,10 @@ func lan_prepare_generation(value: int,seed:int=0) -> bool:
 
 func biome_at(x: int,z: int) -> int:
 	# The classic profile always follows the original height, ore and tree generation.
-	if not world_biomes or (terrain_generation not in [4,5] and absi(x)<32 and absi(z)<32): return 0
+	if not world_biomes or (terrain_generation not in [4,5,6] and absi(x)<32 and absi(z)<32): return 0
 	var pos:=Vector2i(x,z)
 	if biome_cache.has(pos): return int(biome_cache[pos])
-	if terrain_generation in [4,5]:
+	if terrain_generation in [4,5,6]:
 		var current:int=BIOME_V4.dominant(x,z,variant_seed())
 		if biome_cache.size()>16000: biome_cache.clear()
 		biome_cache[pos]=current
@@ -661,7 +669,7 @@ func biome_at(x: int,z: int) -> int:
 	return kind
 
 func biome_name(kind: int) -> String:
-	if terrain_generation in [3,4,5]:
+	if terrain_generation in [3,4,5,6]:
 		return ["Planície","Floresta densa","Serra rochosa","Deserto","Campo gelado"][clampi(kind,0,4)]
 	return ["Planície","Floresta","Serra","Campo seco","Campo gelado"][clampi(kind,0,4)]
 
@@ -672,7 +680,7 @@ func height_at(x: int,z: int) -> int:
 	var p := Vector2i(x,z)
 	if height_cache.has(p): return int(height_cache[p])
 	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
-	if terrain_generation in [4,5]:
+	if terrain_generation in [4,5,6]:
 		natural=BIOME_V4.smooth_height(x,z,variant_seed())
 	elif world_biomes:
 		match biome_at(x,z):
@@ -685,7 +693,8 @@ func height_at(x: int,z: int) -> int:
 	if d<2.7: result=mini(natural,-3)
 	elif d<4.8: result=mini(natural,-1)
 	elif d<6.0: result=maxi(natural,0)
-	if terrain_generation in [3,4,5] and biome_water_beds.has(p): result=mini(result,int(biome_water_beds[p]))
+	if terrain_generation in [3,4,5,6] and biome_water_beds.has(p): result=mini(result,int(biome_water_beds[p]))
+	if terrain_generation==6 and biome_river_banks.has(p):result=mini(result,int(biome_river_banks[p]))
 	if height_cache.size()>16000: height_cache.clear()
 	height_cache[p]=result
 	return result
@@ -699,7 +708,7 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 			if int(changes[p])>AIR and absi(p.x-pos.x)<=3 and absi(p.z-pos.y)<=3 and p.y>=base-1 and p.y<=base+8:
 				suppressed_trees[pos]=true
 				return
-	var conifer:=terrain_generation in [3,4,5] and not planted and biome_at(pos.x,pos.y)==4
+	var conifer:=terrain_generation in [3,4,5,6] and not planted and biome_at(pos.x,pos.y)==4
 	var tall := 5+absi(hash(pos))%2 if conifer else 3+absi(hash(pos))%3
 	if not planted:
 		# Natural streaming must never reclaim a later planted life.
@@ -790,7 +799,7 @@ func make_trees() -> void:
 		else:add_tree(pos,int(planted_origins[pos]))
 
 func is_camp_sector(key: Vector2i) -> bool:
-	if terrain_generation in [4,5]: return false # new world has microvillages, not scattered camps
+	if terrain_generation in [4,5,6]: return false # new world has microvillages, not scattered camps
 	if not world_biomes or (absi(key.x)<3 and absi(key.y)<3) or absi(hash(key+Vector2i(413,719)))%13!=0: return false
 	if terrain_generation==3:
 		# Do not generate a campground on a lakebed/river or its bank.
@@ -838,7 +847,7 @@ func village_wet_at(p:Vector2i) -> bool:
 	return biome_water_regions.has(p) or Vector2(p-POND).length()<7.0
 
 func village_plan(region:Vector2i) -> Dictionary:
-	if terrain_generation not in [4,5]: return {}
+	if terrain_generation not in [4,5,6]: return {}
 	if not village_region_cache.has(region):
 		if village_region_cache.size()>=32:
 			village_region_cache.clear()
@@ -854,7 +863,7 @@ func village_sector_blocks(key:Vector2i) -> Dictionary:
 	return village_sector_cache[key]
 
 func village_kind_at(p:Vector3i,top:int) -> int:
-	if terrain_generation not in [4,5] or p.y<top or p.y>top+10: return AIR
+	if terrain_generation not in [4,5,6] or p.y<top or p.y>top+10: return AIR
 	# This lookup is independent of which adjacent chunk was streamed first;
 	# generated blocks are never placed into `changes` or saved as edits.
 	return int(village_sector_blocks(sector_at(p)).get(p,AIR))
@@ -866,12 +875,12 @@ func ensure_dynamic_tree(key: Vector2i) -> void:
 	if world_biomes:
 		var region:=biome_at(key.x*SIZE+8,key.y*SIZE+8)
 		var positions: Array[Vector2i]=[]
-		if terrain_generation in [4,5]:
+		if terrain_generation in [4,5,6]:
 			var plan:=village_plan(VILLAGE_GENERATOR.sector_region(key))
 			for dz in [3,12]:
 				for dx in [3,12]:
 					var origin:=Vector2i(key.x*SIZE+dx,key.y*SIZE+dz)
-					var roll:=posmod(hash(Vector3i(origin.x,terrain_seed if terrain_generation==5 else BIOME_V4.SEED,origin.y)),10000)/10000.0
+					var roll:=posmod(hash(Vector3i(origin.x,terrain_seed if terrain_generation in [5,6] else BIOME_V4.SEED,origin.y)),10000)/10000.0
 					if roll<BIOME_V4.tree_density(origin.x,origin.y,variant_seed()) and not village_wet_at(origin) and not VILLAGE_GENERATOR.reserves_tree(plan,origin): positions.append(origin)
 			dynamic_trees[key]=positions
 			for tree_pos:Vector2i in positions:
@@ -942,7 +951,7 @@ func tree_canopy_contains(origin:Vector2i,p:Vector3i)->bool:
 	var top:Vector3i=trunks.back()
 	var horizontal:=absi(p.x-origin.x)+absi(p.z-origin.y)
 	var dy:=p.y-top.y
-	var conifer:=terrain_generation in [3,4,5] and not planted_origins.has(origin) and biome_at(origin.x,origin.y)==4
+	var conifer:=terrain_generation in [3,4,5,6] and not planted_origins.has(origin) and biome_at(origin.x,origin.y)==4
 	if conifer:
 		var radius:=0 if dy==1 else (1 if dy>=-1 else 2)
 		return dy>=-3 and dy<=1 and horizontal<=radius
@@ -2331,7 +2340,7 @@ func in_water(pos: Vector3) -> bool:
 # Remote underground generation: preserve the original spawn region and every saved edit.
 func deep_cavern(p: Vector3i,top: int) -> bool:
 	if terrain_generation==0: return false
-	if terrain_generation in [2,3,4,5]:
+	if terrain_generation in [2,3,4,5,6]:
 		if p.y<CAVERN_GENERATOR.MIN_AIR_Y or p.y>CAVERN_GENERATOR.MAX_AIR_Y or p.y>top-4 or (absi(p.x)<32 and absi(p.z)<32): return false
 		var key:=Vector3i(p.x,top,p.z)
 		if not cavern_mask_cache.has(key):
@@ -2356,7 +2365,7 @@ func underground_kind(p: Vector3i,top: int) -> int:
 	if (absi(p.x)<32 and absi(p.z)<32) or p.y>-3: return STONE
 	if deep_cavern(p,top): return AIR
 	var seam:=Vector3i(floori(float(p.x)*.5),floori(float(p.y)*.5),floori(float(p.z)*.5))
-	var mineral:=absi(hash(seam) if terrain_generation!=5 else hash(seam+Vector3i(posmod(terrain_seed,100003),posmod(terrain_seed>>8,100003),posmod(terrain_seed>>16,100003))))%100
+	var mineral:=absi(hash(seam) if terrain_generation not in [5,6] else hash(seam+Vector3i(posmod(terrain_seed,100003),posmod(terrain_seed>>8,100003),posmod(terrain_seed>>16,100003))))%100
 	var coal_limit:=3
 	var iron_limit:=5
 	if world_biomes:
@@ -2381,12 +2390,12 @@ func solid_at(p: Vector3i) -> int:
 	if p.y==MIN_Y:
 		return BEDROCK
 	var top := height_at(p.x,p.z)
-	if terrain_generation in [4,5]:
+	if terrain_generation in [4,5,6]:
 		var structure:=village_kind_at(p,top)
 		if structure!=AIR: return structure
 	if p.y>top:
 		return AIR
-	if terrain_generation in [4,5] and p.y>=top-2:
+	if terrain_generation in [4,5,6] and p.y>=top-2:
 		if biome_water_beds.has(Vector2i(p.x,p.z)): return DIRT
 		var material_kind:int=BIOME_V4.surface_kind(p.x,p.z,top,variant_seed())
 		if material_kind in [SAND,STONE]: return material_kind
@@ -2411,8 +2420,10 @@ func surface_height(p: Vector3i) -> float:
 
 # Geometry predicate remains true when the cell was drained by a bucket.
 func natural_water_source_cell(p: Vector3i) -> bool:
+	if terrain_generation==6 and biome_water_levels.has(Vector2i(p.x,p.z)):
+		return p.y==int(biome_water_levels[Vector2i(p.x,p.z)]) and height_at(p.x,p.z)<p.y
 	if p.y!=0 or height_at(p.x,p.z)>=0: return false
-	return Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 or (terrain_generation in [3,4,5] and biome_water_beds.has(Vector2i(p.x,p.z)))
+	return Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 or (terrain_generation in [3,4,5,6] and biome_water_beds.has(Vector2i(p.x,p.z)))
 
 func is_natural_water_source(p: Vector3i) -> bool:
 	return natural_water_source_cell(p) and not removed_water_sources.has(p)
@@ -2420,7 +2431,8 @@ func is_natural_water_source(p: Vector3i) -> bool:
 func water_region(p: Vector3i) -> bool:
 	if p.y<=MIN_Y or p.y>MAX_Y: return false
 	if p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE: return true
-	if terrain_generation in [3,4,5] and p.y<=0 and biome_water_regions.has(Vector2i(p.x,p.z)): return true
+	if terrain_generation in [3,4,5,6] and biome_water_regions.has(Vector2i(p.x,p.z)):
+		if p.y<=(int(biome_water_regions[Vector2i(p.x,p.z)]) if terrain_generation==6 else 0):return true
 	return p.y<=int(custom_water_columns.get(Vector2i(p.x,p.z),MIN_Y))
 
 func prepare_water_columns() -> void:
@@ -2585,9 +2597,9 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 				next_water[p]=true
 				levels[p]=0
 				queue.append(p)
-	if terrain_generation in [3,4,5]:
+	if terrain_generation in [3,4,5,6]:
 		for key:Vector2i in biome_water_beds:
-			var p:=Vector3i(key.x,0,key.y)
+			var p:=Vector3i(key.x,int(biome_water_levels.get(key,0)),key.y)
 			if is_natural_water_source(p) and solid_at(p)==AIR:
 				next_water[p]=true
 				levels[p]=0
@@ -3064,7 +3076,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					var texture_kind:=voxel_texture_kind(kind,n)
 					var ore_tint:=Color.WHITE
 					if world_biomes and kind in [GRASS,LEAVES] and n.y>=0:
-						ore_tint=BIOME_V4.contrast_tint(p.x,p.z,variant_seed()) if terrain_generation in [4,5] else biome_tint(biome_at(p.x,p.z))
+						ore_tint=BIOME_V4.contrast_tint(p.x,p.z,variant_seed()) if terrain_generation in [4,5,6] else biome_tint(biome_at(p.x,p.z))
 					st.set_color(Color(variation,variation,variation,1.0)*ore_tint)
 					st.set_normal(normal)
 					var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
@@ -4566,7 +4578,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	fit_game_menus.call_deferred()
 
 func update_menu_subtitle()->void:
-	if is_instance_valid(menu_subtitle):menu_subtitle.text="SEMENTE "+str(terrain_seed) if terrain_generation==5 else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	if is_instance_valid(menu_subtitle):menu_subtitle.text="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
 
 func fit_menu_panel(panel:PanelContainer,preferred:Vector2)->void:
 	if not is_inside_tree() or not is_instance_valid(panel):return
@@ -4626,10 +4638,10 @@ func make_world_menu(root:Control)->void:
 	var row:=HBoxContainer.new()
 	box.add_child(row)
 	world_seed_input=seed_field(row)
-	menu_button(row,"Sortear","dice",func():world_seed_input.text=str(SEEDS.random_unused(false)))
+	menu_button(row,"Sortear","dice",func():world_seed_input.text=str(SEEDS.random_unused(false,6)))
 	menu_button(box,"Criar novo mundo","new",func():
 		var raw:=world_seed_input.text.strip_edges()
-		var seed:=SEEDS.random_unused(false) if raw.is_empty() else SEEDS.parse(raw)
+		var seed:=SEEDS.random_unused(false,6) if raw.is_empty() else SEEDS.parse(raw)
 		world_status.text=open_seeded_world(seed,false))
 	var sep:=HSeparator.new()
 	box.add_child(sep)
@@ -4661,8 +4673,9 @@ func show_world_menu()->void:
 	world_list.clear()
 	world_seed_input.text=""
 	world_status.text=""
-	for seed:int in SEEDS.existing(false):append_world_choice(world_list,"Mundo · semente "+str(seed),5,seed)
-	for old:Array in [[1,SAVE_PATH,"Antigo · clássico"],[6,BIOMES_SAVE_PATH,"Antigo · biomas"],[2,CAVERN_V2_SAVE_PATH,"Antigo · cavernas"]]:
+	for seed:int in SEEDS.existing(false,6):append_world_choice(world_list,"Mundo · semente "+str(seed),6,seed)
+	for seed:int in SEEDS.existing(false,5):append_world_choice(world_list,"Antigo · semente "+str(seed),5,seed)
+	for old:Array in [[1,SAVE_PATH,"Antigo · clássico"],[-1,BIOMES_SAVE_PATH,"Antigo · biomas"],[2,CAVERN_V2_SAVE_PATH,"Antigo · cavernas"]]:
 		if SEEDS.exists(old[1]):append_world_choice(world_list,old[2],old[0])
 	world_continue_button.disabled=world_list.item_count==0
 	fit_game_menus.call_deferred()
@@ -4679,19 +4692,20 @@ func continue_selected_world()->void:
 	if world_list.selected<0:return
 	var data:Dictionary=world_list.get_item_metadata(world_list.selected)
 	var profile:=int(data["profile"])
-	if profile==5:world_status.text=open_seeded_world(int(data["seed"]),true)
-	else:world_status.text=world_command(PackedStringArray(["/mundo","biomas" if profile==6 else ("cavernas" if profile==2 else "classico")]))
+	if profile in [5,6]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
+	else:world_status.text=world_command(PackedStringArray(["/mundo","biomas" if profile==-1 else ("cavernas" if profile==2 else "classico")]))
 
-func open_seeded_world(seed:int,continuing:bool)->String:
+func open_seeded_world(seed:int,continuing:bool,profile:int=6)->String:
+	if profile not in [5,6]:return "Perfil de terreno inválido."
 	if not SEEDS.valid(seed):return "Digite uma semente de 1 a 2147483647 ou use Sortear."
-	if terrain_generation==5 and terrain_seed==seed:return "Você já está neste mundo."
-	var found:=SEEDS.exists(SEEDS.path_for(seed,false))
+	if terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
+	var found:=SEEDS.exists(SEEDS.path_for(seed,false,profile))
 	if continuing and not found:return "Não encontrei um save para essa semente."
-	if continuing and not bool(SOLO_STORE.recover(SEEDS.path_for(seed,false),true,5,seed).get("ok",false)):return "Save inválido; os arquivos foram preservados."
+	if continuing and not bool(SOLO_STORE.recover(SEEDS.path_for(seed,false,profile),true,profile,seed).get("ok",false)):return "Save inválido; os arquivos foram preservados."
 	if not continuing and found:return "Já existe um mundo com essa semente. Use Continuar."
 	if lan_mode:return "Saia da LAN antes de abrir outro mundo."
 	if not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
-	return switch_scene_args(PackedStringArray(["--world-seed",str(seed)]))
+	return switch_scene_args(PackedStringArray(["--world-seed-v2" if profile==6 else "--world-seed",str(seed)]))
 
 func switch_scene_args(args:PackedStringArray)->String:
 	# Save is completed before switching. Godot frees the full old scene,
@@ -4714,7 +4728,7 @@ func update_in_progress()->bool:
 	return is_instance_valid(updater) and str(updater.get_state().get("phase","")) in ["checking","downloading","verified","installing"]
 
 func current_solo_boot_args()->PackedStringArray:
-	if terrain_generation==5:return PackedStringArray(["--world-seed",str(terrain_seed)])
+	if terrain_generation in [5,6]:return PackedStringArray(["--world-seed-v2" if terrain_generation==6 else "--world-seed",str(terrain_seed)])
 	if terrain_generation==2:return PackedStringArray(["--cavernas-v2"])
 	if world_biomes:return PackedStringArray(["--biomas"])
 	return PackedStringArray(["--classico"])
@@ -4757,10 +4771,10 @@ func make_lan_menu(root: Control) -> void:
 	lan_seed_row=HBoxContainer.new()
 	lan_host_options.add_child(lan_seed_row)
 	lan_seed_input=seed_field(lan_seed_row)
-	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true)))
+	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true,6)))
 	lan_world_choice.item_selected.connect(func(_index:int):
 		var data:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
-		lan_seed_row.visible=int(data["profile"])==5 and int(data["seed"])==0)
+		lan_seed_row.visible=int(data["profile"])==6 and int(data["seed"])==0)
 	refresh_lan_world_choices()
 	lan_pvp_option=CheckBox.new()
 	lan_pvp_option.text="Permitir combate entre jogadores (PvP)"
@@ -4857,7 +4871,7 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 	for host: Dictionary in hosts:
 		var address: String=host["address"]
 		var profile:=int(host.get("terrain_generation",1))
-		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado"][clampi(profile,1,5)-1]
+		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios"][clampi(profile,1,6)-1]
 		lan_host_list.add_item("Reino Goblin · %s · %s · %d/%d · PvP %s" % [address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
@@ -4867,8 +4881,9 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 
 func refresh_lan_world_choices()->void:
 	lan_world_choice.clear()
-	append_world_choice(lan_world_choice,"Criar novo mundo (biomas + cavernas)",5,0)
-	for seed:int in SEEDS.existing(true):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),5,seed)
+	append_world_choice(lan_world_choice,"Criar novo mundo (biomas + cavernas)",6,0)
+	for seed:int in SEEDS.existing(true,6):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),6,seed)
+	for seed:int in SEEDS.existing(true,5):append_world_choice(lan_world_choice,"Antigo · semente "+str(seed),5,seed)
 	for old:Array in [[1,LAN_SESSION.HOST_SAVE,"Antigo · clássico"],[2,LAN_SESSION.HOST_CAVERN_SAVE,"Antigo · cavernas"],[3,LAN_SESSION.HOST_BIOMES_SAVE,"Antigo · biomas"],[4,LAN_SESSION.HOST_VILLAGES_SAVE,"Antigo · biomas e vilas"]]:
 		if SEEDS.exists(old[1]):append_world_choice(lan_world_choice,old[2],old[0])
 	lan_world_choice.select(0)
@@ -4881,17 +4896,17 @@ func start_lan_from_menu() -> void:
 	var profile:=int(data["profile"])
 	var seed:=int(data["seed"])
 	var args:=PackedStringArray(["/lan"])
-	if profile==5:
+	if profile in [5,6]:
 		if seed==0:
 			var raw:=lan_seed_input.text.strip_edges()
-			seed=SEEDS.random_unused(true) if raw.is_empty() else SEEDS.parse(raw)
+			seed=SEEDS.random_unused(true,6) if raw.is_empty() else SEEDS.parse(raw)
 			if not SEEDS.valid(seed):
 				lan_menu_status.text="Digite uma semente de 1 a 2147483647 ou use Sortear."
 				return
-			if SEEDS.exists(SEEDS.path_for(seed,true)):
+			if SEEDS.exists(SEEDS.path_for(seed,true,profile)):
 				lan_menu_status.text="Já existe um mundo com essa semente. Escolha Continuar."
 				return
-		args.append_array(PackedStringArray(["host-seed",address,str(seed)]))
+		args.append_array(PackedStringArray(["host-seed-v2" if profile==6 else "host-seed-legacy",address,str(seed)]))
 	else:
 		args.append_array(PackedStringArray([["host","host-cavernas","host-biomas","host-vilas"][profile-1],address]))
 	if lan_pvp_option.button_pressed:args.append("pvp")
@@ -7530,7 +7545,7 @@ func nearest_camp(pos: Vector3) -> Vector3i:
 	return closest
 
 func mission_status() -> String:
-	if not world_biomes or lan_mode or terrain_generation==5: return "Missões disponíveis no mundo separado com biomas (/mundo biomas)."
+	if not world_biomes or lan_mode or terrain_generation in [5,6]: return "Missões disponíveis no mundo separado com biomas (/mundo biomas)."
 	if mission_index>=BIOME_MISSIONS.size(): return "Você concluiu as três missões de acampamento!"
 	var quest: Dictionary=BIOME_MISSIONS[mission_index]
 	var text: String="%d/%d — %s. Entregue %d %s (%d/%d no inventário), recompensa %d %s." % [mission_index+1,BIOME_MISSIONS.size(),quest["title"],quest["amount"],item_name(int(quest["need"])),mini(stock(int(quest["need"])),int(quest["amount"])),quest["amount"],quest["reward_amount"],item_name(int(quest["reward"]))]
@@ -7541,7 +7556,7 @@ func mission_status() -> String:
 	return text+" Use /missao entregar perto da bancada do local."
 
 func mission_command(parts: PackedStringArray) -> String:
-	if not world_biomes or lan_mode or terrain_generation==5 or parts.size()==1: return mission_status()
+	if not world_biomes or lan_mode or terrain_generation in [5,6] or parts.size()==1: return mission_status()
 	if parts.size()!=2 or parts[1].to_lower()!="entregar": return "Use /missao ou /missao entregar."
 	if mission_index>=BIOME_MISSIONS.size(): return mission_status()
 	var camp:=nearest_camp(player.position)
@@ -7560,13 +7575,15 @@ func world_command(parts:PackedStringArray)->String:
 	if lan_mode:return "Saia da LAN antes de trocar o mundo solo."
 	if parts.size()>=2 and parts[1].to_lower() in ["novo","continuar"]:
 		if parts.size()>3 or (parts[1].to_lower()=="continuar" and parts.size()!=3):return "Use /mundo novo [semente] ou /mundo continuar semente."
-		var seed:=SEEDS.parse(parts[2]) if parts.size()==3 else SEEDS.random_unused(false)
-		return open_seeded_world(seed,parts[1].to_lower()=="continuar")
+		var seed:=SEEDS.parse(parts[2]) if parts.size()==3 else SEEDS.random_unused(false,6)
+		var continuing:=parts[1].to_lower()=="continuar"
+		var profile:=5 if continuing and not SEEDS.exists(SEEDS.path_for(seed,false,6)) and SEEDS.exists(SEEDS.path_for(seed,false,5)) else 6
+		return open_seeded_world(seed,continuing,profile)
 	if parts.size()!=2 or parts[1].to_lower() not in ["biomas","classico","cavernas"]:return "Use Meus mundos para criar/continuar; /mundo novo [semente]."
 	var choice:=parts[1].to_lower()
 	var want_biomes:=choice=="biomas"
 	var want_cavernas:=choice=="cavernas"
-	if terrain_generation!=5 and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
+	if terrain_generation not in [5,6] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
 	# Legacy commands remain for existing save compatibility; no new separate worlds.
 	var target:=BIOMES_SAVE_PATH if want_biomes else (CAVERN_V2_SAVE_PATH if want_cavernas else SAVE_PATH)
 	if not SEEDS.exists(target):return "Não há um mundo antigo salvo nessa modalidade."
@@ -7648,15 +7665,17 @@ func lan_command(parts:PackedStringArray)->String:
 		call_deferred("leave_lan_session",true)
 		return ""
 	if lan_mode and (not lan_disconnected or action!="join"):return "Use /lan sair antes de abrir outra sessão."
-	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","join"] or parts.size()<3 or parts.size()>(5 if action=="host-seed" else 4):return help
+	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","host-seed-v2","host-seed-legacy","join"] or parts.size()<3 or parts.size()>(5 if action in ["host-seed","host-seed-v2","host-seed-legacy"] else 4):return help
 	if not LAN_SESSION.private_address(parts[2]):return "Digite um IPv4 privado válido."
 	var hosting:=action!="join"
 	if hosting and parts[2] not in LAN_SESSION.local_addresses() and parts[2]!="127.0.0.1":return help
 	var args:=PackedStringArray(["--lan-"+action,parts[2]])
-	if action=="host-seed":
+	if action in ["host-seed","host-seed-v2","host-seed-legacy"]:
 		var seed:=SEEDS.parse(parts[3]) if parts.size()>=4 else 0
 		if not SEEDS.valid(seed):return "Semente inválida."
-		if not bool(LAN_SESSION.STORE.load_recovery(SEEDS.path_for(seed,true),false,5,seed).get("ok",false)):return "Save LAN inválido; os arquivos foram preservados."
+		var profile:=5 if action=="host-seed-legacy" or (action=="host-seed" and not SEEDS.exists(SEEDS.path_for(seed,true,6)) and SEEDS.exists(SEEDS.path_for(seed,true,5))) else 6
+		args[0]="--lan-host-seed-v2" if profile==6 else "--lan-host-seed"
+		if not bool(LAN_SESSION.STORE.load_recovery(SEEDS.path_for(seed,true,profile),false,profile,seed).get("ok",false)):return "Save LAN inválido; os arquivos foram preservados."
 		args.append(str(seed))
 		if parts.size()==5:
 			if parts[4].to_lower()!="pvp":return help
@@ -8168,10 +8187,10 @@ func save_lab() -> bool:
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
-	if terrain_generation in [2,5]: payload["terrain_generation"]=terrain_generation
-	if terrain_generation==5:
+	if terrain_generation in [2,5,6]: payload["terrain_generation"]=terrain_generation
+	if terrain_generation in [5,6]:
 		payload["terrain_seed"]=terrain_seed
-		payload["world_profile"]="unified-v1"
+		payload["world_profile"]="unified-v2" if terrain_generation==6 else "unified-v1"
 	var saved:=SOLO_STORE.write_atomic(active_save_path(),payload,world_biomes,terrain_generation,variant_seed())
 	if saved: solo_save_notice=""
 	return saved
@@ -8190,7 +8209,7 @@ func load_lab(force_headless: bool=false) -> void:
 	lan_load_tree_sapling_rows(data.get("sapling_sites",[]))
 	if recovery.get("source","")!=active_save_path(): solo_save_notice="Mundo recuperado de uma cópia de segurança."
 	if world_biomes:
-		if data.get("world_profile","")!=("unified-v1" if terrain_generation==5 else "biomes-v1"):
+		if data.get("world_profile","")!=("unified-v2" if terrain_generation==6 else ("unified-v1" if terrain_generation==5 else "biomes-v1")):
 			biome_save_compatible=false
 			return
 		mission_index=clampi(int(data.get("mission_index",0)),0,BIOME_MISSIONS.size())
@@ -8283,7 +8302,7 @@ func load_lab(force_headless: bool=false) -> void:
 	for row in data.get("removed_water_sources",[]):
 		if row is Array and row.size()==3:
 			var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-			if p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8: removed_water_sources[p]=true
+			if (natural_water_source_cell(p) if terrain_generation==6 else (p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8)):removed_water_sources[p]=true
 	var excluded: Variant = data.get("suppressed_trees",[])
 	if excluded is Array:
 		for row in excluded:
@@ -8378,28 +8397,31 @@ func _ready() -> void:
 		lan_args=get_tree().root.get_meta(BOOT_ARGS_META)
 		get_tree().root.remove_meta(BOOT_ARGS_META)
 	session_boot_args=lan_args.duplicate()
-	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-join"]
+	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-join"]
 	var pending_guest: bool=lan_mode and lan_args[0]=="--lan-join"
-	var seeded_host:=lan_mode and lan_args[0]=="--lan-host-seed"
-	var seeded_solo:=not lan_mode and "--world-seed" in lan_args
-	terrain_generation=0 if pending_guest else (5 if seeded_host or seeded_solo else (4 if lan_mode and lan_args[0]=="--lan-host-vilas" else (3 if lan_mode and lan_args[0]=="--lan-host-biomas" else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1))))
+	var seeded_host:=lan_mode and lan_args[0] in ["--lan-host-seed","--lan-host-seed-v2"]
+	var seeded_solo:=not lan_mode and ("--world-seed" in lan_args or "--world-seed-v2" in lan_args)
+	var seed_profile:=6 if "--world-seed-v2" in lan_args or "--lan-host-seed-v2" in lan_args else 5
+	terrain_generation=0 if pending_guest else (seed_profile if seeded_host or seeded_solo else (4 if lan_mode and lan_args[0]=="--lan-host-vilas" else (3 if lan_mode and lan_args[0]=="--lan-host-biomas" else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1))))
 	terrain_seed=0
 	if seeded_host or seeded_solo:
-		var seed_index:=2 if seeded_host else lan_args.find("--world-seed")+1
+		var seed_index:=2 if seeded_host else lan_args.find("--world-seed-v2" if seed_profile==6 else "--world-seed")+1
 		terrain_seed=SEEDS.parse(lan_args[seed_index]) if lan_args.size()>seed_index else 0
 		if not SEEDS.valid(terrain_seed):
 			printerr("Semente inválida, nenhum mundo aberto ou salvo.")
 			get_tree().quit(2)
 			return
 	elif lan_args.is_empty() and not OS.has_feature("editor") and DisplayServer.get_name()!="headless":
-		var saved_seeds:=SEEDS.existing(false)
+		var saved_seeds:=SEEDS.existing(false,6)
+		var profile:=6
+		if saved_seeds.is_empty() and not SEEDS.existing(false,5).is_empty():saved_seeds=SEEDS.existing(false,5);profile=5
 		# Existing legacy saves remain available; no forced migration.
 		if not saved_seeds.is_empty() or not SEEDS.exists(SAVE_PATH):
-			terrain_generation=5
-			terrain_seed=saved_seeds[0] if not saved_seeds.is_empty() else SEEDS.random_unused(false)
+			terrain_generation=profile
+			terrain_seed=saved_seeds[0] if not saved_seeds.is_empty() else SEEDS.random_unused(false,profile)
 			if not SEEDS.valid(terrain_seed):get_tree().quit(2);return
 	get_tree().auto_accept_quit=false
-	world_biomes=terrain_generation in [3,4,5] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
+	world_biomes=terrain_generation in [3,4,5,6] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
 	get_window().title = "Reino Goblin 0.1.89"
 	material.vertex_color_use_as_albedo=true
@@ -8556,9 +8578,9 @@ void fragment() {
 		add_child(lan)
 		var lan_name: String=""
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
-		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed"]
-		var host_path: String=SEEDS.path_for(terrain_seed,true) if hosting and terrain_generation==5 else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
-		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation==5 else 0)
+		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2"]
+		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
+		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6] else 0)
 		if not started and not hosting: lan.call("_mark_guest_disconnected",str(lan.get("status")).trim_prefix("LAN: "))
 		hud_update()
 
@@ -8676,7 +8698,7 @@ func goblin_spawn_safety() -> Dictionary:
 			built[column].append(p.y)
 	# Optional future profile 4 emits villages from a pure per-sector overlay,
 	# not dynamic_camps. Its roads/yards/houses count as constructions too.
-	if terrain_generation in [4,5] and has_method("village_sector_blocks"):
+	if terrain_generation in [4,5,6] and has_method("village_sector_blocks"):
 		for key:Vector2i in chunks:
 			var generated:Dictionary=call("village_sector_blocks",key)
 			for p:Vector3i in generated:
@@ -10845,11 +10867,11 @@ func hud_update() -> void:
 		if terrain_generation==0: hud.text+="\nAguardando geração e mapa do anfitrião."
 		elif terrain_generation==2: hud.text+="\nCavernas naturais v2 · mundo LAN separado."
 		elif terrain_generation==3: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Mundo LAN com biomas"
-		elif terrain_generation==5: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
+		elif terrain_generation in [5,6]: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
 		elif terrain_generation==4: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Biomas e vilas naturais (mapa LAN separado)"
 	else:
 		hud.text+="\nCavernas naturais v2 · mundo solo separado" if terrain_generation==2 else "\nT: /lan para ver opções de jogo local"
-		if terrain_generation==5:
+		if terrain_generation in [5,6]:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
 		elif world_biomes:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())
