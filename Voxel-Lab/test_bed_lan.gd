@@ -141,9 +141,14 @@ func run()->void:
 		lan.request_bed(base)
 		mark("second-night")
 		check(await until(func(): return lan.sleep_votes.size()==2),"two waiting")
+		# Do not release B until A has observed the actual sleeping state
+		# locally; otherwise B can leave and dawn can wake A between polls.
+		if not check(await until(func(): return seen("second-sleep-a")),"guest observed waiting asleep"): quit(1); return
 		mark("leave-b")
 		check(await until(func(): return lan.participants.size()==2 and game.day_clock<1200),"remaining sleepers after disconnect")
 		mark("done")
+		# Keep the host connected until A observes the real replicated wake.
+		if not check(await until(func(): return seen("second-wake-a")),"guest observed wake and dawn"): quit(1); return
 		await delay()
 	else:
 		var label:=OS.get_environment("BED_GUEST")
@@ -162,8 +167,10 @@ func run()->void:
 		check(await until(func(): return seen("second-night")),"second night")
 		if label=="a":
 			lan.request_bed(p)
-			check(await until(func(): return game.lan_sleeping),"waiting asleep")
-			check(await until(func(): return seen("done")),"wake after other disconnect")
+			if not check(await until(func(): return game.lan_sleeping),"waiting asleep"): quit(1); return
+			mark("second-sleep-a")
+			if not check(await until(func(): return seen("done") and lan.ready_for_play and not game.lan_sleeping and game.day_clock<1200),"wake after other disconnect"): quit(1); return
+			mark("second-wake-a")
 		else:
 			check(await until(func(): return seen("leave-b")),"leave stage")
 			lan.multiplayer.multiplayer_peer.close()
