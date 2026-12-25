@@ -154,6 +154,18 @@ jobs:
           if ($extra -notmatch 'MINING HOLD SOLO OK' -or $extra -notmatch 'MINING HOLD LAN OK') { throw 'Falhou: test_mining_hold.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_rock_mining.gd' (Join-Path $testRoot 'test_rock_mining')
           if ($extra -notmatch 'ROCK MINING SOLO OK') { throw 'Falhou: test_rock_mining.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_shovel_mining.gd' (Join-Path $testRoot 'shovel-mining-solo')
+          if ($extra -notmatch 'SHOVEL SOLO OK') { throw 'Tempo da pa solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_shovel_mining.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'shovel-mining-host')
+          Start-Sleep -Seconds 4
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_shovel_mining.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'shovel-mining-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'SHOVEL LAN HOST OK' -or $g -notmatch 'SHOVEL LAN GUEST OK') { throw 'Tempo da pa LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mining_debris.gd' (Join-Path $testRoot 'test_mining_debris')
           if ($extra -notmatch 'MINING DEBRIS OK') { throw 'Falhou: test_mining_debris.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_mined_drops.gd' (Join-Path $testRoot 'test_mined_drops')
@@ -513,6 +525,18 @@ jobs:
               }
             }
           }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd' (Join-Path $testRoot 'swim-shore-solo')
+          if ($extra -notmatch 'SWIM SHORE SOLO OK') { throw 'Saida da correnteza solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'swim-shore-host')
+          Start-Sleep -Seconds 4
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'swim-shore-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'SWIM SHORE HOST OK' -or $g -notmatch 'SWIM SHORE GUEST OK') { throw 'Saida da correnteza LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_suffocation.gd' (Join-Path $testRoot 'suffocation')
           if ($extra -notmatch 'SUFFOCATION SOLO OK' -or $extra -notmatch 'SUFFOCATION LAN OK') { throw 'Sufocamento solo/LAN falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_book_max.gd' (Join-Path $testRoot 'recipe-book-max-solo')
@@ -546,6 +570,61 @@ jobs:
               }
             }
           }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_crop_roots_style.gd' (Join-Path $testRoot 'crop-roots-style')
+          if ($extra -notmatch 'CROP ROOTS STYLE OK') { throw 'Visual de cenoura e batata falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_20_slots.gd' (Join-Path $testRoot 'inventory-20-solo')
+          if ($extra -notmatch 'INVENTORY 20 SOLO errors=0') { throw 'Inventario 20 slots solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_inventory_20_slots.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'inventory-20-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_inventory_20_slots.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'inventory-20-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'INVENTORY 20 LAN host errors=0' -or $g -notmatch 'INVENTORY 20 LAN guest errors=0') { throw 'Inventario 20 slots LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_storage_inventory_20.gd' (Join-Path $testRoot 'storage-inventory-20-solo')
+          if ($extra -notmatch 'STORAGE INVENTORY 20 SOLO errors=0') { throw 'Inventario de estacoes solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_storage_inventory_20.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'storage-inventory-20-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_storage_inventory_20.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'storage-inventory-20-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'STORAGE INVENTORY 20 HOST errors=0' -or $g -notmatch 'STORAGE INVENTORY 20 GUEST errors=0') { throw 'Inventario de estacoes LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_availability.gd' (Join-Path $testRoot 'recipe-availability-solo')
+          if ($extra -notmatch 'RECIPE AVAIL SOLO errors=0') { throw 'Disponibilidade de receitas solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_recipe_availability.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'recipe-availability-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_recipe_availability.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'recipe-availability-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'RECIPE AVAIL LAN host errors=0' -or $g -notmatch 'RECIPE AVAIL LAN guest errors=0') { throw 'Disponibilidade de receitas LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_hotbar_clear.gd' (Join-Path $testRoot 'hotbar-clear-solo')
+          if ($extra -notmatch 'HOTBAR CLEAR SOLO errors=0') { throw 'Esvaziar atalho solo falhou.' }
+          foreach ($phase in @('initial','resume')) {
+            $env:HOTBAR_RESTART = if ($phase -eq 'resume') { '1' } else { '0' }
+            $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_hotbar_clear.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'hotbar-clear-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_hotbar_clear.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'hotbar-clear-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              $marker = if ($phase -eq 'resume') { 'HOTBAR CLEAR RESTART errors=0' } else { 'HOTBAR CLEAR LAN .*errors=0' }
+              if ($h -notmatch $marker -or $g -notmatch $marker) { throw "Esvaziar atalho LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          Remove-Item Env:HOTBAR_RESTART -ErrorAction SilentlyContinue
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
