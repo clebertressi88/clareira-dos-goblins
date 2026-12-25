@@ -485,7 +485,6 @@ var goblin_attack_flash := 0.0
 const GOBLIN_NIGHT_RESPAWN_SECONDS:=60.0
 const GOBLIN_DAY_RESPAWN_SECONDS:=180.0
 const GOBLIN_SPAWN_MIN_DISTANCE:=30.0
-const GOBLIN_SPAWN_MAX_DISTANCE:=40.0
 const GOBLIN_ACTIVITY_RADIUS:=44.0
 const GOBLIN_SPAWN_TORCH_RADIUS:=8.0
 const GOBLIN_SPAWN_BUILD_RADIUS:=6
@@ -4387,7 +4386,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.86"
+	title.text="Reino Goblin 0.1.87"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var resume := Button.new()
@@ -7887,7 +7886,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.86"
+	get_window().title = "Reino Goblin 0.1.87"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -8221,34 +8220,31 @@ func goblin_spawn_candidate(cell:Vector3i,players:Array[Vector3],safety:Dictiona
 		if chunks.has(sector_at(near)) and absi(near.y-cell.y)<=1 and goblin_ground(near):return true
 	return false
 
+# Choose world coordinates from currently resident collision sectors, not
+# rings around a player. The safety filter later excludes every participant.
+func goblin_region_candidates(sequence:int) -> Array[Vector2i]:
+	var sectors:Array[Vector2i]=[]
+	for key:Vector2i in chunks: sectors.append(key)
+	sectors.sort_custom(func(a:Vector2i,b:Vector2i):return hash(Vector3i(a.x,a.y,sequence))<hash(Vector3i(b.x,b.y,sequence)))
+	var points:Array[Vector2i]=[]
+	# Interleave sectors; sample multiple columns without loading extra chunks.
+	for attempt in range(8):
+		for key:Vector2i in sectors:
+			var salt:=hash(Vector3i(key.x,key.y,sequence*11+attempt))
+			points.append(key*SIZE+Vector2i(posmod(salt,SIZE),posmod(salt>>8,SIZE)))
+	return points
+
 func goblin_spawn() -> Vector3:
 	var players:=goblin_spawn_players()
 	goblin_spawn_origin=Vector3.INF
-	var anchors:Array[Vector3]=[]
-	for p:Vector3 in players:
-		if chunks.has(sector_at(Vector3i(floori(p.x),0,floori(p.z)))):anchors.append(p)
 	goblin_spawn_sequence+=1
-	if anchors.is_empty():return Vector3.INF
+	if players.is_empty() or chunks.is_empty():return Vector3.INF
 	var safety:=goblin_spawn_safety()
-	# Rotate the eligible participants, not just the host. The per-anchor
-	# phase/radius vary on every life; no extra collision chunks are loaded.
-	# Unloaded participants remain in players for exclusion distance.
-	for i in range(anchors.size()):
-		var origin:Vector3=anchors[posmod(i+goblin_spawn_sequence,anchors.size())]
-		var center:=Vector2i(floori(origin.x),floori(origin.z))
-		var phase:=float(posmod(hash(Vector3i(center.x,center.y,goblin_spawn_sequence)),4096))*TAU/4096.0
-		for attempt in range(96):
-			var angle:=phase+float(attempt)*2.39996323
-			var radius:=GOBLIN_SPAWN_MIN_DISTANCE+float(posmod(attempt*7+goblin_spawn_sequence*3,roundi(GOBLIN_SPAWN_MAX_DISTANCE-GOBLIN_SPAWN_MIN_DISTANCE)+1))
-			var x:=center.x+roundi(cos(angle)*radius)
-			var z:=center.y+roundi(sin(angle)*radius)
-			var flat:=Vector2(float(x)+.5-origin.x,float(z)+.5-origin.z).length()
-			if flat<GOBLIN_SPAWN_MIN_DISTANCE or flat>GOBLIN_SPAWN_MAX_DISTANCE:continue
-			var cell:=Vector3i(x,height_at(x,z),z)
-			if goblin_spawn_candidate(cell,players,safety):
-				goblin_spawn_origin=origin
-				return Vector3(cell)+Vector3(.5,1.04,.5)
-	return Vector3.INF # never fallback close to any player
+	for point:Vector2i in goblin_region_candidates(goblin_spawn_sequence):
+		var cell:=Vector3i(point.x,height_at(point.x,point.y),point.y)
+		if goblin_spawn_candidate(cell,players,safety):
+			return Vector3(cell)+Vector3(.5,1.04,.5)
+	return Vector3.INF # never spawn close to a player or inside a base
 
 func goblin_respawn_delay() -> float:
 	# Choose once, at death/retirement; sunrise, sunset or /dia /noite
@@ -10173,7 +10169,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.86 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.87 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

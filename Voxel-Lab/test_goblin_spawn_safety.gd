@@ -24,7 +24,7 @@ func valid_spawn(g:Node,players:Array[Vector3])->bool:
 		var dist:=flat(p,pos)
 		if not check(dist>=g.GOBLIN_SPAWN_MIN_DISTANCE,"at least 30 blocks from ALL players"):return false
 		nearest=minf(nearest,dist)
-	if not check(nearest<=g.GOBLIN_SPAWN_MAX_DISTANCE and g.chunks.has(g.sector_at(g.goblin_step_cell(pos))),"within 40 and loaded real chunk"):return false
+	if not check(g.chunks.has(g.sector_at(g.goblin_step_cell(pos))),"loaded real chunk, no player-radius anchor"):return false
 	return true
 
 func protect_fixture(g:Node)->bool:
@@ -114,11 +114,16 @@ func run()->void:
 	g.set_physics_process(false)
 	if solo:
 		if not valid_spawn(g,g.goblin_spawn_players()) or not protect_fixture(g):return
+		var region_points:Array[Vector2i]=g.goblin_region_candidates(7)
+		var original_player:Vector3=g.player.position
+		g.player.position+=Vector3(5,0,3)
+		if not check(g.goblin_region_candidates(7)==region_points,"map candidates independent of player position"):return
+		g.player.position=original_player
 		var samples:Dictionary={}
 		var start:=Time.get_ticks_usec()
 		for i in range(16):
 			var site:Vector3=g.goblin_spawn()
-			if not check(site.is_finite() and flat(site,g.player.position)>=30.0 and flat(site,g.player.position)<=40.0,"varied safe sample"):return
+			if not check(site.is_finite() and flat(site,g.player.position)>=30.0 and g.chunks.has(g.sector_at(g.goblin_step_cell(site))),"varied safe sample"):return
 			samples[site]=true
 		if not check(samples.size()>=12,"successive lives choose varied locations"):return
 		print("GOBLIN SPAWN sample unique=",samples.size()," average_ms=",float(Time.get_ticks_usec()-start)/16000.0)
@@ -155,12 +160,12 @@ func run()->void:
 		var count_before:int=g.chunks.size()
 		for i in range(18):
 			var site:Vector3=g.goblin_spawn()
-			if not check(site.is_finite() and flat(site,g.goblin_spawn_origin)>=30.0 and flat(site,g.goblin_spawn_origin)<=40.0,"sampled from selected loaded anchor"):return
+			if not check(site.is_finite() and not g.goblin_spawn_origin.is_finite() and g.chunks.has(g.sector_at(g.goblin_step_cell(site))),"sampled from loaded region without anchor"):return
 			for p:Vector3 in g.goblin_spawn_players():
 				if not check(flat(site,p)>=30.0,"all three players protected per sample"):return
-			origins[roundi(g.goblin_spawn_origin.x-.5)]=true
+			origins[g.sector_at(g.goblin_step_cell(site))]=true
 			samples[site]=true
-		if not check(origins.size()==3 and samples.size()>=15 and g.chunks.size()==count_before,"balanced anchor rotation includes both real guests and host, no extra chunks"):return
+		if not check(origins.size()>=3 and samples.size()>=15 and g.chunks.size()==count_before,"varied map regions, all players protected, no extra chunks"):return
 		print("GOBLIN SPAWN anchors=",origins," samples=",samples.size()," chunks=",count_before)
 		announce(l,g,MARK1)
 		await create_timer(1.5).timeout
@@ -187,11 +192,11 @@ func run()->void:
 		var far_origins:Dictionary={}
 		for i in range(12):
 			var site:Vector3=g.goblin_spawn()
-			if not check(site.is_finite() and float(g.goblin_spawn_origin.x)<100.0,"unloaded guest not used as collision anchor"):return
+			if not check(site.is_finite() and not g.goblin_spawn_origin.is_finite() and g.chunks.has(g.sector_at(g.goblin_step_cell(site))),"unloaded guest does not anchor spawn"):return
 			for p:Vector3 in g.goblin_spawn_players():
 				if not check(flat(site,p)>=30.0,"distant guest also remains protected"):return
-			far_origins[roundi(g.goblin_spawn_origin.x-.5)]=true
-		if not check(far_origins.size()==2 and g.chunks.size()==loaded_count,"remaining two loaded anchors; no extra chunks"):return
+			far_origins[g.sector_at(g.goblin_step_cell(site))]=true
+		if not check(far_origins.size()>=2 and g.chunks.size()==loaded_count,"varied loaded regions; no extra chunks"):return
 		g.goblin_wait_for_spawn(g.goblin_respawn_delay())
 		announce(l,g,MARK4)
 		await create_timer(.6).timeout
