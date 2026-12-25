@@ -1,6 +1,8 @@
 extends RefCounted
+const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 # Isolated save format for the LAN host and the guest device identity.
-const FORMAT := "clareira-lan-v2"
+const FORMAT := "clareira-lan-v3"
+const PREVIOUS_FORMAT := "clareira-lan-v2"
 const LEGACY_FORMAT := "clareira-lan-v1"
 const ID_FORMAT := "clareira-device-v1"
 const MAX_EDITS := 20000
@@ -9,10 +11,12 @@ const MAX_PROFILES := 64
 const MAX_STOCK := 1000000
 const MAX_GROUND_ITEMS := 4096
 const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47,48,49,57]
-const ORIENTED := [24,25,27,28,33,34,49,57]
+const ORIENTED := [24,25,27,28,30,32,33,34,49,57]
+const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
+const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const TOOL_IDS := [17,18,19,20,21,22]
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,10,11,15,17,18,19,20,21,22,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62]
+const ITEMS := [1,2,3,5,6,8,9,10,11,15,17,18,19,20,21,22,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -22,6 +26,33 @@ const MAX_CHESTS := 512
 const CHEST_TYPES := 16
 const CHEST_STACK := 64
 const DEFAULT_SLOTS := [1,2,3,5,6,10]
+
+# The latch is modeled on local -Z. Face its nearest cardinal side toward the placer.
+static func chest_turn_toward(cell: Vector3i,placer: Vector3,yaw: float) -> int:
+	var toward:=placer-(Vector3(cell)+Vector3(.5,0,.5))
+	if Vector2(toward.x,toward.z).length_squared()<.10:
+		return posmod(roundi((yaw+PI)/(PI*.5)),4)
+	return posmod(roundi(atan2(-toward.x,-toward.z)/(PI*.5)),4)
+
+# 0..3 were ignored by the old solo torch model. Keep them upright.
+static func torch_mount_for(normal: Vector3) -> int:
+	if normal.length_squared()<.5: return -1
+	var axis:=Vector3i.ZERO
+	if absf(normal.y)>=absf(normal.x) and absf(normal.y)>=absf(normal.z): axis.y=1 if normal.y>0 else -1
+	elif absf(normal.x)>=absf(normal.z): axis.x=1 if normal.x>0 else -1
+	else: axis.z=1 if normal.z>0 else -1
+	var index:=TORCH_NORMALS.find(axis)
+	return 4+index if index>=0 else -1
+
+static func torch_normal(mount: int) -> Vector3i:
+	return TORCH_NORMALS[mount-4] if mount>=4 and mount<=8 else Vector3i.UP
+
+static func torch_transform(mount: int) -> Transform3D:
+	if mount<=4 or mount>8: return Transform3D.IDENTITY
+	var outward:=Vector3(torch_normal(mount))
+	var basis:=Basis(Vector3.UP.cross(outward),deg_to_rad(28.0))
+	var center:=Vector3(.5,0,.5)
+	return Transform3D(basis,center-outward*.46+Vector3.UP*.13-basis*center)
 
 static func token() -> String:
 	return Crypto.new().generate_random_bytes(32).hex_encode()
@@ -50,6 +81,14 @@ static func valid_pose(p: Variant) -> bool:
 static func inventory_from_rows(rows: Array) -> Dictionary:
 	var result: Dictionary={}
 	for row in rows: result[int(row[0])]=int(row[1])
+	return result
+
+# Preserve the original solo rule exactly for both worlds. Only call this
+# once for a natural leaf that is being removed, never for placed leaf blocks.
+static func natural_leaf_loot(cell: Vector3i) -> Array[int]:
+	var result: Array[int]=[]
+	if absi(hash(cell))%18==0: result.append(8) # apple
+	if absi(hash(cell+Vector3i(17,11,-5)))%8==0: result.append(9) # sapling
 	return result
 
 static func inventory_rows(inv: Dictionary) -> Array:
@@ -113,6 +152,12 @@ static func valid_profile(record: Variant) -> bool:
 	if record.has("display_name") and (not record["display_name"] is String or clean_name(record["display_name"])!=record["display_name"]): return false
 	if record.has("preferred_slot") and not whole(record["preferred_slot"],1,8): return false
 	if not valid_pose(record.get("pose",null)) or not whole(record.get("health",null),1,100): return false
+	for field in ["oxygen","drown_timer"]:
+		if record.has(field):
+			var value: Variant=record[field]
+			if not valid_number(value) or float(value)<0.0: return false
+			if field=="oxygen" and float(value)>100.0: return false
+			if field=="drown_timer" and float(value)>=1.0: return false
 	if not whole(record.get("selected",null),1,6): return false
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
@@ -127,8 +172,11 @@ static func valid_profile(record: Variant) -> bool:
 		seen[int(row[0])]=true
 	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
-static func valid_world(data: Variant) -> bool:
-	if not data is Dictionary or data.get("format") not in [FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
+static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
+	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
+	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
+	if terrain_generation not in [1,2] or not whole(data.get("terrain_generation",1),1,2) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation==2 and data.get("format")!=FORMAT: return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
 	var edits: Variant=data.get("edits",null)
@@ -146,14 +194,22 @@ static func valid_world(data: Variant) -> bool:
 	if not orientation_rows is Array or orientation_rows.size()>edits.size(): return false
 	var turns: Dictionary={}
 	for row in orientation_rows:
-		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,3): return false
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,8): return false
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if int(seen.get(cell,0))==32:
+			if int(row[3])<4: return false
+		elif int(row[3])>3: return false
 		if turns.has(cell) or int(seen.get(cell,0)) not in ORIENTED: return false
 		turns[cell]=int(row[3])
 	for cell: Vector3i in seen:
 		var kind:=int(seen[cell])
 		if kind not in ORIENTED: continue
-		if not turns.has(cell): return false
+		if not turns.has(cell):
+			if kind in [30,32]: continue # Legacy chest/torch front/upright.
+			return false
+		if kind==32:
+			var support:=cell-torch_normal(int(turns[cell]))
+			if seen.has(support) and int(seen[support]) not in TORCH_SUPPORT: return false
 		if kind in [24,25,33,34]:
 			var other:=cell+Vector3i.UP if kind in [24,25] else cell+Vector3i.DOWN
 			var other_kind:=kind+9 if kind in [24,25] else kind-9
@@ -176,9 +232,9 @@ static func valid_world(data: Variant) -> bool:
 	if not furnace_rows is Array or furnace_rows.size()>MAX_FURNACES: return false
 	var furnace_seen: Dictionary={}
 	for row in furnace_rows:
-		if not row is Array or row.size()!=5 or not valid_cell(row[0],row[1],row[2]): return false
+		if not row is Array or row.size() not in [5,10] or not valid_cell(row[0],row[1],row[2]): return false
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-		if furnace_seen.has(cell) or int(seen.get(cell,0))!=31 or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>5.0 or not whole(row[4],1,57) or int(row[4]) not in [36,43,47]: return false
+		if furnace_seen.has(cell) or int(seen.get(cell,0))!=31 or FURNACE_QUEUE.from_wire(row.slice(3)).is_empty(): return false
 		furnace_seen[cell]=true
 	var sign_rows: Variant=data.get("signs",[])
 	if not sign_rows is Array or sign_rows.size()>MAX_SIGNS: return false
@@ -222,30 +278,33 @@ static func valid_world(data: Variant) -> bool:
 static func valid_identity(data: Variant) -> bool:
 	return data is Dictionary and data.get("format")==ID_FORMAT and valid_token(data.get("id"))
 
-static func read_valid(path: String,identity: bool) -> Dictionary:
+static func read_valid(path: String,identity: bool,terrain_generation: int=1) -> Dictionary:
 	if not FileAccess.file_exists(path): return {}
 	var file:=FileAccess.open(path,FileAccess.READ)
 	if file==null or file.get_length()>8000000: return {}
 	var parser:=JSON.new()
 	if parser.parse(file.get_as_text())!=OK: return {}
 	var parsed: Variant=parser.data
-	if (valid_identity(parsed) if identity else valid_world(parsed)): return parsed
+	if (valid_identity(parsed) if identity else valid_world(parsed,terrain_generation)): return parsed
 	return {}
 
-static func load_recovery(path: String,identity: bool=false) -> Dictionary:
+static func load_recovery(path: String,identity: bool=false,terrain_generation: int=1) -> Dictionary:
 	if path.is_empty(): return {"ok":true,"exists":false}
 	var exists:=FileAccess.file_exists(path) or FileAccess.file_exists(path+".bak") or FileAccess.file_exists(path+".tmp")
 	for suffix in ["",".bak",".tmp"]:
-		var data:=read_valid(path+suffix,identity)
+		var data:=read_valid(path+suffix,identity,terrain_generation)
 		if not data.is_empty(): return {"ok":true,"exists":true,"data":data,"source":suffix}
 	return {"ok":not exists,"exists":exists}
 
 static func absolute(path: String) -> String:
 	return ProjectSettings.globalize_path(path)
 
-static func write_atomic(path: String,data: Dictionary,identity: bool=false) -> bool:
+static func write_atomic(path: String,data: Dictionary,identity: bool=false,terrain_generation: int=1) -> bool:
 	if path.is_empty(): return true
-	if not (valid_identity(data) if identity else valid_world(data)): return false
+	if not (valid_identity(data) if identity else valid_world(data,terrain_generation)): return false
+	# Direct calls are also fail-closed if every candidate belongs to a
+	# different terrain version or is unreadable.
+	if not bool(load_recovery(path,identity,terrain_generation).get("ok",false)): return false
 	var tmp:=path+".tmp"
 	var file:=FileAccess.open(tmp,FileAccess.WRITE)
 	if file==null: return false
@@ -253,12 +312,12 @@ static func write_atomic(path: String,data: Dictionary,identity: bool=false) -> 
 	file.flush()
 	var ok:=file.get_error()==OK
 	file.close()
-	if not ok or read_valid(tmp,identity).is_empty(): return false
+	if not ok or read_valid(tmp,identity,terrain_generation).is_empty(): return false
 	var final_path:=absolute(path)
 	var backup:=absolute(path+".bak")
 	if FileAccess.file_exists(path):
 		# Rotate only a known-good primary. If it's corrupt, preserve the backup.
-		if not read_valid(path,identity).is_empty():
+		if not read_valid(path,identity,terrain_generation).is_empty():
 			if FileAccess.file_exists(path+".bak") and DirAccess.remove_absolute(backup)!=OK: return false
 			if DirAccess.rename_absolute(final_path,backup)!=OK: return false
 		else:
