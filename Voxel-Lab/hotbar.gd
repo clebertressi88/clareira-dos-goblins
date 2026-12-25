@@ -100,9 +100,7 @@ func _draw() -> void:
 		draw_circle(center,29,Color("#26393d"))
 		draw_arc(center,33,0,TAU,48,Color("#fff0ad") if active else Color("#b4bfc4"),4.0 if active else 1.5,true)
 		draw_string(font,center+Vector2(-25,-17),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color.WHITE)
-		if item_ids[i]==0:
-			draw_string(font,center+Vector2(-32,4),"Vazio",HORIZONTAL_ALIGNMENT_CENTER,64,13,Color("#e0e0d5"))
-		else: draw_item_icon(center,item_ids[i],amounts[i],true)
+		if item_ids[i]!=0 and amounts[i]>0: draw_item_icon(center,item_ids[i],amounts[i],true)
 		if i<durability_fraction.size() and durability_fraction[i]>=0.0 and amounts[i]>0:
 			var wear_meter:=Rect2(center+Vector2(-19,35),Vector2(38,4))
 			draw_rect(wear_meter,Color("#283134"))

@@ -794,6 +794,33 @@ jobs:
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          $hotbar = Run-Godot '--headless --path Voxel-Lab --script res://test_hotbar_physical.gd' (Join-Path $testRoot 'hotbar-physical')
+          if ($hotbar -notmatch 'HOTBAR PHYSICAL errors=0') { throw 'Hotbar fisica ou autoridade LAN falhou.' }
+          $migration = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_migration.gd' (Join-Path $testRoot 'inventory-migration')
+          if ($migration -notmatch 'INVENTORY LEGACY MIGRATION errors=0') { throw 'Migracao de inventario legado falhou.' }
+          $crop = Run-Godot '--headless --path Voxel-Lab --script res://test_crop_support_drop.gd' (Join-Path $testRoot 'crop-support-drop')
+          if ($crop -notmatch 'CROP SUPPORT OK') { throw 'Colheita por suporte e drops falharam.' }
+          $rabbit = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_lure.gd' (Join-Path $testRoot 'rabbit-lure')
+          if ($rabbit -notmatch 'LURE TEST ERRORS 0') { throw 'Atracao do coelho falhou.' }
+          $river = Run-Godot '--headless --path Voxel-Lab --script res://test_river_valley_geometry.gd' (Join-Path $testRoot 'river-geometry')
+          if ($river -notmatch 'RIVER GEOMETRY errors=0') { throw 'Geometria dos rios e margens falhou.' }
+          $riverWorld = Run-Godot '--headless --path Voxel-Lab --script res://test_river_valley_world.gd' (Join-Path $testRoot 'river-world')
+          if ($riverWorld -notmatch 'RIVER WORLD errors=0') { throw 'Rios em mundo real e saves legados falharam.' }
+          foreach ($phase in @('fresh','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_river_valley_lan.gd -- --lan-host-seed-v2 127.0.0.1 324553 $phase" (Join-Path $testRoot 'river-lan-host')
+            Start-Sleep -Seconds 8
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_river_valley_lan.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'river-lan-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'RIVER LAN HOST OK' -or $g -notmatch 'RIVER LAN GUEST OK') { throw "Mundo fluvial LAN $phase falhou." }
+              $hf = [regex]::Match($h,'RIVER LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              $gf = [regex]::Match($g,'RIVER LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value.Trim() -ne $gf.Groups[1].Value.Trim()) { throw 'Terreno ou identidade de rios divergiu na LAN.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null

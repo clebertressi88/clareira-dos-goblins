@@ -303,6 +303,32 @@ func clear_attack(body: CharacterBody3D,player: CharacterBody3D) -> bool:
 	var ray:=PhysicsRayQueryParameters3D.create(body.position+Vector3.UP*.45,player.position+Vector3.UP*.70,1,[body.get_rid(),player.get_rid()])
 	return get_world_3d().direct_space_state.intersect_ray(ray).is_empty()
 
+# A carrot is an invitation, not tame ownership. Runtime only; no save data.
+const LURE_REACH:=5.0
+const LURE_LOST_RANGE:=14.0
+const LURE_STOP_RANGE:=1.4
+
+func invite_rabbit(id:int,peer:int,pos:Vector3)->bool:
+	if not creatures.has(id) or not pos.is_finite() or peer<=0:return false
+	var e:Dictionary=creatures[id]
+	var body:CharacterBody3D=e["body"]
+	if e["species"]!="rabbit" or not is_instance_valid(body) or pos.distance_to(body.position)>LURE_REACH:return false
+	if not game.lan_mob_clear_path(pos+Vector3.UP*1.0,body.position+Vector3.UP*.35):return false
+	# Do not steal a rabbit from another valid current follower.
+	var owner:=int(e.get("lure_peer",0))
+	if owner!=0 and owner!=peer and _holds_carrot(owner):return false
+	e["lure_peer"]=peer
+	return true
+
+func _holds_carrot(peer:int)->bool:
+	if not is_instance_valid(game):return false
+	if not bool(game.get("lan_mode")):
+		return peer==1 and int(game.selected_material())==45 and int(game.stock(45))>0
+	var session:Node=game.get("lan")
+	if not is_instance_valid(session) or not session.hosting or not session.participants.has(peer):return false
+	if peer==1:return int(game.selected_material())==45 and int(session.inventories.get(1,{}).get(45,0))>0
+	return session._held_item_kind(peer)==45
+
 func nearest_target(pos: Vector3,targets: Dictionary) -> int:
 	var nearest:=0
 	var best:=INF
@@ -350,15 +376,29 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		to_player.y=0.0
 		var species: String=entry["species"]
 		var hostile:=species=="wolf" and distance<12.0
-		var fleeing:=species=="rabbit" and distance<5.0
+		var lure_peer:=int(entry.get("lure_peer",0))
+		var lured:=false
+		if species=="rabbit" and lure_peer!=0:
+			if targets.has(lure_peer) and _holds_carrot(lure_peer):
+				var lure_pos:Vector3=targets[lure_peer]
+				if body.position.distance_to(lure_pos)<=LURE_LOST_RANGE:
+					lured=true
+					target_id=lure_peer
+					target=lure_pos
+					distance=body.position.distance_to(target)
+					to_player=target-body.position
+					to_player.y=0.0
+			if not lured:entry.erase("lure_peer")
+		var fleeing:=species=="rabbit" and distance<5.0 and not lured
 		var predator:Vector3=game.call("goblin_predator_position",id) if species=="rabbit" else Vector3.INF
-		if predator.is_finite() and predator.distance_to(body.position)<5.0 and predator.distance_to(body.position)<distance:
+		if predator.is_finite() and predator.distance_to(body.position)<5.0 and (lured or predator.distance_to(body.position)<distance):
 			fleeing=true
 			to_player=predator-body.position
 			to_player.y=0.0
 		var direction: Vector3=entry["direction"]
 		if hostile: direction=to_player.normalized()
 		elif fleeing: direction=-to_player.normalized()
+		elif lured:direction=to_player.normalized() if distance>LURE_STOP_RANGE else Vector3.ZERO
 		elif float(entry["think"])<=0.0:
 			var heading:=clock*1.7+float(id)*2.399
 			direction=Vector3(sin(heading),0,cos(heading))
@@ -386,7 +426,11 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 			if next_kind==7 or (next_kind==0 and support_kind in [0,7] and not safe_down) or (next_kind not in [0,7] and not step_up):
 				direction=Vector3.ZERO
 				entry["think"]=0.0
-		var speed:=2.4 if hostile or fleeing else (1.05 if species=="rabbit" else 1.30)
+		var speed:=2.4 if hostile or fleeing else (2.75 if lured else (1.05 if species=="rabbit" else 1.30))
+		# Catch up to an ordinary walking player across flat ground, but keep
+		# the existing step speed on jumps so the rabbit cannot launch over cliffs.
+		if lured and not fleeing and grounded and not step_up:
+			speed=clampf((distance-LURE_STOP_RANGE)*2.0,1.4,5.7)
 		body.velocity.x=direction.x*speed
 		body.velocity.z=direction.z*speed
 		if grounded:

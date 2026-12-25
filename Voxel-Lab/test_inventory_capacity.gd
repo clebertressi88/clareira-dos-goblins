@@ -11,6 +11,8 @@ func check(ok:bool,label:String)->bool:
 		printerr("INVENTORY CAPACITY FAIL: "+label)
 	return ok
 func clear_stock(g:Node)->void:
+	g.slot_items.fill(0)
+	g.slot_amounts.fill(0)
 	for kind:int in g.inventory_kinds():
 		if g.durable_item(kind):g.equipment_items(kind).clear()
 		else:g.change_stock(kind,-g.stock(kind))
@@ -43,7 +45,7 @@ func run()->void:
 	game.set_physics_process(false)
 	await settle()
 	clear_stock(game)
-	set_stock(game,game.GRASS,1216)
+	set_stock(game,game.GRASS,1600)
 	set_stock(game,game.DIRT,63)
 	check(game.inventory_occupied()==20 and game.inventory_room(game.DIRT)==1 and game.inventory_room(game.WOOD)==0,"20 slots, only 1 matching partial available")
 	game.set_inventory(true,false)
@@ -54,9 +56,9 @@ func run()->void:
 		var icon:Control=cell.get_child(0)
 		check(int(icon.inventory_amount)<=64,"display each physical stack <=64")
 		count+=int(icon.inventory_amount)
-	check(count==1279,"all stocked quantities displayed across exactly 20 cells")
+	check(count==1279,"all backpack quantities displayed across exactly 20 cells")
 	game.assign_slot(1,game.GRASS)
-	check(game.inventory_occupied()==20 and int(game.hotbar.amounts[0])==64,"hotbar reference has no extra capacity")
+	check(game.inventory_occupied()==20 and int(game.hotbar.amounts[0])==64,"hotbar physical stack separate from backpack")
 	game.set_inventory(false)
 	var cell:Vector3i=Vector3i(2,18,2)
 	game.player.position=Vector3(cell)+Vector3(.5,.8,.5)
@@ -88,24 +90,24 @@ func run()->void:
 	check(game.furnace_transfer(cell,FURNACE.RESULT,false,0,5) and game.stock(game.ITEM_CHARCOAL)==64 and int(game.furnace_states[cell]["output_count"])==4,"furnace partial output retains four")
 	check(not game.furnace_transfer(cell,FURNACE.RESULT,false,0,5) and int(game.furnace_states[cell]["output_count"])==4,"full furnace withdrawal rejected")
 	clear_stock(game)
-	set_stock(game,game.GRASS,1216)
+	set_stock(game,game.GRASS,1600)
 	set_stock(game,game.WOOD,2)
 	game.set_inventory(true,false)
 	await settle()
 	game._craft_set_slot(0,game.WOOD,2)
 	check(game.inventory_occupied()==20 and game.craft_grid_result()==Vector2i(game.PLANKS,4),"craft fixture wood occupies last slot")
 	game.take_craft_result(false)
-	check(game.stock(game.WOOD)==2 and game.stock(game.PLANKS)==0,"one craft would need 21 slots; atomic rejection")
+	check(game.stock(game.WOOD)==2 and game.stock(game.PLANKS)==0,"one craft would need 27 slots; atomic rejection")
 	game.take_craft_result(true)
 	check(game.stock(game.WOOD)==0 and game.stock(game.PLANKS)==8 and game.inventory_occupied()==20,"two batches free wood slot and fit eight output")
 	game.set_inventory(false)
 	clear_stock(game)
-	set_stock(game,game.GRASS,1216)
+	set_stock(game,game.GRASS,1600)
 	game.grant_tool(game.ITEM_WOOD_PICK,12)
 	check(game.inventory_occupied()==20 and game.inventory_room(game.ITEM_WOOD_PICK)==0,"durable one per slot")
 	# Old save may contain more than 20. No item loss on save or reload;
 	# search can retrieve hidden types, then deposits recover space.
-	set_stock(game,game.GRASS,1281)
+	set_stock(game,game.GRASS,1665)
 	set_stock(game,game.ITEM_APPLE,3)
 	var old:Dictionary=game.inventory_snapshot()
 	check(game.inventory_occupied()>20 and game.inventory_room(game.GRASS)==0,"legacy overflow remains, no new pickup")
@@ -127,7 +129,7 @@ func run()->void:
 	if not check(host!=null and guest!=null and await wait_ready(guest),"actual LAN guest ready"):
 		quit(1);return
 	var guest_id:int=guest.multiplayer.get_unique_id()
-	var inv:Dictionary={1:1216,2:63}
+	var inv:Dictionary={1:1600,2:63}
 	host.inventories[guest_id]=inv
 	host.profiles[host.participants[guest_id]]["inventory"]=STORE.inventory_rows(inv)
 	host._send_stock(guest_id)
@@ -179,7 +181,7 @@ func run()->void:
 	host._stock_add(guest_id,36,63)
 	check(host._change_furnace_stack(guest_id,cell,FURNACE.RESULT,false,0,5) and int(host.inventories[guest_id][36])==64 and int(host.shared_furnaces[cell]["output_count"])==4,"LAN furnace partial")
 	# Full inventory + two wood: one-batch reject; two-batch success.
-	host.inventories[guest_id]={1:1216,5:2}
+	host.inventories[guest_id]={1:1600,5:2}
 	host.profiles[host.participants[guest_id]]["inventory"]=STORE.inventory_rows(host.inventories[guest_id])
 	await create_timer(.12).timeout
 	host._apply_craft(guest_id,[5,0,0,0],1)
