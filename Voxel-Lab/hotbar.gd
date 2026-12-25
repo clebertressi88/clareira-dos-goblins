@@ -100,7 +100,9 @@ func _draw() -> void:
 		draw_circle(center,29,Color("#26393d"))
 		draw_arc(center,33,0,TAU,48,Color("#fff0ad") if active else Color("#b4bfc4"),4.0 if active else 1.5,true)
 		draw_string(font,center+Vector2(-25,-17),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color.WHITE)
-		draw_item_icon(center,item_ids[i],amounts[i],true)
+		if item_ids[i]==0:
+			draw_string(font,center+Vector2(-32,4),"Vazio",HORIZONTAL_ALIGNMENT_CENTER,64,13,Color("#e0e0d5"))
+		else: draw_item_icon(center,item_ids[i],amounts[i],true)
 		if i<durability_fraction.size() and durability_fraction[i]>=0.0 and amounts[i]>0:
 			var wear_meter:=Rect2(center+Vector2(-19,35),Vector2(38,4))
 			draw_rect(wear_meter,Color("#283134"))
@@ -151,12 +153,20 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 						draw_polyline(PackedVector2Array([base,a,tip,b,base]),Color("#a47639"),.8,true)
 			label="Trigo"
 		elif item in [60,61]:
-			var r:=12.0 if item==60 else 17.0
-			draw_circle(p,r,Color("#be9256"))
-			draw_circle(p+Vector2(-5,6),2.0,Color("#805a35"))
-			draw_circle(p+Vector2(5,-5),2.0,Color("#805a35"))
+			var scale_factor:=.72 if item==60 else 1.0
+			var points:=PackedVector2Array()
+			for pt:Vector2 in [Vector2(-20,4),Vector2(-16,-10),Vector2(-5,-16),Vector2(10,-14),Vector2(18,-7),Vector2(21,4),Vector2(14,13),Vector2(-1,16),Vector2(-15,12)]:
+				points.append(p+pt*scale_factor)
+			draw_colored_polygon(points,Color("#be9256"))
+			var outline:=points.duplicate()
+			outline.append(points[0])
+			draw_polyline(outline,Color("#795339"),1.5,true)
+			for off:Vector2 in [Vector2(-9,5),Vector2(4,-6),Vector2(13,5)]:
+				draw_circle(p+off*scale_factor,2.4*scale_factor,Color("#805a35"))
+				draw_circle(p+(off+Vector2(1,-1))*scale_factor,1.0*scale_factor,Color("#e1c18b"))
 			if item==60:
 				draw_line(p+Vector2(0,-8),p+Vector2(5,-20),Color("#90c56c"),4,true)
+				draw_line(p+Vector2(5,-20),p+Vector2(10,-23),Color("#b9d99a"),3,true)
 			label="Sem. batata" if item==60 else "Batata"
 		else:
 			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,10),p+Vector2(-20,-5),p+Vector2(-10,-14),p+Vector2(10,-14),p+Vector2(20,-5),p+Vector2(21,10)]),Color("#d9a563"))
