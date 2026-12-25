@@ -176,6 +176,13 @@ var mining_hold_active:=false
 var mining_hold_item:=0
 var mining_finish_pending: Dictionary={}
 const MINING_CONFIRM_TIMEOUT:=3.0
+const MINING_RETRY_COOLDOWN:=.35
+# One fresh timeout retry per aimed block; a second timeout suppresses that
+# target until the aim changes or a new click. Never replay an old finish.
+var mining_retry_cell:=Vector3i.ZERO
+var mining_retry_kind:=0
+var mining_retry_count:=0
+var mining_retry_cooldown:=0.0
 # Local-only cosmetic feedback. These nodes never own collision or inventory.
 const CRACK_STAGES := 5
 const MINING_VIEW_IDLE := Vector3(.43,-.56,-.78)
@@ -1996,13 +2003,45 @@ func fence_connects(p: Vector3i) -> bool:
 	var kind:=block_at(p)
 	return kind==WOOD_FENCE or kind in [WOOD_GATE,WOOD_GATE_OPEN] or (kind not in [AIR,WATER] and kind not in STRUCTURE_BLOCKS)
 
+# Pair only two complete coplanar doors. Longer rows are deliberately
+# unpaired (ambiguous), and an isolated or legacy door keeps its old hinge.
+func complete_door_facing(base: Vector3i,turn: int) -> bool:
+	var kind:=block_at(base)
+	return kind in [DOOR,DOOR_OPEN] and block_at(base+Vector3i.UP)==kind+9 and int(structure_orientation.get(base,0))==turn and int(structure_orientation.get(base+Vector3i.UP,0))==turn
+
+func door_pair_hinge(base: Vector3i,turn: int) -> int:
+	if not complete_door_facing(base,turn): return 0
+	var right:Vector3i=[Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.LEFT,Vector3i.BACK][posmod(turn,4)]
+	var left_pair:=complete_door_facing(base-right,turn)
+	var right_pair:=complete_door_facing(base+right,turn)
+	if left_pair and not right_pair and not complete_door_facing(base-right*2,turn): return 1
+	if right_pair and not left_pair and not complete_door_facing(base+right*2,turn): return -1
+	return 0
+
 func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world_neighbors: bool=false) -> int:
 	var faces:=0
 	if kind in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
-		var angle:=turn
-		if kind in [DOOR_OPEN,DOOR_TOP_OPEN]: angle=posmod(turn+1,4)
-		faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,angle)
-		if kind in [DOOR,DOOR_OPEN]: faces+=structure_box(st,p,Vector3(.78,.68,.135),Vector3(.92,.8,.22),4,angle)
+		var base:=p-Vector3i.UP if kind in [DOOR_TOP,DOOR_TOP_OPEN] else p
+		var hinge:=door_pair_hinge(base,turn) if world_neighbors else 0
+		var opened:=kind in [DOOR_OPEN,DOOR_TOP_OPEN]
+		var bottom:=kind in [DOOR,DOOR_OPEN]
+		if hinge==0:
+			var angle:=posmod(turn+1,4) if opened else turn
+			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,angle)
+			if bottom: faces+=structure_box(st,p,Vector3(.78,.68,.135),Vector3(.92,.8,.22),4,angle)
+		elif not opened:
+			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,turn)
+			if bottom:
+				var knob_x:=.78 if hinge<0 else .08
+				faces+=structure_box(st,p,Vector3(knob_x,.68,.135),Vector3(knob_x+.14,.8,.22),4,turn)
+		else:
+			# The outside edge is fixed and each leaf points into the same
+			# room (+Z in local door coordinates). No geometry at the seam.
+			var panel_x:=.035 if hinge<0 else .865
+			faces+=structure_box(st,p,Vector3(panel_x,0,.035),Vector3(panel_x+.10,1,.995),8,turn)
+			if bottom:
+				var knob_x:=.135 if hinge<0 else .78
+				faces+=structure_box(st,p,Vector3(knob_x,.68,.78),Vector3(knob_x+.085,.8,.92),4,turn)
 	elif kind==WOOD_FENCE:
 		faces+=structure_box(st,p,Vector3(.38,0,.38),Vector3(.62,1.4,.62),6)
 		var west:=not world_neighbors or fence_connects(p+Vector3i.LEFT)
@@ -2366,10 +2405,14 @@ func advance_grass(dt: float) -> void:
 		rebuild_around(p)
 		grass_after_edit(p)
 
-func rebuild_around(p: Vector3i) -> void:
+func rebuild_door_neighborhood(base: Vector3i) -> void:
+	rebuild_around(base,2)
+
+func rebuild_around(p: Vector3i,radius: int=1) -> void:
 	var keys: Dictionary = {sector_at(p):true}
 	for offset in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1)]:
-		keys[sector_at(p+Vector3i(offset))]=true
+		for distance in range(1,radius+1):
+			keys[sector_at(p+offset*distance)]=true
 	if water_region(p): recompute_water(keys)
 	if not stream_job.is_empty() and keys.has(stream_job["key"]):
 		var key: Vector2i=stream_job["key"]
@@ -2487,7 +2530,7 @@ func dig_structure(p: Vector3i,kind: int,to_ground: bool=false) -> int:
 				changes[cell]=AIR
 				structure_orientation.erase(cell)
 				grass_after_edit(cell)
-		rebuild_around(base)
+		rebuild_door_neighborhood(base)
 	else:
 		changes[p]=AIR
 		structure_orientation.erase(p)
@@ -2722,7 +2765,8 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		IRON_ORE: iron_ore_count-=1
 		_: 
 			if kind in STRUCTURE_ITEMS: change_stock(kind,-1)
-	rebuild_around(p)
+	if kind==DOOR: rebuild_door_neighborhood(p)
+	else: rebuild_around(p)
 	if kind==BED: rebuild_around(p+bed_direction(int(structure_orientation[p])))
 	return true
 
@@ -6752,13 +6796,22 @@ func mining_target_allowed(p: Vector3i,kind: int) -> bool:
 	if kind==FURNACE and not furnace_states.get(p,{}).is_empty(): return false
 	return true
 
+func reset_mining_retry() -> void:
+	mining_retry_kind=AIR
+	mining_retry_count=0
+	mining_retry_cooldown=0.0
+
+func arm_mining_hold() -> void:
+	mining_hold_active=true
+	mining_hold_item=selected_material()
+	reset_mining_retry()
+
 func start_mining(p: Vector3i) -> bool:
 	var kind:=block_at(p)
 	if not mining_target_allowed(p,kind):
 		hit_text="Esvazie o baú antes de quebrar." if kind==CHEST else ("Recolha o produto antes de quebrar a fornalha." if kind==FURNACE else "Não escavável")
 		return false
-	mining_hold_active=true
-	mining_hold_item=selected_material()
+	arm_mining_hold()
 	# A prior LAN finish can still be awaiting block+tool confirmation. Do not
 	# send another begin with stale inventory even if the user clicks again.
 	if not mining_finish_pending.is_empty(): return true
@@ -6781,7 +6834,9 @@ func cancel_mining(end_hold: bool=true) -> void:
 	if mining_kind!=AIR and lan_mode and is_instance_valid(lan): lan.call("request_mining_cancel")
 	mining_kind=AIR
 	mining_elapsed=0.0
-	if end_hold: mining_hold_active=false
+	if end_hold:
+		mining_hold_active=false
+		reset_mining_retry()
 	# A finish already submitted is not a live ticket: never cancel/replay it.
 	reset_mining_feedback()
 
@@ -6790,7 +6845,8 @@ func confirm_mining_finish(dt: float) -> bool:
 	var pending: Dictionary=mining_finish_pending
 	var cell: Vector3i=pending["cell"]
 	var tool:=int(pending["tool"])
-	var block_changed: bool=block_at(cell)!=int(pending["kind"])
+	var pending_kind:=int(pending["kind"])
+	var block_changed: bool=block_at(cell)!=pending_kind
 	# The reliable block commit can arrive before the reliable tool sync. Do not
 	# start a second ticket with the old tool, especially when its last use broke.
 	var tool_changed: bool=tool==0 or tool_remaining(tool)!=int(pending["uses"]) or stock(tool)!=int(pending["count"])
@@ -6801,12 +6857,24 @@ func confirm_mining_finish(dt: float) -> bool:
 			if not LAN_SESSION.mining_yields(int(pending["kind"]),tool):
 				hit_text="LAN: quebrou "+item_name(int(pending["kind"])).to_lower()+". Sem material: use uma picareta."
 		mining_finish_pending.clear()
+		reset_mining_retry()
 		return true
 	pending["elapsed"]=float(pending["elapsed"])+maxf(0.0,dt)
 	if pending["elapsed"]>=MINING_CONFIRM_TIMEOUT:
 		mining_finish_pending.clear()
-		cancel_mining()
-		hit_text="LAN: quebra não confirmada. Solte e clique novamente."
+		if mining_hold_active:
+			# The host may have rejected the ticket, or another player may have
+			# broken the target without spending our tool. Leave the gesture armed.
+			if mining_retry_cell!=cell or mining_retry_kind!=pending_kind:
+				mining_retry_count=0
+			mining_retry_cell=cell
+			mining_retry_kind=pending_kind
+			mining_retry_count+=1
+			mining_retry_cooldown=MINING_RETRY_COOLDOWN
+			cancel_mining(false)
+			hit_text="LAN: tentando novamente." if mining_retry_count<2 else "LAN: mire outro bloco para continuar."
+		else:
+			cancel_mining()
 	return false
 
 func mining_ray() -> Dictionary:
@@ -6826,13 +6894,17 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		confirm_mining_finish(dt)
 		return
 	if not confirm_mining_finish(dt) or not mining_hold_active: return
+	mining_retry_cooldown=maxf(0.0,mining_retry_cooldown-maxf(0.0,dt))
 	if hit.is_empty():
 		# Keep this gesture armed through empty sky; there is no active ticket.
 		if mining_kind!=AIR: cancel_mining(false)
 		return
-	if hit.collider==goblin or hit.collider.has_meta("lan_peer") or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id"):
-		# Combat, crop and sapling interactions remain discrete clicks.
-		cancel_mining()
+	if not is_instance_valid(hit.get("collider")) or hit.collider==goblin or hit.collider.has_meta("lan_peer") or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id"):
+		# Another actor can cross the ray during a held mining gesture; only
+		# pause the mining ticket. Never turn a held click into combat/harvest.
+		if lan_mode:
+			if mining_kind!=AIR: cancel_mining(false)
+		else: cancel_mining()
 		return
 	var point: Vector3=hit.position-hit.normal*.015
 	var cell:=Vector3i(floori(point.x),floori(point.y),floori(point.z))
@@ -6841,7 +6913,12 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		# Never carry progress or the previous host ticket to another target.
 		cancel_mining(false)
 	if mining_kind==AIR:
-		if mining_target_allowed(cell,kind): begin_mining_target(cell,kind)
+		if not mining_target_allowed(cell,kind): return
+		if mining_retry_cooldown>0.0: return
+		if mining_retry_kind!=AIR:
+			if cell!=mining_retry_cell or kind!=mining_retry_kind: reset_mining_retry()
+			elif mining_retry_count>=2: return
+		begin_mining_target(cell,kind)
 		return # do not credit elapsed until the next physics frame
 	if not mining_target_allowed(cell,kind):
 		cancel_mining(false)
@@ -6923,6 +7000,49 @@ func pick_aimed_block() -> void:
 func scroll_slot(slot: int, direction: int) -> int:
 	return posmod(slot-1+direction,6)+1
 
+# Use the same camera ray for target interaction and placement. Hotbar stores
+# an assigned item even when its stack is empty: it is not a held item then.
+func lan_right_click(shift: bool) -> void:
+	if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")): return
+	var origin:=camera.global_position
+	var query:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
+	var hit:=get_world_3d().direct_space_state.intersect_ray(query)
+	if not shift and not hit.is_empty():
+		var inside:Vector3=hit.position-hit.normal*.015
+		var cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
+		match block_at(cell):
+			WORKBENCH:
+				set_inventory(true,true)
+				return
+			WOOD_SIGN:
+				open_sign_editor(cell)
+				return
+			CHEST,FURNACE:
+				open_storage(cell,block_at(cell))
+				return
+			DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN:
+				lan.call("request_toggle",cell)
+				return
+	var held:=selected_material()
+	if stock(held)<=0: return
+	if not shift and (held in EDIBLE_CROPS or held==ITEM_APPLE):
+		lan.call("request_eat",held)
+		return
+	if hit.is_empty(): return
+	var destination:=build_target(hit.position,hit.normal)
+	# Inset interactive meshes (furnace, chest, doors) can return their own
+	# occupied cell from the usual .015 offset. Shift means place alongside.
+	if shift and block_at(destination) in [CHEST,FURNACE,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN,WOOD_SIGN]:
+		var inside:Vector3=hit.position-hit.normal*.015
+		var cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
+		if destination==cell:
+			var n:Vector3=hit.normal
+			if absf(n.y)>=absf(n.x) and absf(n.y)>=absf(n.z): destination+=Vector3i.UP if n.y>0 else Vector3i.DOWN
+			elif absf(n.x)>=absf(n.z): destination+=Vector3i.RIGHT if n.x>0 else Vector3i.LEFT
+			else: destination+=Vector3i.BACK if n.z>0 else Vector3i.FORWARD
+	if held in CROP_SEEDS: lan.call("request_crop",true,destination,held)
+	elif held in LAN_SESSION.BLOCKS: lan.call("request_block",true,destination,held,TORCH_RULES.torch_mount_for(hit.normal) if held==TORCH else 4)
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and not event.pressed:
 		cancel_mining()
@@ -6985,47 +7105,32 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if lan_mode:
 			if not is_instance_valid(lan): return
-			if event.button_index==MOUSE_BUTTON_RIGHT and try_open_bench(): return
-			if event.button_index==MOUSE_BUTTON_RIGHT and (selected_material() in EDIBLE_CROPS or selected_material()==ITEM_APPLE):
-				lan.call("request_eat",selected_material())
+			if event.button_index==MOUSE_BUTTON_RIGHT:
+				lan_right_click(event.shift_pressed or Input.is_physical_key_pressed(KEY_SHIFT))
 				return
 			var start:=camera.global_position
-			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,(7|TORCH_RAY_LAYER) if event.button_index==MOUSE_BUTTON_LEFT else 1,[player.get_rid()])
+			var query_lan:=PhysicsRayQueryParameters3D.create(start,start-camera.global_transform.basis.z*5.0,7|TORCH_RAY_LAYER,[player.get_rid()])
 			var hit_lan:=get_world_3d().direct_space_state.intersect_ray(query_lan)
-			if hit_lan.is_empty(): return
-			if event.button_index==MOUSE_BUTTON_LEFT and hit_lan.collider.has_meta("lan_peer"):
+			if hit_lan.is_empty():
+				arm_mining_hold()
+				return
+			if hit_lan.collider.has_meta("lan_peer"):
 				lan.call("request_attack",int(hit_lan.collider.get_meta("lan_peer")))
 				return
-			if event.button_index==MOUSE_BUTTON_LEFT and hit_lan.collider.has_meta("crop_cell"):
+			if hit_lan.collider.has_meta("crop_cell"):
 				lan.call("request_crop",false,hit_lan.collider.get_meta("crop_cell"))
 				return
-			if event.button_index==MOUSE_BUTTON_RIGHT and not Input.is_physical_key_pressed(KEY_SHIFT):
-				var inside:Vector3=hit_lan.position-hit_lan.normal*.015
-				var target_cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
-				if block_at(target_cell)==WOOD_SIGN:
-					open_sign_editor(target_cell)
-					return
-				if block_at(target_cell) in [CHEST,FURNACE]:
-					open_storage(target_cell,block_at(target_cell))
-					return
-				if block_at(target_cell) in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN]:
-					lan.call("request_toggle",target_cell)
-					return
-			var placing_lan: bool=event.button_index==MOUSE_BUTTON_RIGHT
-			var point_lan: Vector3=hit_lan.position+hit_lan.normal*(.015 if placing_lan else -.015)
-			var cell_lan:=build_target(hit_lan.position,hit_lan.normal) if placing_lan else Vector3i(floori(point_lan.x),floori(point_lan.y),floori(point_lan.z))
-			if not placing_lan and block_at(cell_lan)==FURNACE and furnace_states.has(cell_lan):
+			var point_lan: Vector3=hit_lan.position-hit_lan.normal*.015
+			var cell_lan:=Vector3i(floori(point_lan.x),floori(point_lan.y),floori(point_lan.z))
+			if block_at(cell_lan)==FURNACE and furnace_states.has(cell_lan):
 				hit_text="Recolha o produto antes de quebrar a fornalha."
 				hud_update()
 				return
-			if not placing_lan and block_at(cell_lan)==CHEST and not chest_contents.get(cell_lan,{}).is_empty():
+			if block_at(cell_lan)==CHEST and not chest_contents.get(cell_lan,{}).is_empty():
 				hit_text="Esvazie o baú antes de quebrar."
 				hud_update()
 				return
-			if not placing_lan:
-				start_mining(cell_lan)
-			elif selected_material() in CROP_SEEDS: lan.call("request_crop",true,cell_lan,selected_material())
-			else: lan.call("request_block",true,cell_lan,selected_material(),TORCH_RULES.torch_mount_for(hit_lan.normal) if selected_material()==TORCH else 4)
+			start_mining(cell_lan)
 			return
 		var gear_selected:=selected_material()
 		if event.button_index==MOUSE_BUTTON_LEFT and gear_selected==ITEM_BOW:
