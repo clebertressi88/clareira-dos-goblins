@@ -442,6 +442,8 @@ jobs:
           if ($extra -notmatch 'DOUBLE CHEST SOLO errors=0') { throw 'Bau duplo solo falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_lan.gd' (Join-Path $testRoot 'bed-hay-solo')
           if ($extra -notmatch 'BED HAY SOLO 0') { throw 'Cama e palha solo falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_sleep_visual.gd' (Join-Path $testRoot 'sleep-visual-solo')
+          if ($extra -notmatch 'SLEEP VISUAL SOLO errors=0') { throw 'Visual de descanso solo falhou.' }
           $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_held_items.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'held-host')
           Start-Sleep -Seconds 2
           $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_held_items.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'held-guest')
@@ -503,6 +505,16 @@ jobs:
           }
           Remove-Item Env:BED_RESTART -ErrorAction SilentlyContinue
           Remove-Item Env:BED_GUEST -ErrorAction SilentlyContinue
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_sleep_visual.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'sleep-visual-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_sleep_visual.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'sleep-visual-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'SLEEP VISUAL LAN host errors=0' -or $g -notmatch 'SLEEP VISUAL LAN guest errors=0') { throw 'Visual de descanso LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
           foreach ($phase in @('initial','resume')) {
             $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'mobs-host')
             Start-Sleep -Seconds 2
@@ -670,6 +682,54 @@ jobs:
           } finally {
             foreach ($task in @($hostJob,$guestA,$guestB)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
           }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_time_command_solo.gd' (Join-Path $testRoot 'time-command-solo')
+          if ($extra -notmatch 'TIME COMMAND SOLO OK') { throw 'Comandos de tempo solo falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_time_command_lan.gd' (Join-Path $testRoot 'time-command-lan')
+          if ($extra -notmatch 'TIME COMMAND LAN OK') { throw 'Comandos de tempo LAN falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_corpse_fall.gd' (Join-Path $testRoot 'corpse-solo')
+          if ($extra -notmatch 'CORPSE FALL SOLO errors=0') { throw 'Queda de criaturas solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_corpse_fall.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'corpse-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_corpse_fall.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'corpse-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'CORPSE FALL LAN host errors=0' -or $g -notmatch 'CORPSE FALL LAN guest errors=0') { throw 'Queda de criaturas LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          foreach ($terrain in @(1,2,3)) {
+            $hostArg = switch ($terrain) { 1 { '--lan-host' }; 2 { '--lan-host-cavernas' }; 3 { '--lan-host-biomas' } }
+            $extra = Run-Godot "--headless --path Voxel-Lab --script res://test_old_profiles_fingerprint.gd -- $hostArg 127.0.0.1" (Join-Path $testRoot "old-profile-$terrain")
+            if ($extra -notmatch "OLD PROFILE FINGERPRINT $terrain ") { throw "Perfil antigo $terrain falhou." }
+          }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_villages.gd -- --lan-host-vilas 127.0.0.1 $phase" (Join-Path $testRoot 'villages-host')
+            Start-Sleep -Seconds 6
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_villages.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'villages-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'VILLAGES LAN HOST OK' -or $g -notmatch 'VILLAGES LAN GUEST OK' -or $h -notmatch 'VILLAGES TERRAIN OK' -or $g -notmatch 'VILLAGES TERRAIN OK') { throw "Vilas LAN $phase falhou." }
+              $hf = [regex]::Match($h,'VILLAGES PLAN OK: (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              $gf = [regex]::Match($g,'VILLAGES PLAN OK: (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value.Trim() -ne $gf.Groups[1].Value.Trim()) { throw 'Plano de vila divergiu entre host e convidado.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biome_bucket.gd -- --lan-host-vilas 127.0.0.1 $phase vilas" (Join-Path $testRoot 'villages-bucket-host')
+            Start-Sleep -Seconds 5
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biome_bucket.gd -- --lan-join 127.0.0.1 $phase vilas" (Join-Path $testRoot 'villages-bucket-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BIOME BUCKET HOST OK' -or $g -notmatch 'BIOME BUCKET GUEST OK') { throw "Baldes nas vilas LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_village_spawn.gd -- --lan-host-vilas 127.0.0.1' (Join-Path $testRoot 'goblin-village-spawn')
+          if ($extra -notmatch 'GOBLIN VILLAGE OK') { throw 'Protecao de vilas naturais contra spawn falhou.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
