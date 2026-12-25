@@ -180,6 +180,8 @@ jobs:
           if ($extra -notmatch 'CHEST SOLO OK') { throw 'Falhou: test_chest_orientation.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_torch_mounts.gd' (Join-Path $testRoot 'test_torch_mounts')
           if ($extra -notmatch 'TORCH SOLO OK') { throw 'Falhou: test_torch_mounts.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_double_doors.gd' (Join-Path $testRoot 'test_double_doors')
+          if ($extra -notmatch 'DOUBLE DOOR SOLO OK') { throw 'Falhou: test_double_doors.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_v2.gd' (Join-Path $testRoot 'test_cavern_v2')
           if ($extra -notmatch 'CAVERN V2 OK') { throw 'Falhou: test_cavern_v2.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_lan_guards.gd' (Join-Path $testRoot 'test_cavern_lan_guards')
@@ -245,6 +247,18 @@ jobs:
               $h = Wait-Godot $hostJob
               $g = Wait-Godot $guestJob
               if ($h -notmatch 'TORCH LAN OK' -or $g -notmatch 'TORCH LAN OK') { throw 'Montagem de tocha LAN falhou.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          foreach ($phase in @('phase1','phase2')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_double_doors.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'door-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_double_doors.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'door-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'DOUBLE DOOR LAN OK' -or $g -notmatch 'DOUBLE DOOR LAN OK') { throw 'Portas duplas LAN falharam.' }
             } finally {
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
