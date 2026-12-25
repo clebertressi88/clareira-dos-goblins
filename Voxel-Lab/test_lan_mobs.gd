@@ -50,6 +50,7 @@ func run() -> void:
 			g.ensure_near(HOSTPOS)
 			for key in [g.sector_at(Vector3i(14,18,2)),g.sector_at(Vector3i(18,18,2))]: g.build_sector(key)
 			g.goblin.position=GOB
+			g.goblin_waiting_spawn=false
 			g.goblin.visible=true
 			g.goblin.collision_layer=2
 			g.goblin.collision_mask=1
@@ -74,6 +75,7 @@ func run() -> void:
 			l.set_physics_process(false)
 			if not check(g.health==100 and g.lan_goblin_target_id==fighter,"host unharmed; goblin targeted guest"): return
 			g.goblin.position=GOB
+			g.goblin_waiting_spawn=false
 			g.goblin.visible=true
 			g.goblin_health=100
 			# Choose deterministic host RNG whose next roll is below 20%.
@@ -93,9 +95,9 @@ func run() -> void:
 			# Unloading a defeated actor must not shorten the original cooldown.
 			g.goblin.position=Vector3(1000,18,1000)
 			g.goblin_health=0
-			g.goblin_respawn_timer=15.0
+			g.goblin_respawn_timer=g.GOBLIN_RESPAWN_SECONDS
 			g.lan_advance_mobs(.02,{1:g.player.position})
-			if not check(g.goblin_health==0 and g.goblin_respawn_timer>14.9,"unloaded defeat preserves respawn delay"): return
+			if not check(g.goblin_health==0 and g.goblin_respawn_timer>g.GOBLIN_RESPAWN_SECONDS-.1,"unloaded defeat preserves respawn delay"): return
 			if not check(l.spawn_mob_club(Vector3i(80,18,80),17),"fixture uncollected durable club before host shutdown"): return
 		if not check(l.save_now(),"actual host save"): return
 		var data:Dictionary=STORE.load_recovery(l.world_path)["data"]
@@ -105,7 +107,7 @@ func run() -> void:
 			if rec.get("display_name")!="Fighter": continue
 			var stock:=STORE.inventory_from_rows(rec["inventory"])
 			var tools:=STORE.tools_from_rows(rec.get("tools",[]))
-			found=int(stock.get(14,0))==1 and int(stock.get(20,0))==1 and int(tools.get(20,[0])[0])==1 and int(tools.get(14,[0])[0])>=9 and int(tools.get(14,[0])[0])<=34
+			found=int(stock.get(66,0))==1 and int(stock.get(14,0))==1 and int(stock.get(20,0))==1 and int(tools.get(20,[0])[0])==1 and int(tools.get(14,[0])[0])>=9 and int(tools.get(14,[0])[0])<=34
 		if not check(found,"one club and exact tool wear persisted after all attacks"): return
 		if not check(data["drops"].size()==1 and int(data["drops"][0][4])==14 and data["drops"][0].size()==8 and int(data["drops"][0][7])==17,"separate uncollected club saved with exact durability"): return
 		var malformed:=data.duplicate(true)
@@ -116,7 +118,7 @@ func run() -> void:
 		return
 	if not check(await wait_for(func(): return l.ready_for_play),"real guest ready"): return
 	if resume:
-		if not check(g.stock(14)==1 and g.stock(20)==1 and g.tool_remaining(20)==1 and g.club_durability.size()==1,"reconnect preserves club and axe wear"): return
+		if not check(g.stock(66)==1 and g.stock(14)==1 and g.stock(20)==1 and g.tool_remaining(20)==1 and g.club_durability.size()==1,"reconnect preserves club and axe wear"): return
 	else:
 		await move(g,OBSERVE if observer else FIGHT)
 		if not check(await wait_for(func(): return is_instance_valid(g.goblin) and g.goblin.visible and animal(g,"rabbit")>0 and animal(g,"wolf")>0,10.0),"all three remote models/snapshot available"): return
@@ -126,7 +128,7 @@ func run() -> void:
 		if observer:
 			l.request_mob_attack(0) # far from goblin, cannot spoof damage
 			if not check(await wait_for(func(): return g.goblin_health==0 and animal(g,"rabbit")==-1 and animal(g,"wolf")==-1,55.0),"observer sees same kills and despawns"): return
-			if not check(g.stock(14)==0,"observer cannot duplicate loot"): return
+			if not check(g.stock(14)==0 and g.stock(66)==0,"observer cannot duplicate loot"): return
 		else:
 			if not check(await wait_for(func(): return g.health<=90 and g.stock(20)==1 and g.tool_remaining(20)==8,12.0),"nearest guest receives host AI damage and tool fixture"): return
 			g.assign_slot(1,20)
@@ -154,7 +156,7 @@ func run() -> void:
 			await create_timer(.3).timeout
 			l.request_mob_attack(rabbit)
 			if not check(await wait_for(func(): return animal(g,"rabbit")==-1 and g.club_durability[0]==club_uses-1,4.0),"club one hit kills rabbit, one durability"): return
-			await create_timer(.5).timeout
+			if not check(await wait_for(func(): return g.stock(66)==1,5.0),"one rabbit hide ground loot collected"): return
 			var wolf:=animal(g,"wolf")
 			if not check(wolf>0,"wolf observed before attack"): return
 			var wolf_pos:Vector3=g.mob_manager.creatures[wolf]["body"].position
