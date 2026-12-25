@@ -97,6 +97,7 @@ func run() -> void:
 	host.name="TestHost"
 	root.add_child(host)
 	host.player.position=Vector3(.5,1,.5)
+	host.changes[Vector3i(3,0,2)]=3 # Torch fixture now requires its floor support.
 	set_multiplayer(SceneMultiplayer.new(),host.get_path())
 	host_lan=LAN.new()
 	host_lan.name="LAN"
@@ -298,10 +299,21 @@ func run() -> void:
 	var coal:=Vector3i(4,-1,2)
 	host.changes[ore]=41
 	host.changes[coal]=40
-	first.request_block(false,ore,41)
+	# Give a two-use test pickaxe that is exhausted before the subsequent crafting test.
+	host_lan.inventories[zico_id][17]=1
+	host_lan.profiles[host_lan.participants[zico_id]]["inventory"]=STORE.inventory_rows(host_lan.inventories[zico_id])
+	host_lan.profiles[host_lan.participants[zico_id]]["tools"]=[[17,[2]]]
+	host_lan._send_stock(zico_id)
+	host_lan._send_tools(zico_id)
+	await create_timer(.15).timeout
+	first.request_mining_begin(ore,17)
+	await create_timer(.92).timeout
+	first.request_mining_finish(ore,17)
 	await create_timer(.25).timeout
 	await collect_near(first,ore)
-	first.request_block(false,coal,40)
+	first.request_mining_begin(coal,17)
+	await create_timer(.92).timeout
+	first.request_mining_finish(coal,17)
 	await create_timer(.25).timeout
 	await collect_near(first,coal)
 	if not check(first.game.inventory.get(41)==1 and first.game.inventory.get(40)==1,"ore mining exact inventory"): return
