@@ -931,7 +931,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,72) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,74) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
@@ -2416,6 +2416,13 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 		game.hit_text="LAN: colocou bloco." if delta<0 else "LAN: quebrou "+game.item_name(stock_kind)+". Recolha no chão."
 		game.hud_update()
 
+# Shared cooking recipes; no platform-specific inventory shortcut.
+static func cooking_preview(cells:Array)->Vector2i:
+	if cells.size() not in [4,9]:return Vector2i.ZERO
+	if cells.size()==9 and cells==[0,10,0,0,10,0,0,10,0]:return Vector2i(73,1)
+	if cells.count(73)==1 and cells.count(45)==1 and cells.count(61)==1 and cells.count(0)==cells.size()-3:return Vector2i(74,1)
+	return Vector2i.ZERO
+
 static func craft_preview(cells: Array) -> Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
@@ -2430,7 +2437,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,72): return Vector2i.ZERO
+		if not STORE.whole(kind,0,74): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2438,6 +2445,8 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if int(kind)==11: sticks+=1
 		if int(kind)==3: stones+=1
 		if int(kind) in [36,40]: fuel_items+=1
+	var cooking:=cooking_preview(cells)
+	if cooking.x!=0:return cooking
 	if filled==1 and wood==1: return Vector2i(10,4)
 	if filled==1 and stones==1: return Vector2i(46,2)
 	if filled==2 and planks==2:
@@ -2719,13 +2728,29 @@ func _eat_request(kind: int) -> void:
 	if multiplayer.is_server(): _apply_eat(multiplayer.get_remote_sender_id(),kind)
 
 func _apply_eat(id: int,kind: int=45) -> void:
-	if kind not in [8,45,61,62] or not participants.has(id) or not _rate_limit(id): return
+	if kind not in [8,45,61,62,74] or not participants.has(id) or not _rate_limit(id): return
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(record["health"])
 	if id==1: hp=int(game.health)
 	var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
-	if food>=99.9 or not _stock_add(id,kind,-1): return
-	var nutrition:=25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0))
+	if food>=99.9:return
+	if kind==74:
+		var inv:Dictionary=inventories[id]
+		if int(inv.get(74,0))<=0:return
+		# One atomic authority transaction: neither food nor its container
+		# disappears if the returned empty gamela would exceed capacity.
+		if not STORE.inventory_recipe_fits(inv,{74:1},73,1):
+			if id==1:game.hit_text="Sem espaço para guardar a gamela. Libere um espaço."
+			else:_send_survival_event(id,0,false,positions[id],"Gamela sem espaço")
+			return
+		var trial:=inv.duplicate()
+		trial[74]=int(trial[74])-1
+		if trial[74]==0:trial.erase(74)
+		trial[73]=int(trial.get(73,0))+1
+		inventories[id]=trial
+		record["inventory"]=STORE.inventory_rows(trial)
+	elif not _stock_add(id,kind,-1):return
+	var nutrition:=40.0 if kind==74 else (25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0)))
 	food=minf(100.0,food+nutrition)
 	record["health"]=hp
 	record["hunger"]=food
@@ -2735,7 +2760,8 @@ func _apply_eat(id: int,kind: int=45) -> void:
 		if game.has_method("lan_set_hunger"):
 			game.lan_set_hunger(food)
 			game.starving_timer=0.0
-	else: _send_survival_event(id,0,false,positions[id],"Alimento")
+		if kind==74:game.hit_text="Comeu o ensopado; gamela devolvida."
+	else: _send_survival_event(id,0,false,positions[id],"Ensopado" if kind==74 else "Alimento")
 
 @rpc("authority","call_remote","reliable")
 func _health_update(hp: int) -> void:

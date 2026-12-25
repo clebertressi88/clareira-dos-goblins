@@ -29,7 +29,7 @@ const BIOME_WATER=preload("res://biome_water.gd")
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -307,12 +307,12 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,0,72) or (int(slot)!=0 and int(slot) not in ITEMS): return false
+		if not whole(slot,0,74) or (int(slot)!=0 and int(slot) not in ITEMS): return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,72) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,74) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	return WOLF.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
@@ -412,7 +412,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		var kinds: Dictionary={}
 		var occupied:=0
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,72) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,74) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 			occupied+=ceili(float(item[1])/CHEST_STACK)
@@ -456,7 +456,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		drop_ids[id]=true
 		if not valid_number(row[1]) or not valid_number(row[2]) or not valid_number(row[3]): return false
 		if absf(float(row[1]))>=100000.0 or absf(float(row[3]))>=100000.0 or float(row[2])< -12.0 or float(row[2])>26.0: return false
-		if not whole(row[4],1,72) or int(row[4]) not in ITEMS: return false
+		if not whole(row[4],1,74) or int(row[4]) not in ITEMS: return false
 		var durable:=int(row[4]) in TOOL_IDS
 		if durable:
 			if row.size()!=8 or not whole(row[7],1,tool_max(int(row[4]))): return false

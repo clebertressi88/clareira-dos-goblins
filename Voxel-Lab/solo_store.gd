@@ -63,7 +63,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
 	if data.get("crops",[]).size()>256: return false
 	for key in data.get("farm_stock",{}):
-		if str(key) not in ["58","59","60","61","62"] or not whole(data["farm_stock"][key],0,2147483647): return false
+		if str(key) not in ["58","59","60","61","62","73","74"] or not whole(data["farm_stock"][key],0,2147483647): return false
 	var signs:Variant=data.get("signs",[])
 	if not signs is Array or signs.size()>512: return false
 	for row in signs:

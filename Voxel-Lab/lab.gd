@@ -46,9 +46,9 @@ const ITEM_WOLF_HIDE:=67
 const WOLF_ARMOR_ITEMS:=[68,69,70,71]
 const BUCKET_ITEMS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET]
 const CROP_SEEDS := [ITEM_SEED,ITEM_WHEAT_SEED,ITEM_POTATO_SEED]
-const NEW_FARM_ITEMS := [ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD]
+const NEW_FARM_ITEMS := [ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]
 const CROP_FOOD := {ITEM_SEED:ITEM_CARROT,ITEM_WHEAT_SEED:ITEM_WHEAT,ITEM_POTATO_SEED:ITEM_POTATO}
-const EDIBLE_CROPS := [ITEM_CARROT,ITEM_POTATO,ITEM_BREAD]
+const EDIBLE_CROPS := [ITEM_CARROT,ITEM_POTATO,ITEM_BREAD,ITEM_VEGETABLE_STEW]
 const SAND := 46
 const GLASS := 47
 const WOOD_SLAB := 48
@@ -94,6 +94,8 @@ var iron_ore_count := 0
 const ITEM_WOOD_PICK := 17
 const ITEM_STONE_PICK := 18
 const ITEM_IRON_PICK := 72
+const ITEM_WOOD_BOWL := 73
+const ITEM_VEGETABLE_STEW := 74
 const ITEM_WOOD_AXE := 19
 const ITEM_STONE_AXE := 20
 const ITEM_WOOD_SHOVEL := 21
@@ -271,7 +273,7 @@ var craft_right_handled:=false
 var craft_left_handled:=false
 var craft_left_origin:=-1
 var craft_hotbar_shortcut:=false
-const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]
+const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL]
 var craft_brush_kind:=AIR
 var craft_shift_click:=false
 var craft_icons: Array[Control]=[]
@@ -1129,7 +1131,7 @@ func change_stock(kind: int,delta: int) -> void:
 		ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET: resize_bucket_stock(kind,stock(kind)+delta)
 		ITEM_SEED: seed_count+=delta
 		ITEM_CARROT: carrot_count+=delta
-		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: farm_stock[kind]=maxi(0,int(farm_stock.get(kind,0))+delta)
+		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW: farm_stock[kind]=maxi(0,int(farm_stock.get(kind,0))+delta)
 		COAL_ORE: coal_ore_count+=delta
 		IRON_ORE: iron_ore_count+=delta
 		ITEM_IRON_INGOT: iron_ingot_count+=delta
@@ -1347,6 +1349,16 @@ func make_small_drop(kind: int) -> ArrayMesh:
 			tool_box(st,pos+Vector3(.005,.006,.004),Vector3(.009,.008,.008),Color("#dcc198"))
 		if kind==ITEM_POTATO_SEED:
 			tool_box(st,Vector3(.018,radius*.77,0),Vector3(.022,.085,.022),Color("#88cb7b"))
+	elif kind in [ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]:
+		# Open shallow solid wooden vessel: outer base to rim, then inner
+		# wall to the recessed base. The cap is the floor, not the mouth.
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.09,-.065),Vector2(.15,-.045),Vector2(.20,.055),Vector2(.20,.075),Vector2(.174,.068),Vector2(.115,-.03),Vector2(.025,-.031)]),PackedColorArray([Color("#795030"),Color("#a36c3b"),Color("#cf9d64"),Color("#ead1a0"),Color("#936036"),Color("#bc8955")]),12,1.0,0.0)
+		if kind==ITEM_VEGETABLE_STEW:
+			drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.16,.038),Vector2(.171,.048)]),PackedColorArray([Color("#c38a43")]),12,1.0,0.0)
+			for pos:Vector3 in [Vector3(-.07,.061,-.035),Vector3(.066,.060,.048),Vector3(.01,.065,-.075)]:
+				tool_box(st,pos,Vector3(.045,.035,.047),Color("#e58432"))
+			for pos:Vector3 in [Vector3(.07,.061,-.04),Vector3(-.055,.060,.067),Vector3(.005,.065,.015)]:
+				tool_box(st,pos,Vector3(.050,.036,.050),Color("#f3d79a"))
 	elif kind==ITEM_BREAD:
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.13,-.08),Vector2(.18,-.055),Vector2(.177,.034),Vector2(.115,.10)]),PackedColorArray([Color("#855329"),Color("#bd7f3e"),Color("#e3ab61")]),10,1.48,.04)
 		for x: float in [-.09,0,.09]: tool_box(st,Vector3(x,.086,0),Vector3(.015,.018,.115),Color("#efd0a0"))
@@ -2320,11 +2332,15 @@ func eat_carrot() -> bool:
 
 func eat_crop_food(kind: int) -> bool:
 	if kind not in EDIBLE_CROPS or stock(kind)<=0 or hunger>=99.9: return false
+	if kind==ITEM_VEGETABLE_STEW and not inventory_recipe_fits({ITEM_VEGETABLE_STEW:1},ITEM_WOOD_BOWL,1):
+		hit_text="Sem espaço para guardar a gamela. Libere um espaço."
+		return false
 	change_stock(kind,-1)
-	var nutrition:=30.0 if kind==ITEM_BREAD else (16.0 if kind==ITEM_POTATO else 20.0)
+	if kind==ITEM_VEGETABLE_STEW:change_stock(ITEM_WOOD_BOWL,1)
+	var nutrition:=40.0 if kind==ITEM_VEGETABLE_STEW else (30.0 if kind==ITEM_BREAD else (16.0 if kind==ITEM_POTATO else 20.0))
 	hunger=minf(100.0,hunger+nutrition)
 	starving_timer=0.0
-	hit_text="Comeu "+item_name(kind).to_lower()+"."
+	hit_text="Comeu o ensopado; gamela devolvida." if kind==ITEM_VEGETABLE_STEW else "Comeu "+item_name(kind).to_lower()+"."
 	return true
 
 func eat_apple() -> bool:
@@ -3932,7 +3948,7 @@ func stock(kind: int) -> int:
 		ITEM_CARROT: return carrot_count
 		ITEM_RABBIT_HIDE: return rabbit_hide_count
 		ITEM_WOLF_HIDE: return wolf_hide_count
-		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: return int(farm_stock.get(kind,0))
+		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW: return int(farm_stock.get(kind,0))
 		COAL_ORE: return coal_ore_count
 		IRON_ORE: return iron_ore_count
 		ITEM_IRON_INGOT: return iron_ingot_count
@@ -4945,6 +4961,8 @@ func join_discovered_lan() -> void:
 
 func item_name(kind: int) -> String:
 	if kind==ITEM_IRON_PICK:return "Picareta de ferro"
+	if kind==ITEM_WOOD_BOWL:return "Gamela de madeira"
+	if kind==ITEM_VEGETABLE_STEW:return "Ensopado de legumes"
 	if kind in [BED,BED_HEAD]: return "Cama"
 	match kind:
 		ITEM_HELMET: return "Capacete de ferro"
@@ -4980,7 +4998,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -6906,6 +6924,9 @@ func craft_grid_result() -> Vector2i:
 		filled+=1
 	for item: int in counts:
 		if stock(item)<int(counts[item]): return Vector2i.ZERO
+	# Cooking recipes reuse the same canonical validation as LAN authority.
+	var cooking:=LAN_SESSION.cooking_preview(craft_cells)
+	if cooking.x!=AIR:return cooking
 	# The simple recipes also fit anywhere on a workbench.
 	var columns:=3 if craft_at_bench else 2
 	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
@@ -6995,7 +7016,8 @@ func quick_recipe_catalog(bench: bool) -> Array:
 			[WORKBENCH,[PLANKS,PLANKS,PLANKS,PLANKS]],
 			[SAND,[STONE,0,0,0]],
 			[TORCH,[ITEM_CHARCOAL,0,ITEM_STICK,0]],
-			[TORCH,[COAL_ORE,0,ITEM_STICK,0]]
+			[TORCH,[COAL_ORE,0,ITEM_STICK,0]],
+			[ITEM_VEGETABLE_STEW,[ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,0]]
 		]
 		if not lan_mode: basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
 		return basic
@@ -7014,7 +7036,9 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[WOOD_SLAB,[PLANKS,PLANKS,PLANKS,0,0,0,0,0,0]],
 		[WOOD_ROOF,[PLANKS,0,0,0,PLANKS,0,0,0,PLANKS]],
 		[WOOD_SIGN,[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]],
-		[ITEM_BREAD,[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,0,0,0,0,0,0]]
+		[ITEM_BREAD,[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,0,0,0,0,0,0]],
+		[ITEM_WOOD_BOWL,[0,PLANKS,0,0,PLANKS,0,0,PLANKS,0]],
+		[ITEM_VEGETABLE_STEW,[ITEM_CARROT,ITEM_POTATO,0,ITEM_WOOD_BOWL,0,0,0,0,0]]
 	]
 	options.append_array([
 		[ITEM_BUCKET,[PLANKS,0,PLANKS,0,PLANKS,0,0,0,0]],
@@ -7223,6 +7247,8 @@ func _direct_craft_plan(item:int)->Dictionary:
 	match item:
 		HAY_BLOCK:return {"needs":{ITEM_WHEAT:9},"amount":1}
 		ITEM_BREAD:return {"needs":{ITEM_WHEAT:3},"amount":1}
+		ITEM_WOOD_BOWL:return {"needs":{PLANKS:3},"amount":1}
+		ITEM_VEGETABLE_STEW:return {"needs":{ITEM_WOOD_BOWL:1,ITEM_CARROT:1,ITEM_POTATO:1},"amount":1}
 		SAND:return {"needs":{STONE:1},"amount":2}
 		PLANKS:return {"needs":{WOOD:1},"amount":4}
 		ITEM_STICK:return {"needs":{PLANKS:2},"amount":4}
@@ -7262,6 +7288,14 @@ func craft_recipe(item: int) -> bool:
 	if item==HAY_BLOCK and craft_at_bench and stock(ITEM_WHEAT)>=9:
 		change_stock(ITEM_WHEAT,-9)
 		change_stock(HAY_BLOCK,1)
+		amount=1
+	elif item==ITEM_WOOD_BOWL and craft_at_bench:
+		change_stock(PLANKS,-3)
+		change_stock(ITEM_WOOD_BOWL,1)
+		amount=1
+	elif item==ITEM_VEGETABLE_STEW:
+		for kind:int in [ITEM_WOOD_BOWL,ITEM_CARROT,ITEM_POTATO]:change_stock(kind,-1)
+		change_stock(ITEM_VEGETABLE_STEW,1)
 		amount=1
 	elif item==ITEM_BREAD and craft_at_bench and stock(ITEM_WHEAT)>=3:
 		change_stock(ITEM_WHEAT,-3)
@@ -7468,7 +7502,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -8020,6 +8054,8 @@ func lan_survival_event(hp: int,amount: int,dead: bool,spawn: Vector3,reason: St
 		if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 		hit_text="%s: %d" % [reason,amount]
 	elif reason=="Alimento": hit_text="LAN: alimento recuperou fome."
+	elif reason=="Ensopado":hit_text="Comeu o ensopado; gamela devolvida."
+	elif reason=="Gamela sem espaço":hit_text="Sem espaço para guardar a gamela. Libere um espaço."
 	elif reason=="Regeneração": hit_text="Vida se recuperando."
 	if dead:
 		lan_crouching=false
@@ -8391,9 +8427,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
-			if not TORCH_RULES.whole(saved_slots[i],0,72): continue
+			if not TORCH_RULES.whole(saved_slots[i],0,74): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -8414,7 +8450,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]+WOLF_ARMOR_ITEMS else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1

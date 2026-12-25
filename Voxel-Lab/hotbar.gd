@@ -210,6 +210,21 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			label="Pão"
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),label,HORIZONTAL_ALIGNMENT_CENTER,76,12,Color.WHITE)
+	elif item in [73,74] and amount>0:
+		var p:=center+Vector2(0,-3)
+		# Open rim and recessed interior, with visible chunky ingredients
+		# only on the filled icon (shape/texture, not solely color).
+		var rim:=PackedVector2Array([p+Vector2(-23,-8),p+Vector2(-15,-16),p+Vector2(15,-16),p+Vector2(23,-8),p+Vector2(15,13),p+Vector2(-15,13)])
+		draw_colored_polygon(rim,Color("#a36c3b"))
+		var top:=PackedVector2Array([p+Vector2(-23,-8),p+Vector2(-15,-16),p+Vector2(15,-16),p+Vector2(23,-8),p+Vector2(15,0),p+Vector2(-15,0)])
+		draw_colored_polygon(top,Color("#e9bf87"))
+		draw_rect(Rect2(p+Vector2(-15,-11),Vector2(30,8)),Color("#734725") if item==73 else Color("#c98b45"))
+		if item==74:
+			for off:Vector2 in [Vector2(-10,-10),Vector2(5,-9),Vector2(-2,-5)]:draw_rect(Rect2(p+off,Vector2(5,4)),Color("#f18132"))
+			for off:Vector2 in [Vector2(-2,-10),Vector2(-12,-4),Vector2(9,-5)]:draw_rect(Rect2(p+off,Vector2(6,4)),Color("#f8e1a8"))
+		draw_line(p+Vector2(-13,8),p+Vector2(13,8),Color("#754a2b"),2,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name:draw_string(font,center+Vector2(-38,54),"Gamela" if item==73 else "Ensopado",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==43 and amount>0:
 		var p:=center+Vector2(0,-3)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,6),p+Vector2(-10,-14),p+Vector2(15,-14),p+Vector2(22,6)]),Color("#c5cfd5"))
