@@ -1,4 +1,5 @@
 extends RefCounted
+const TREE_LOOT=preload("res://tree_loot.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
 # Isolated save format for the LAN host and the guest device identity.
 const FORMAT := "clareira-lan-v3"
@@ -14,18 +15,45 @@ const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,40,41,46,47,48,49
 const ORIENTED := [24,25,27,28,30,32,33,34,49,57]
 const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
-const TOOL_IDS := [17,18,19,20,21,22]
+const MINING_TOOL_IDS := [17,18,19,20,21,22]
+const BUCKET_IDS := [12,13,63,64]
+const TOOL_IDS := [12,13,17,18,19,20,21,22,63,64]
+const MAX_WATER_SOURCES := 32
+const BIOME_WATER=preload("res://biome_water.gd")
+const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,15,17,18,19,20,21,22,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,15,17,18,19,20,21,22,24,26,27,30,31,32,36,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
 const SIGN_LIMIT := 40
 const MAX_FURNACES := 512
 const MAX_CHESTS := 512
-const CHEST_TYPES := 16
+const CHEST_SLOTS := 28
+# Accept preexisting overflow for recovery. The runtime rejects deposits until
+# at most CHEST_SLOTS remain. Item IDs are still checked and must be unique.
+const CHEST_SAVE_MAX_SLOTS := 64
 const CHEST_STACK := 64
 const DEFAULT_SLOTS := [1,2,3,5,6,10]
+
+# Storage remains an aggregate by kind on disk/wire. Each 64 items consume
+# one of the physical slots; a partial final stack consumes one slot too.
+# Both the LAN count-only dictionary and solo [count, uses] are supported.
+static func chest_count(items: Dictionary,kind: int) -> int:
+	var value: Variant=items.get(kind,0)
+	return maxi(0,int(value[0] if value is Array else value))
+
+static func chest_occupied_slots(items: Dictionary) -> int:
+	var occupied:=0
+	for kind: int in items:
+		occupied+=ceili(float(chest_count(items,kind))/CHEST_STACK)
+	return occupied
+
+static func chest_room(items: Dictionary,kind: int) -> int:
+	var occupied:=chest_occupied_slots(items)
+	if occupied>CHEST_SLOTS: return 0
+	var partial:=posmod(chest_count(items,kind),CHEST_STACK)
+	return (CHEST_SLOTS-occupied)*CHEST_STACK+(CHEST_STACK-partial if partial>0 else 0)
 
 # The latch is modeled on local -Z. Face its nearest cardinal side toward the placer.
 static func chest_turn_toward(cell: Vector3i,placer: Vector3,yaw: float) -> int:
@@ -91,12 +119,12 @@ static func harvest_seed_yield(seed_kind: int,ripe: bool) -> int:
 	if seed_kind==58: return 2 if randi_range(1,4)==1 else 1
 	return 2
 
-# Preserve the original solo rule exactly for both worlds. Only call this
-# once for a natural leaf that is being removed, never for placed leaf blocks.
-static func natural_leaf_loot(cell: Vector3i) -> Array[int]:
+# Apple frequency stays the original rule. The tree owner supplies the
+# immutable per-life sapling entitlement for this natural leaf.
+static func natural_leaf_loot(cell: Vector3i,sapling:bool=false) -> Array[int]:
 	var result: Array[int]=[]
-	if absi(hash(cell))%18==0: result.append(8) # apple
-	if absi(hash(cell+Vector3i(17,11,-5)))%8==0: result.append(9) # sapling
+	if absi(hash(cell))%18==0: result.append(8)
+	if sapling: result.append(9)
 	return result
 
 static func inventory_rows(inv: Dictionary) -> Array:
@@ -124,13 +152,15 @@ static func clean_sign(raw: String) -> String:
 	return result.strip_edges()
 
 static func tool_max(kind: int) -> int:
+	if kind in [12,13]: return 4
+	if kind in [63,64]: return 20
 	return 90 if kind in [18,20,22] else 30
 
 static func valid_tools(rows: Variant,inventory: Dictionary) -> bool:
 	if not rows is Array or rows.size()>TOOL_IDS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],17,22) or not row[1] is Array: return false
+		if not row is Array or row.size()!=2 or (not whole(row[0],12,64) or int(row[0]) not in TOOL_IDS) or not row[1] is Array: return false
 		var kind:=int(row[0])
 		if seen.has(kind) or row[1].is_empty() or row[1].size()>MAX_TOOL_STACK or row[1].size()!=int(inventory.get(kind,0)): return false
 		for uses in row[1]:
@@ -171,21 +201,37 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,1,62) or int(slot) not in ITEMS: return false
+		if not whole(slot,1,64) or int(slot) not in ITEMS: return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,62) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,64) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
+static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1) -> bool:
+	if terrain_generation not in [1,2,3]: return false
+	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation==3 else 0)
+	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
+	for index: int in range(2):
+		var rows: Array=custom if index==0 else removed
+		var seen: Dictionary={}
+		for row in rows:
+			if not row is Array or row.size()!=3 or not valid_cell(row[0],row[1],row[2]): return false
+			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if seen.has(cell): return false
+			seen[cell]=true
+			if index==1 and not (cell.y==0 and (Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8 or (terrain_generation==3 and BIOME_WATER.natural_source_cell(cell)))): return false
+	return true
+
 static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2] or not whole(data.get("terrain_generation",1),1,2) or int(data.get("terrain_generation",1))!=terrain_generation: return false
-	if terrain_generation==2 and data.get("format")!=FORMAT: return false
+	if terrain_generation not in [1,2,3] or not whole(data.get("terrain_generation",1),1,3) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
+	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation): return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
 	var edits: Variant=data.get("edits",null)
@@ -199,6 +245,7 @@ static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
 		seen[p]=int(row[3])
+	if not TREE_LOOT.valid_rows(data.get("sapling_sites",[]),MAX_EDITS): return false
 	var orientation_rows: Variant=data.get("orientations",[])
 	if not orientation_rows is Array or orientation_rows.size()>edits.size(): return false
 	var turns: Dictionary={}
@@ -231,12 +278,15 @@ static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if chest_seen.has(cell) or int(seen.get(cell,0))!=30: return false
 		chest_seen[cell]=true
-		if not row[3] is Array or row[3].is_empty() or row[3].size()>CHEST_TYPES: return false
+		if not row[3] is Array or row[3].is_empty() or row[3].size()>CHEST_SAVE_MAX_SLOTS: return false
 		var kinds: Dictionary={}
+		var occupied:=0
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,62) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,64) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
+			occupied+=ceili(float(item[1])/CHEST_STACK)
+		if occupied>CHEST_SAVE_MAX_SLOTS: return false
 	var furnace_rows: Variant=data.get("furnaces",[])
 	if not furnace_rows is Array or furnace_rows.size()>MAX_FURNACES: return false
 	var furnace_seen: Dictionary={}
@@ -256,7 +306,7 @@ static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 	seen.clear()
 	for row in crops:
 		if not row is Array or row.size() not in [4,5] or not valid_cell(row[0],row[1],row[2]) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>40.0: return false
-		if row.size()==5 and (not whole(row[4],1,62) or int(row[4]) not in CROP_SEEDS): return false
+		if row.size()==5 and (not whole(row[4],1,64) or int(row[4]) not in CROP_SEEDS): return false
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
 		seen[p]=true
@@ -276,7 +326,7 @@ static func valid_world(data: Variant,terrain_generation: int=1) -> bool:
 		drop_ids[id]=true
 		if not valid_number(row[1]) or not valid_number(row[2]) or not valid_number(row[3]): return false
 		if absf(float(row[1]))>=100000.0 or absf(float(row[3]))>=100000.0 or float(row[2])< -12.0 or float(row[2])>26.0: return false
-		if not whole(row[4],1,62) or int(row[4]) not in ITEMS or int(row[4]) in TOOL_IDS: return false
+		if not whole(row[4],1,64) or int(row[4]) not in ITEMS or int(row[4]) in TOOL_IDS: return false
 		if not valid_number(row[5]) or float(row[5])<0.0 or float(row[5])>2.0 or not row[6] is Array or row[6].is_empty() or row[6].size()>MAX_GROUND_ITEMS: return false
 		for batch in row[6]:
 			if not batch is Array or batch.size()!=2 or not whole(batch[0],1,MAX_GROUND_ITEMS) or not valid_number(batch[1]) or float(batch[1])<=0.0 or float(batch[1])>300.0: return false
