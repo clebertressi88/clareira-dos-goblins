@@ -77,15 +77,15 @@ func _run() -> void:
 	await process_frame
 	await physics_frame
 	# Actual right-button input into all four cells; repeat visits do not duplicate.
-	set_stock(10,4)
+	set_stock(10,8)
 	set_stock(15,0)
 	await open_grid(false)
 	await right_paint(10,[0,1,3,1,2,0])
 	check(cells()==[10,10,10,10],"right drag one each, repeated cells ignored")
-	check(stock(10)==4 and stock(15)==0,"reservations did not consume stock")
+	check(stock(10)==8 and stock(15)==0,"reservations did not consume stock")
 	check(game.call("craft_grid_result")==Vector2i(15,1),"valid 2x2 workbench preview")
 	await take_result()
-	check(stock(10)==0 and stock(15)==1 and cells()==[0,0,0,0],"normal craft consumes exactly four once")
+	check(stock(10)==4 and stock(15)==1 and cells()==[0,0,0,0],"normal craft consumes exactly four once")
 
 	# Shift+click fills empty slots only, bounded by actual inventory.
 	set_stock(3,1)
@@ -104,15 +104,18 @@ func _run() -> void:
 	await move(cell_pos(2))
 	await button(MOUSE_BUTTON_LEFT,true)
 	await button(MOUSE_BUTTON_LEFT,false)
-	check(cells()==[3,10,0,0,0,0,0,0,0],"left click still clears")
+	check(cells()==[3,10,0,0,0,0,0,0,0] and int(game.get("craft_cursor_count"))==1,"left click picks the cell stack")
+	await move(await inventory_pos(10))
+	await button(MOUSE_BUTTON_LEFT,true)
+	await button(MOUSE_BUTTON_LEFT,false)
 	await move(cell_pos(1))
 	await button(MOUSE_BUTTON_RIGHT,true)
 	await move(cell_pos(4),MOUSE_BUTTON_MASK_RIGHT)
 	await button(MOUSE_BUTTON_RIGHT,false)
-	check(cells()==[3,10,0,0,10,0,0,0,0],"right drag from occupied grid cell works")
+	check(cells()==[3,0,0,0,10,0,0,0,0],"right drag moves half of occupied grid cell")
 	# Mouse release ends paint; closing cancels any active stroke and reservations.
 	await move(cell_pos(6))
-	check(cells()==[3,10,0,0,10,0,0,0,0],"moving after release paints nothing")
+	check(cells()==[3,0,0,0,10,0,0,0,0],"moving after release paints nothing")
 	await move(await inventory_pos(10))
 	await button(MOUSE_BUTTON_RIGHT,true)
 	game.call("set_inventory",false)
