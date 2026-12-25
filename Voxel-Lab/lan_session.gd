@@ -7,7 +7,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 18
+const PROTOCOL := 19
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -37,6 +37,8 @@ const MAX_EDITS := STORE.MAX_EDITS
 const HOST_SAVE := "user://voxel_lan_host_v1.json"
 const HOST_CAVERN_SAVE := "user://voxel_lan_host_cavernas_v2.json"
 const HOST_BIOMES_SAVE := "user://voxel_lan_host_biomas_v1.json"
+const HOST_VILLAGES_SAVE := "user://voxel_lan_host_biomas_vilas_v1.json"
+const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const DEVICE_SAVE := "user://voxel_lan_identity_v1.json"
 var game
 var ready_for_play := false
@@ -84,6 +86,7 @@ var world_id := ""
 var generation := 0
 # Host-selected terrain profile; guest is unconfigured until descriptor.
 var terrain_generation:=0
+var terrain_seed:=0
 var terrain_descriptor_received:=false
 var terrain_descriptor_rejected:=false
 var profiles: Dictionary = {}
@@ -139,7 +142,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3):
+		if map_generation not in [1,2,3,4] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation)
@@ -151,6 +154,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			status="LAN: geração incompatível com o terreno selecionado."
 			return false
 		terrain_generation=map_generation
+		terrain_seed=BIOME_V4.SEED if map_generation==4 else 0
 		terrain_descriptor_received=true
 		if bool(recovered.get("exists",false)):
 			var data: Dictionary=recovered["data"]
@@ -244,7 +248,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int) -> bool:
-	if value not in [1,2,3]: return false
+	if value not in [1,2,3,4]: return false
 	if game.has_method("lan_prepare_generation"): return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -302,6 +306,7 @@ func save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
+	if terrain_generation==4: data["terrain_seed"]=terrain_seed
 	if not STORE.write_atomic(world_path,data,false,terrain_generation):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
@@ -449,7 +454,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	last_hits.erase(id)
 	# All these RPCs are reliable on the same channel. Guests cannot apply a
 	# single terrain edit before locking the authoritative generation descriptor.
-	_snapshot_begin.rpc_id(id,terrain_generation,world_id)
+	_snapshot_begin.rpc_id(id,terrain_generation,world_id,terrain_seed)
 	if game.has_method("lan_sapling_rows"):
 		var trees:Array=game.lan_sapling_rows()
 		_tree_snapshot.rpc_id(id,trees[1],trees[0])
@@ -525,14 +530,15 @@ func _remove_avatar(id: int) -> void:
 
 
 @rpc("authority","call_remote","reliable")
-func _snapshot_begin(value: int,id: String) -> void:
+func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3] or not STORE.valid_token(id) or not _prepare_world_generation(value):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4] or seed!=(BIOME_V4.SEED if value==4 else 0) or not STORE.valid_token(id) or not _prepare_world_generation(value):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
 		return
 	terrain_generation=value
+	terrain_seed=seed
 	world_id=id
 	terrain_descriptor_received=true
 
@@ -560,7 +566,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -673,7 +679,7 @@ func _process(dt: float) -> void:
 @rpc("authority","call_remote","unreliable_ordered")
 func _mob_snapshot(gob: Array,animals: Array) -> void:
 	if hosting or not ready_for_play or not terrain_descriptor_received or terrain_descriptor_rejected: return
-	if animals.size()>4 or gob.size()>9: return
+	if animals.size()>12 or gob.size()>9: return
 	if game.has_method("lan_sync_mob_rows"): game.lan_sync_mob_rows(gob,animals)
 
 func _advance_leaf_decay(dt: float) -> void:
@@ -1856,6 +1862,22 @@ func _apply_bed(id: int,cell: Vector3i) -> void:
 		_bed_message(id,row,message,false)
 	save_now()
 
+# Local host command only; deliberately no guest RPC. The existing authority
+# clock in pose/snapshot messages synchronizes every participant.
+func set_world_time(night: bool) -> bool:
+	if not hosting or not loaded_ok or not ready_for_play or session_ending: return false
+	var previous:float=game.day_clock
+	game.day_clock=float(game.DAY_SECONDS) if night else 0.0
+	if not save_now():
+		game.day_clock=previous
+		return false
+	# Changing the world clock explicitly ends this sleep round, even when
+	# resetting night to 18:00. Beds/spawn positions stay exactly as saved.
+	for id: int in sleep_votes.keys(): _wake_player(id)
+	game.apply_daylight()
+	pose_timer=.10
+	return true
+
 func _check_sleep_consensus() -> void:
 	if sleep_votes.is_empty(): return
 	for id: int in sleep_votes.keys():
@@ -1892,7 +1914,7 @@ func _bed_message(id: int,row: Array,message: String,sleeping: bool=false) -> vo
 func _bed_result(row: Array,message: String,sleeping: bool) -> void:
 	if game.has_method("restore_bed_spawn"):
 		game.restore_bed_spawn(row)
-		game.lan_sleeping=sleeping
+		game.set_lan_sleeping(sleeping)
 	if not message.is_empty(): game.hit_text=message
 	game.hud_update()
 
