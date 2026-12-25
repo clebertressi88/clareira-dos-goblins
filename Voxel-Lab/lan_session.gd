@@ -838,7 +838,7 @@ static func hard_rock(kind: int) -> bool:
 	return kind in [3,40,41]
 
 static func mining_yields(kind: int,tool: int) -> bool:
-	return not hard_rock(kind) or tool in [17,18]
+	return kind!=6 and (not hard_rock(kind) or tool in [17,18]) # foliage gives no block without shears
 
 static func mining_duration(kind: int,tool: int) -> float:
 	var base:=.5
