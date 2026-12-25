@@ -34,6 +34,12 @@ func wait_ready(session:Node) -> bool:
 		if session.ready_for_play: return true
 		await create_timer(.1).timeout
 	return false
+func wait_until(predicate: Callable,seconds:float=5.0) -> bool:
+	for i in range(ceili(seconds*10.0)):
+		if predicate.call(): return true
+		await create_timer(.1).timeout
+	return predicate.call()
+
 func run() -> void:
 	prefix="user://hunger_ci_"+STORE.token()
 	var host:=peer(true)
@@ -41,6 +47,19 @@ func run() -> void:
 	if not check(host!=null and guest!=null and await wait_ready(guest),"ENet connection"): return
 	var id:int=guest.multiplayer.get_unique_id()
 	var identity:String=host.participants[id]
+	# This is a survival-clock test, not a creature-combat test. Put both
+	# real players on dry, separated high platforms, beyond ground mob
+	# reach; the normal authority AI and ENet processes remain active.
+	var host_pos:=Vector3(8.5,21.05,8.5)
+	var guest_pos:=Vector3(11.5,21.05,8.5)
+	for cell:Vector3i in [Vector3i(8,20,8),Vector3i(11,20,8)]:
+		host._apply_block(cell,3,0,0,0)
+		host._commit_block.rpc_id(id,cell,3,0,0,0)
+	host.game.player.position=host_pos
+	host._capture_host()
+	guest.game.player.position=guest_pos
+	if not check(await wait_until(func():return Vector3(host.positions[id]).distance_to(guest_pos)<.05 and is_equal_approx(float(host.hunger_activity.get(id,-1)),.056)),"fixture idle pose accepted by host"): return
+	if not check(host.game.health==100 and guest.game.health==100 and int(host.profiles[identity]["health"])==100,"undamaged safe fixture"): return
 	# Exact solo rates and credible server-derived guest movement classification.
 	if not check(LAN._hunger_rate(0.0,.1)==.056 and LAN._hunger_rate(.57,.1)==.154 and LAN._hunger_rate(.75,.1)==.35 and LAN._hunger_rate(3.0,.1)==.056,"idle walk sprint and teleport rules"): return
 	host.game.reset_survival()
@@ -52,9 +71,19 @@ func run() -> void:
 	if not check(is_equal_approx(host.game.hunger,94.4),"solo sprint slower"): return
 	host.game.reset_survival()
 	host._capture_host()
+	var host_before:float=host.game.hunger
+	var guest_before:float=host.profiles[identity].get("hunger",100.0)
 	host._advance_hunger(20)
-	await create_timer(.25).timeout
-	if not check(host.game.hunger<98.95 and guest.game.hunger<98.95 and host.game.health==100 and guest.game.health==100,"idle drains hunger for both without damage"): return
+	var host_expected:=host_before-20.0*.056
+	var guest_expected:=guest_before-20.0*.056
+	var guest_authority:float=host.profiles[identity]["hunger"]
+	if not check(is_equal_approx(host.game.hunger,host_expected) and is_equal_approx(float(host.profiles["host"]["hunger"]),host_expected) and is_equal_approx(guest_authority,guest_expected) and host.game.health==100 and int(host.profiles[identity]["health"])==100,"exact authority 20-second idle drain without damage host=%s guest=%s" % [host.game.hunger,guest_authority]): return
+	# The guest displays authority samples from the existing unreliable
+	# ordered pose stream. Wait for a distinct post-tick sample, not an
+	# arbitrary render-frame delay (which may still contain an old sample).
+	print("HUNGER AUTHORITY idle host=",host.game.hunger," guest=",guest_authority," guest HUD before next sample=",guest.game.hunger)
+	var received:bool=await wait_until(func():return guest.game.hunger<=guest_expected+.001 and guest.game.health==100)
+	if not check(received and host.game.hunger<98.95 and guest.game.hunger<98.95 and host.game.health==100 and guest.game.health==100,"idle drains hunger for both without damage host=%s guest=%s authority=%s hp=%s/%s" % [host.game.hunger,guest.game.hunger,host.profiles[identity]["hunger"],host.game.health,guest.game.health]): return
 	# Simulate accepted guest poses at normal walking and sprinting speeds.
 	var pos:Vector3=guest.game.player.position
 	var report:Dictionary=guest.game.lan_capture_profile()
