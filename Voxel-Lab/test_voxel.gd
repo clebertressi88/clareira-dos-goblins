@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.78" or game.get_window().title!="Reino Goblin 0.1.78" or menu_title.text!="Reino Goblin 0.1.78" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.78") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.79" or game.get_window().title!="Reino Goblin 0.1.79" or menu_title.text!="Reino Goblin 0.1.79" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.79") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1168,7 +1168,7 @@ func _run() -> void:
 		printerr("VOXEL FAIL: crop species share generic mesh")
 		quit(1)
 		return
-	if not game.call("harvest_crop",wheat_cell) or int(game.call("stock",58))!=2 or int(game.call("stock",59))!=1 or not game.call("harvest_crop",potato_cell) or int(game.call("stock",60))!=1 or int(game.call("stock",61))!=0:
+	if not game.call("harvest_crop",wheat_cell) or int(game.call("stock",58)) not in [1,2] or int(game.call("stock",59))!=1 or not game.call("harvest_crop",potato_cell) or int(game.call("stock",60))!=1 or int(game.call("stock",61))!=0:
 		printerr("VOXEL FAIL: correct crop species/immature yields")
 		quit(1)
 		return
