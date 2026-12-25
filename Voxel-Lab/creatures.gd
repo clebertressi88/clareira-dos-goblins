@@ -208,6 +208,8 @@ func _apply_creature_damage(body:Node3D,power:int,player_feedback:bool) -> bool:
 	# transition so a full authoritative drop pool never loses loot.
 	if entry["species"]=="rabbit" and int(entry["hp"])<=power and game.has_method("drop_rabbit_hide"):
 		if not game.call("drop_rabbit_hide",body.position): return false
+	if entry["species"]=="wolf" and int(entry["hp"])<=power and game.has_method("drop_wolf_hide"):
+		if not game.call("drop_wolf_hide",body.position): return false
 	entry["hp"]=maxi(0,int(entry["hp"])-power)
 	if player_feedback:player_hit_timer=.45
 	entry["hurt"]=.22

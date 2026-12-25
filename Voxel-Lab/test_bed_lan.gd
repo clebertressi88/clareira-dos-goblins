@@ -177,3 +177,4 @@ func run()->void:
 		await delay()
 	print("BED LAN ",("host" if host else "guest")," errors=",errors)
 	quit(0 if errors==0 else 1)
+

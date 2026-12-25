@@ -17,7 +17,7 @@ static func valid_xyz(row: Array,start: int=0) -> bool:
 static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary: return false
 	if not TREE_LOOT.valid_rows(data.get("sapling_sites",[])): return false
-	if not whole(data.get("rabbit_hide_count",0),0,1000000): return false
+	if not whole(data.get("rabbit_hide_count",0),0,1000000) or not whole(data.get("wolf_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.
 	if terrain_generation not in [1,2,5] or not whole(data.get("terrain_generation",1),1,5) or int(data.get("terrain_generation",1))!=terrain_generation: return false
@@ -39,6 +39,17 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		if data.has(key) and not data[key] is Array: return false
 	for key in ["tool_durability","structure_counts","worn_armor","farm_stock"]:
 		if data.has(key) and not data[key] is Dictionary: return false
+	# One worn item per body slot. Old iron-only saves remain valid.
+	var worn:Dictionary=data.get("worn_armor",{})
+	var occupied:Dictionary={}
+	for key in worn:
+		var kind:=int(key)
+		if kind not in [50,51,52,53,68,69,70,71]:return false
+		var slot:=kind-68 if kind>=68 else kind-50
+		if occupied.has(slot):return false
+		var limits:Dictionary={50:80,51:120,52:100,53:70,68:40,69:60,70:50,71:35}
+		if not whole(worn[key],1,int(limits[kind])):return false
+		occupied[slot]=true
 	for key in ["health","hunger","oxygen","day_clock","seed_count","carrot_count","coal_ore_count","iron_ore_count","iron_ingot_count","charcoal_count","arrow_count","mission_index","selected","drown_timer","starving_timer"]:
 		if data.has(key) and not numeric(data[key]): return false
 	for key in ["plantings","planted","structure_orientation","crops","chest_contents","furnace_states"]:
@@ -52,7 +63,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
 	if data.get("crops",[]).size()>256: return false
 	for key in data.get("farm_stock",{}):
-		if str(key) not in ["58","59","60","61","62"] or not whole(data["farm_stock"][key],0,2147483647): return false
+		if str(key) not in ["58","59","60","61","62","73","74"] or not whole(data["farm_stock"][key],0,2147483647): return false
 	var signs:Variant=data.get("signs",[])
 	if not signs is Array or signs.size()>512: return false
 	for row in signs:

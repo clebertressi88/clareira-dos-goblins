@@ -8,7 +8,8 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 22
+const PROTOCOL := 23
+const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -112,6 +113,10 @@ var bucket_serial:=0
 var bucket_pending:=false
 var host_recovered := false
 var sleep_votes: Dictionary={}
+var sleep_round_serial:=0
+var sleep_round_elapsed:=-1.0
+var sleep_round_fading:=false
+var sleep_round_acks:Dictionary={}
 var fall_death_pending:=false
 
 static func private_address(address: String) -> bool:
@@ -273,6 +278,7 @@ func _capture_host() -> void:
 	record.erase("crouching")
 	record["inventory"]=STORE.inventory_rows(inventories[1])
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
+	record["wolf_armor"]=profiles["host"].get("wolf_armor",[]).duplicate(true)
 	record["bed_spawn"]=profiles["host"].get("bed_spawn",[]).duplicate()
 	record["display_name"]="Anfitrião"
 	record["preferred_slot"]=1
@@ -494,6 +500,7 @@ func _peer_left(id: int) -> void:
 	if session_ending: return # shutdown snapshot already saved, do not broadcast to exiting peers
 	suffocation_elapsed.erase(id)
 	sleep_votes.erase(id)
+	sleep_round_acks.erase(id)
 	bucket_request_seen.erase(id)
 	hunger_pose_ms.erase(id)
 	regeneration_elapsed.erase(id)
@@ -616,6 +623,7 @@ func _process(dt: float) -> void:
 	_advance_avatars(dt)
 	if not hosting and game.has_method("lan_advance_mob_visuals"): game.lan_advance_mob_visuals(dt)
 	if hosting:
+		_advance_sleep_consensus(dt)
 		_advance_oxygen(dt)
 		_advance_suffocation(dt)
 		_advance_hunger(dt)
@@ -647,7 +655,6 @@ func _process(dt: float) -> void:
 	pose_timer=0.0
 	if multiplayer.is_server():
 		_capture_host()
-		_check_sleep_consensus()
 		for viewer: int in chest_viewers.keys():
 			var cell: Vector3i=chest_viewers[viewer]
 			if not _chest_reach(viewer,cell) or game.block_at(cell)!=30: _set_chest_viewer(viewer,cell,false)
@@ -666,8 +673,9 @@ func _process(dt: float) -> void:
 				crouch_states[id]=false
 			var held:=_held_item_kind(id)
 			var sleeping:Variant=sleep_votes.get(id,null)
-			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping])
-			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched,held,sleeping)
+			var wolf_mask:=WOLF.mask(profiles[participants[id]].get("wolf_armor",[]))
+			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping,wolf_mask])
+			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched,held,sleeping,wolf_mask)
 		var mob_rows: Array=game.lan_mob_rows() if game.has_method("lan_mob_rows") else [[],[]]
 		for id: int in participants:
 			if id!=1:
@@ -874,6 +882,7 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	if not STORE.valid_profile(trusted): return
 	var previous: Dictionary=profiles[participants[id]]
 	trusted["bed_spawn"]=previous.get("bed_spawn",[]).duplicate()
+	trusted["wolf_armor"]=previous.get("wolf_armor",[]).duplicate(true)
 	trusted["oxygen"]=float(previous.get("oxygen",100.0))
 	trusted["drown_timer"]=float(previous.get("drown_timer",0.0))
 	trusted["hunger"]=float(previous.get("hunger",100.0))
@@ -921,13 +930,14 @@ func _submit_pose(record: Dictionary) -> void:
 func _render_poses(snapshot: Array,day: float) -> void:
 	if not ready_for_play: return
 	last_host_activity_ms=Time.get_ticks_msec()
-	game.day_clock=fposmod(day,1600.0)
+	if not (game.sleep_dawn_committed and day>=game.DAY_SECONDS):
+		game.day_clock=fposmod(day,1600.0)
 	# The actual game interpolates exposure on its local physics clock.
 	# Do not snap its daylight at each 10 Hz network snapshot.
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=11 or not row[8] is bool or not STORE.whole(row[9],0,66) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,74) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
@@ -939,7 +949,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 			continue
 		if row[1] is Vector3:
 			active[id]=true
-			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]),bool(row[8]),int(row[9]),row[10])
+			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]),bool(row[8]),int(row[9]),row[10],int(row[11]))
 	for id: int in avatars.keys():
 		if not active.has(id): _remove_avatar(id)
 	status="LAN: %d/%d jogadores | PvP %s | Você: %s" % [active.size()+1,MAX_PLAYERS,"ligado" if pvp else "desligado",local_label]
@@ -989,15 +999,21 @@ func _avatar_triangle(surface: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,tint
 	surface.add_vertex(c)
 	surface.add_vertex(b)
 
-func _avatar_mesh(slot: int) -> ArrayMesh:
-	var key:=clampi(slot-1,0,MAX_PLAYERS-1)
+func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
+	var color_index:=clampi(slot-1,0,MAX_PLAYERS-1)
+	var key:=color_index+wolf_mask*MAX_PLAYERS
 	if avatar_meshes.has(key): return avatar_meshes[key]
-	var shirt: Color=SLOT_COLORS[key]
+	var shirt: Color=SLOT_COLORS[color_index]
 	var skin:=Color("#d7ab7f")
 	var hair:=Color("#49342c")
 	var trousers:=Color("#37404b")
 	var boots:=Color("#242326")
 	var eyes:=Color("#27252a")
+	var fur:=Color("#82766b")
+	var cuffs:=Color("#d0c4b5")
+	if wolf_mask&2:shirt=fur
+	if wolf_mask&4:trousers=fur.darkened(.15)
+	if wolf_mask&8:boots=fur.darkened(.35)
 	var surface:=SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	# The player faces -Z, as does the camera. Limbs have a visible gap.
@@ -1007,12 +1023,18 @@ func _avatar_mesh(slot: int) -> ArrayMesh:
 		_avatar_beveled(surface,Vector3(side*.292,1.085,0),Vector3(.19,.25,.23),shirt,.04)
 		_avatar_beveled(surface,Vector3(side*.287,.87,0),Vector3(.155,.23,.19),shirt.darkened(.10),.029)
 		_avatar_beveled(surface,Vector3(side*.283,.70,-.012),Vector3(.145,.15,.18),skin,.032)
+		if wolf_mask&2:_avatar_box(surface,Vector3(side*.287,.79,0),Vector3(.17,.075,.21),cuffs)
+		if wolf_mask&8:_avatar_box(surface,Vector3(side*.118,.18,0),Vector3(.23,.07,.28),cuffs)
 	_avatar_beveled(surface,Vector3(0,.94,0),Vector3(.48,.62,.29),shirt,.065)
-	_avatar_box(surface,Vector3(0,.65,0),Vector3(.43,.06,.27),shirt.darkened(.30))
+	_avatar_box(surface,Vector3(0,.65,0),Vector3(.43,.06,.27),SLOT_COLORS[color_index].darkened(.30))
+	if wolf_mask&2:_avatar_box(surface,Vector3(0,1.20,-.02),Vector3(.36,.09,.33),cuffs)
 	_avatar_beveled(surface,Vector3(0,1.27,0),Vector3(.17,.13,.17),skin,.029)
 	_avatar_beveled(surface,Vector3(0,1.50,0),Vector3(.39,.41,.34),skin,.065)
 	_avatar_beveled(surface,Vector3(0,1.68,.01),Vector3(.40,.14,.35),hair,.039)
 	_avatar_beveled(surface,Vector3(0,1.57,.151),Vector3(.39,.21,.08),hair,.022)
+	if wolf_mask&1:
+		_avatar_beveled(surface,Vector3(0,1.73,0),Vector3(.45,.18,.40),fur,.05)
+		_avatar_box(surface,Vector3(0,1.65,0),Vector3(.46,.075,.41),cuffs)
 	for side in [-1.0,1.0]:
 		_avatar_box(surface,Vector3(side*.093,1.54,-.171),Vector3(.075,.042,.012),Color("#f2eee3"))
 		_avatar_box(surface,Vector3(side*.093,1.54,-.179),Vector3(.035,.036,.009),eyes)
@@ -1033,7 +1055,7 @@ func _held_item_kind(id:int) -> int:
 	var kind:int=int(slots[selected-1])
 	return kind if kind in STORE.ITEMS and int(inventories.get(id,{}).get(kind,0))>0 else 0
 
-func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false,held:int=0,sleeping:Variant=null) -> void:
+func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false,held:int=0,sleeping:Variant=null,wolf_mask:int=0) -> void:
 	var avatar: StaticBody3D
 	if not avatars.has(id):
 		avatar=StaticBody3D.new()
@@ -1051,7 +1073,8 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		avatar.add_child(collider)
 		var mesh:=MeshInstance3D.new()
 		mesh.name="PlayerVisual"
-		mesh.mesh=_avatar_mesh(slot)
+		mesh.mesh=_avatar_mesh(slot,wolf_mask)
+		avatar.set_meta("wolf_mask",wolf_mask)
 		var material:=StandardMaterial3D.new()
 		material.vertex_color_use_as_albedo=true
 		material.roughness=.9
@@ -1079,6 +1102,9 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
+	if int(avatar.get_meta("wolf_mask",-1))!=wolf_mask:
+		avatar.get_node("PlayerVisual").mesh=_avatar_mesh(slot,wolf_mask)
+		avatar.set_meta("wolf_mask",wolf_mask)
 	var item:MeshInstance3D=avatar.get_node_or_null("PlayerVisual/HeldItem")
 	if is_instance_valid(item) and is_instance_valid(game) and int(item.get_meta("held_kind",-1))!=held:
 		game.configure_held_visual(item,held,true)
@@ -1180,7 +1206,7 @@ static func hard_rock(kind: int) -> bool:
 	return kind in [3,40,41]
 
 static func mining_yields(kind: int,tool: int) -> bool:
-	return kind!=6 and (not hard_rock(kind) or tool in [17,18]) # foliage gives no block without shears
+	return kind!=6 and (not hard_rock(kind) or tool in [17,18,72]) # foliage gives no block without shears
 
 static func mining_duration(kind: int,tool: int) -> float:
 	var base:=.5
@@ -1188,7 +1214,7 @@ static func mining_duration(kind: int,tool: int) -> float:
 	elif kind in [5,10,15]: base=1.0
 	elif kind==6: base=.2
 	if hard_rock(kind):
-		if tool in [17,18]: return base*(.45 if tool==17 else .24)
+		if tool in [17,18,72]: return base*(.45 if tool==17 else (.24 if tool==18 else .16))
 		return 5.1
 	if kind in [5,10,15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
 	if kind==5: return 3.0 # trunk: hands/wrong tools take three times longer; timber still drops
@@ -1451,6 +1477,12 @@ func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
 	_publish_ground_drops(dirty,[])
 
 # Called only by the authoritative creature death transition, never by RPC.
+func spawn_wolf_hide(cell:Vector3i)->bool:
+	if not hosting or save_failed or not _can_spawn_ground(1):return false
+	if cell.y< -12 or cell.y>25 or not STORE.valid_cell(cell.x,clampi(cell.y,-11,24),cell.z):return false
+	_spawn_ground_materials(cell,[WOLF.HIDE])
+	return true
+
 func spawn_rabbit_hide(cell: Vector3i) -> bool:
 	if not hosting or save_failed or not _can_spawn_ground(1): return false
 	# On the topmost solid block a rabbit can stand at y=25. Ground
@@ -1507,13 +1539,17 @@ func _ground_drop_sync(rows: Array,removed: Array) -> void:
 	if game.has_method("lan_sync_ground_drops"): game.lan_sync_ground_drops(rows,removed)
 
 func _ground_rest_y(pos: Vector3) -> float:
-	# Same logical floor and rest height as solo dropped items. This works
-	# even if the host is outside the guest's rendered region.
+	# Identical floor and ejection rules for host and guest; no rendered chunk needed.
 	var x:=floori(pos.x)
 	var z:=floori(pos.z)
 	game.ensure_dynamic_tree(game.sector_at(Vector3i(x,0,z)))
-	for y in range(mini(24,floori(pos.y-.2)),-13,-1):
-		if game.solid_at(Vector3i(x,y,z)) not in [0,32]: return float(y)+1.2
+	var y:=floori(pos.y)
+	if game.solid_at(Vector3i(x,y,z)) not in [0,7,32]:
+		while y<=24 and game.solid_at(Vector3i(x,y,z)) not in [0,7,32]:
+			y+=1
+		return float(y)+.2
+	for ground_y in range(mini(24,floori(pos.y-.2+.001)),-13,-1):
+		if game.solid_at(Vector3i(x,ground_y,z)) not in [0,7,32]: return float(ground_y)+1.2
 	return -10.8
 
 func _advance_ground_drops(dt: float) -> void:
@@ -1543,7 +1579,10 @@ func _advance_ground_drops(dt: float) -> void:
 		record["delay"]=maxf(0.0,float(record["delay"])-dt)
 		var pos: Vector3=record["pos"]
 		var rest:=_ground_rest_y(pos)
-		var next_y:=move_toward(pos.y,rest,dt*4.5)
+		# Preserve the lifted drop long enough to be seen on top of the new block.
+		var embedded:bool=rest>pos.y+.01 and game.solid_at(Vector3i(pos.floor())) not in [0,7,32]
+		if embedded: record["delay"]=maxf(float(record["delay"]),.85)
+		var next_y:=rest if embedded else move_toward(pos.y,rest,dt*4.5)
 		if not is_equal_approx(pos.y,next_y):
 			pos.y=next_y
 			record["pos"]=pos
@@ -1627,7 +1666,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if not _stock_add(id,kind,-1): return
 		_commit_structure_rows([[cell,32,mount]],id,32,-1)
 		return
-	if (placing and kind in [24,27,30,37,49,57]) or (not placing and old in ORIENTED and old not in [30,32]):
+	if (placing and kind in [24,27,30,31,37,49,57]) or (not placing and old in ORIENTED and old not in [30,31,32]):
 		_apply_structure_request(id,placing,cell,kind,old,mount)
 		return
 	if placing and kind in ORIENTED: return
@@ -1776,11 +1815,11 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 	if placing:
 		if old!=0 or game.crop_growth.has(cell) or _occupied(cell,id): return
 		var turn:=_turn_for(id)
-		if kind==30:
+		if kind in [30,31]:
 			var placer: Vector3=game.player.position if id==1 else positions[id]
 			var yaw: float=game.player.rotation.y if id==1 else float(rotations.get(id,0.0))
-			turn=STORE.chest_turn_toward(cell,placer,yaw)+(12 if mount==12 else 0)
-			if not STORE.chest_placement_allowed(cell,turn,game.block_at,orientations): return
+			turn=STORE.chest_turn_toward(cell,placer,yaw)+(12 if kind==30 and mount==12 else 0)
+			if kind==30 and not STORE.chest_placement_allowed(cell,turn,game.block_at,orientations): return
 		var rows:Array=[[cell,kind,turn]]
 		if kind==24:
 			var top:=cell+Vector3i.UP
@@ -1870,13 +1909,13 @@ func _apply_bed(id: int,cell: Vector3i) -> void:
 	profiles[participants[id]]["bed_spawn"]=row
 	var message: String="Ponto de renascimento definido na cama."
 	if game.day_clock>=game.DAY_SECONDS:
+		if sleep_votes.get(id)==base: return
 		if base in sleep_votes.values() and sleep_votes.get(id)!=base:
 			_bed_message(id,row,"Esta cama está ocupada. Procure outra.",false)
 			return
 		sleep_votes[id]=base
 		message+=" Aguardando os outros jogadores dormirem. Ande para levantar."
 		_bed_message(id,row,message,true)
-		_check_sleep_consensus()
 	else:
 		_bed_message(id,row,message,false)
 	save_now()
@@ -1897,19 +1936,77 @@ func set_world_time(night: bool) -> bool:
 	pose_timer=.10
 	return true
 
-func _check_sleep_consensus() -> void:
-	if sleep_votes.is_empty(): return
+func sleep_round_active()->bool:
+	return sleep_round_elapsed>=0.0
+
+func _reset_sleep_round()->void:
+	sleep_round_elapsed=-1.0
+	sleep_round_fading=false
+	sleep_round_acks.clear()
+
+func _advance_sleep_consensus(dt:float) -> void:
+	if sleep_votes.is_empty():
+		_reset_sleep_round()
+		return
 	for id: int in sleep_votes.keys():
+		if not sleep_votes.has(id): continue
 		var base:Vector3i=sleep_votes[id]
 		if not participants.has(id) or not _within_reach(id,base) or _bed_base(base)!=base or game.day_clock<game.DAY_SECONDS or not game.bed_safe_position(base,id).is_finite():
 			_wake_player(id)
-	if sleep_votes.is_empty() or sleep_votes.size()!=participants.size(): return
+	if sleep_votes.is_empty() or sleep_votes.size()!=participants.size():
+		if sleep_round_fading:
+			for id:int in sleep_votes.keys(): _wake_player(id)
+		_reset_sleep_round()
+		return
+	if not sleep_round_active():
+		sleep_round_serial+=1
+		sleep_round_elapsed=0.0
+		sleep_round_fading=false
+		sleep_round_acks.clear()
+	sleep_round_elapsed+=dt
+	if not sleep_round_fading:
+		if sleep_round_elapsed<game.SLEEP_LIE_SECONDS+game.SLEEP_HOLD_SECONDS: return
+		sleep_round_fading=true
+		for id:int in participants:
+			if id==1: _sleep_fade(sleep_round_serial)
+			else: _sleep_fade.rpc_id(id,sleep_round_serial)
+		return
+	# No dawn until all connected sleepers have actually rendered black.
+	if not sleep_votes.keys().all(func(id):return sleep_round_acks.has(id)):
+		if sleep_round_elapsed>game.SLEEP_LIE_SECONDS+game.SLEEP_HOLD_SECONDS+8.0:
+			for id:int in sleep_votes.keys(): _wake_player(id)
+		return
 	game.day_clock=0.0
 	game.apply_daylight()
 	sleep_votes.clear()
+	_reset_sleep_round()
 	for id: int in participants:
+		if id==1: _sleep_dawn()
+		else: _sleep_dawn.rpc_id(id)
 		_bed_message(id,profiles[participants[id]].get("bed_spawn",[]),"Todos dormiram. Amanheceu!",false)
 	save_now()
+
+@rpc("authority","call_remote","reliable")
+func _sleep_fade(token:int)->void:
+	game.begin_sleep_fade(token)
+
+func sleep_black_ready(token:int)->void:
+	if hosting: _accept_sleep_black(1,token)
+	else: _sleep_black_ack.rpc_id(1,token)
+
+@rpc("any_peer","call_remote","reliable")
+func _sleep_black_ack(token:int)->void:
+	if hosting: _accept_sleep_black(multiplayer.get_remote_sender_id(),token)
+
+func _accept_sleep_black(id:int,token:int)->void:
+	if sleep_round_fading and token==sleep_round_serial and sleep_votes.has(id):
+		sleep_round_acks[id]=true
+
+@rpc("authority","call_remote","reliable")
+func _sleep_dawn()->void:
+	game.day_clock=0.0
+	game.apply_daylight()
+	game.begin_sleep_wake(true)
 
 func request_wake() -> void:
 	if not ready_for_play: return
@@ -1923,7 +2020,13 @@ func _wake_request() -> void:
 func _wake_player(id: int) -> void:
 	if not sleep_votes.has(id): return
 	sleep_votes.erase(id)
+	sleep_round_acks.erase(id)
 	if participants.has(id): _bed_message(id,profiles[participants[id]].get("bed_spawn",[]),"Você levantou da cama.",false)
+	# A fade interrupted by one participant cannot complete for the others.
+	if sleep_round_fading:
+		_reset_sleep_round()
+		for remaining:int in sleep_votes.keys(): _wake_player(remaining)
+	else: _reset_sleep_round()
 
 func _bed_message(id: int,row: Array,message: String,sleeping: bool=false) -> void:
 	if id==1: _bed_result(row,message,sleeping)
@@ -2374,7 +2477,7 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 			for viewer: int in chest_viewers.keys():
 				if chest_viewers[viewer] in _chest_cells(cell): _set_chest_viewer(viewer,cell,false)
 		_set_turn(cell,-1)
-	if kind==0 and game.block_at(cell)==32: _set_turn(cell,-1)
+	if kind==0 and old in [31,32]: _set_turn(cell,-1)
 	if kind!=0 and game.has_method("lan_displace_water_source"): game.lan_displace_water_source(cell)
 	game.changes[cell]=kind
 	if hosting and game.has_method("lan_queue_grass_after_edit"): game.lan_queue_grass_after_edit(cell)
@@ -2390,9 +2493,19 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 		game.hit_text="LAN: colocou bloco." if delta<0 else "LAN: quebrou "+game.item_name(stock_kind)+". Recolha no chão."
 		game.hud_update()
 
+# Shared cooking recipes; no platform-specific inventory shortcut.
+static func cooking_preview(cells:Array)->Vector2i:
+	if cells.size() not in [4,9]:return Vector2i.ZERO
+	if cells.size()==9 and cells==[0,10,0,0,10,0,0,10,0]:return Vector2i(73,1)
+	if cells.count(73)==1 and cells.count(45)==1 and cells.count(61)==1 and cells.count(0)==cells.size()-3:return Vector2i(74,1)
+	return Vector2i.ZERO
+
 static func craft_preview(cells: Array) -> Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
+	if n==9:
+		for k:int in WOLF.ITEMS:
+			if cells==WOLF.PATTERNS[k]:return Vector2i(k,1)
 	var cols:=2 if n==4 else 3
 	var filled:=0
 	var wood:=0
@@ -2401,7 +2514,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,66): return Vector2i.ZERO
+		if not STORE.whole(kind,0,74): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2409,6 +2522,8 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if int(kind)==11: sticks+=1
 		if int(kind)==3: stones+=1
 		if int(kind) in [36,40]: fuel_items+=1
+	var cooking:=cooking_preview(cells)
+	if cooking.x!=0:return cooking
 	if filled==1 and wood==1: return Vector2i(10,4)
 	if filled==1 and stones==1: return Vector2i(46,2)
 	if filled==2 and planks==2:
@@ -2454,6 +2569,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if cells[0]==10 and cells[4]==10 and cells[8]==10: return Vector2i(49,3)
 		if cells[2]==10 and cells[4]==10 and cells[6]==10: return Vector2i(49,3)
 	if n==9 and filled==7 and planks==6 and sticks==1 and cells==[10,10,10,10,10,10,0,11,0]: return Vector2i(57,3)
+	if n==9 and cells==[43,43,43,0,11,0,0,11,0]:return Vector2i(72,1)
 	if n==9:
 		for material: int in [10,3]:
 			var stone:=material==3
@@ -2470,15 +2586,15 @@ static func craft_preview(cells: Array) -> Vector2i:
 						if cells[base_col+3]==material and cells[handle_col+3]==11 and cells[handle_col+6]==11: return Vector2i(20 if stone else 19,1)
 	return Vector2i.ZERO
 
-func request_craft(cells: Array,batches: int=1) -> void:
+func request_craft(cells: Array,batches: int=1,bench:Vector3i=Vector3i(0,-999,0)) -> void:
 	if not ready_for_play or craft_pending: return
 	craft_pending=true
-	if hosting: _apply_craft(1,cells,batches)
-	else: _craft_request.rpc_id(1,cells,batches)
+	if hosting: _apply_craft(1,cells,batches,bench)
+	else: _craft_request.rpc_id(1,cells,batches,bench)
 
 @rpc("any_peer","call_remote","reliable")
-func _craft_request(cells: Array,batches: int) -> void:
-	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches)
+func _craft_request(cells: Array,batches: int,bench:Vector3i=Vector3i(0,-999,0)) -> void:
+	if multiplayer.is_server(): _apply_craft(multiplayer.get_remote_sender_id(),cells,batches,bench)
 
 # Book bulk is distinct from the ordinary 1..64 reserved-grid batches. The
 # host recomputes the maximum from its own stock and validates the bench.
@@ -2497,6 +2613,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var recipe:=craft_preview(cells)
 	var result: Dictionary=inventories[id].duplicate()
 	var permitted:=recipe.x!=0 and _rate_limit(id)
+	if recipe.x in WOLF.ITEMS:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -2688,13 +2805,29 @@ func _eat_request(kind: int) -> void:
 	if multiplayer.is_server(): _apply_eat(multiplayer.get_remote_sender_id(),kind)
 
 func _apply_eat(id: int,kind: int=45) -> void:
-	if kind not in [8,45,61,62] or not participants.has(id) or not _rate_limit(id): return
+	if kind not in [8,45,61,62,74] or not participants.has(id) or not _rate_limit(id): return
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(record["health"])
 	if id==1: hp=int(game.health)
 	var food:=clampf(float(record.get("hunger",100.0)),0.0,100.0)
-	if food>=99.9 or not _stock_add(id,kind,-1): return
-	var nutrition:=25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0))
+	if food>=99.9:return
+	if kind==74:
+		var inv:Dictionary=inventories[id]
+		if int(inv.get(74,0))<=0:return
+		# One atomic authority transaction: neither food nor its container
+		# disappears if the returned empty gamela would exceed capacity.
+		if not STORE.inventory_recipe_fits(inv,{74:1},73,1):
+			if id==1:game.hit_text="Sem espaço para guardar a gamela. Libere um espaço."
+			else:_send_survival_event(id,0,false,positions[id],"Gamela sem espaço")
+			return
+		var trial:=inv.duplicate()
+		trial[74]=int(trial[74])-1
+		if trial[74]==0:trial.erase(74)
+		trial[73]=int(trial.get(73,0))+1
+		inventories[id]=trial
+		record["inventory"]=STORE.inventory_rows(trial)
+	elif not _stock_add(id,kind,-1):return
+	var nutrition:=40.0 if kind==74 else (25.0 if kind==8 else (30.0 if kind==62 else (16.0 if kind==61 else 20.0)))
 	food=minf(100.0,food+nutrition)
 	record["health"]=hp
 	record["hunger"]=food
@@ -2704,7 +2837,8 @@ func _apply_eat(id: int,kind: int=45) -> void:
 		if game.has_method("lan_set_hunger"):
 			game.lan_set_hunger(food)
 			game.starving_timer=0.0
-	else: _send_survival_event(id,0,false,positions[id],"Alimento")
+		if kind==74:game.hit_text="Comeu o ensopado; gamela devolvida."
+	else: _send_survival_event(id,0,false,positions[id],"Ensopado" if kind==74 else "Alimento")
 
 @rpc("authority","call_remote","reliable")
 func _health_update(hp: int) -> void:
@@ -2724,6 +2858,7 @@ func _mob_attack_request(target: int) -> void:
 
 func _apply_mob_attack(id: int,target: int) -> void:
 	if not hosting or save_failed or target<0 or not participants.has(id) or not positions.has(id) or not game.has_method("lan_mob_info"): return
+	if sleep_votes.has(id): return
 	var mob: Dictionary=game.lan_mob_info(target)
 	if mob.is_empty(): return
 	var source: Vector3=game.player.position if id==1 else positions[id]
@@ -2742,9 +2877,70 @@ func _apply_mob_attack(id: int,target: int) -> void:
 	last_hits[id]=now
 	if armed: _wear_authoritative_tool(id,kind)
 
+func request_wolf_armor(kind:int,equip:bool)->void:
+	if not ready_for_play:return
+	if hosting:_apply_wolf_armor(1,kind,equip)
+	else:_wolf_armor_request.rpc_id(1,kind,equip)
+
+@rpc("any_peer","call_remote","reliable")
+func _wolf_armor_request(kind:int,equip:bool)->void:
+	if multiplayer.is_server():_apply_wolf_armor(multiplayer.get_remote_sender_id(),kind,equip)
+
+func _apply_wolf_armor(id:int,kind:int,equip:bool)->bool:
+	if not hosting or not ready_for_play or save_failed or session_ending or kind not in WOLF.ITEMS or not participants.has(id) or not inventories.has(id):return false
+	if not _rate_limit(id):return false
+	var record:Dictionary=profiles[participants[id]]
+	var armor:=WOLF.as_dict(record.get("wolf_armor",[]))
+	var inv:Dictionary=inventories[id].duplicate()
+	var items:=STORE.tools_from_rows(record.get("tools",[]))
+	var uses:Array=items.get(kind,[])
+	if equip:
+		if armor.has(kind) or int(inv.get(kind,0))<1 or uses.is_empty():return false
+		armor[kind]=int(uses.pop_front())
+		inv[kind]=int(inv[kind])-1
+	else:
+		if not armor.has(kind) or STORE.inventory_room(inv,kind)<1:return false
+		uses.append(int(armor[kind]))
+		armor.erase(kind)
+		inv[kind]=int(inv.get(kind,0))+1
+	items[kind]=uses
+	inventories[id]=inv
+	record["inventory"]=STORE.inventory_rows(inv)
+	record["tools"]=STORE.tool_rows(items)
+	record["wolf_armor"]=WOLF.as_rows(armor)
+	_send_stock(id)
+	_send_tools(id)
+	_send_wolf_armor(id)
+	return true
+
+func _send_wolf_armor(id:int)->void:
+	var rows:Array=profiles[participants[id]].get("wolf_armor",[])
+	if id==1:_wolf_armor_sync(rows)
+	else:_wolf_armor_sync.rpc_id(id,rows)
+
+@rpc("authority","call_remote","reliable")
+func _wolf_armor_sync(rows:Array)->void:
+	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected):return
+	if WOLF.valid(rows) and game.has_method("lan_apply_wolf_armor"):game.lan_apply_wolf_armor(rows)
+
+func _wolf_armor_damage(id:int,amount:int)->int:
+	if amount<=0:return amount
+	var record:Dictionary=profiles[participants[id]]
+	var armor:=WOLF.as_dict(record.get("wolf_armor",[]))
+	if armor.is_empty():return amount
+	var rating:=0
+	for kind:int in armor.keys():
+		rating+=int(WOLF.PROTECTION[kind])
+		armor[kind]=int(armor[kind])-1
+		if int(armor[kind])<=0:armor.erase(kind)
+	record["wolf_armor"]=WOLF.as_rows(armor)
+	_send_wolf_armor(id)
+	return maxi(1,ceili(float(amount)*(1.0-float(rating)/100.0)))
+
 func mob_damage_player(id: int,amount: int,source: Vector3,reason: String) -> void:
 	if not hosting or not participants.has(id) or not positions.has(id) or not source.is_finite(): return
 	var hp:=int(game.health) if id==1 else int(profiles[participants[id]]["health"])
+	amount=_wolf_armor_damage(id,amount)
 	_apply_survival_damage(id,amount,reason)
 	if hp<=amount or reason!="Ataque do goblin": return
 	if id==1:
@@ -2767,7 +2963,7 @@ func _attack_request(target: int) -> void:
 
 func _apply_attack(attacker: int,target: int) -> void:
 	if not pvp or attacker==target or not positions.has(attacker) or not positions.has(target): return
-	_wake_player(attacker)
+	if sleep_votes.has(attacker): return
 	var start: Vector3=positions[attacker]+Vector3.UP
 	var end: Vector3=positions[target]+Vector3.UP
 	if start.distance_to(end)>3.0: return
@@ -2778,7 +2974,7 @@ func _apply_attack(attacker: int,target: int) -> void:
 	var now:=Time.get_ticks_msec()
 	if now-int(last_hits.get(attacker,-1000))<450: return
 	last_hits[attacker]=now
-	_apply_survival_damage(target,20,"Golpe de jogador")
+	_apply_survival_damage(target,_wolf_armor_damage(target,20),"Golpe de jogador")
 
 @rpc("authority","call_remote","reliable")
 func _take_hit() -> void:

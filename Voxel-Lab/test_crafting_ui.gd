@@ -137,6 +137,8 @@ func check_recipe(label: String,pattern: Array,result_kind: int,amount: int,dura
 		if game.durable_item(kind):game.equipment_items(kind).clear()
 		else:game.change_stock(kind,-game.stock(kind))
 	for kind:int in [3,5,6,10,11,36,40,43,59,65,66]:game.change_stock(kind,32)
+	for ingredient:int in pattern:
+		if ingredient!=0 and game.stock(ingredient)==0:game.change_stock(ingredient,32)
 	game.call("set_inventory",true,pattern.size()==9)
 	await process_frame
 	var before:=snapshot()
@@ -245,6 +247,10 @@ func _run() -> void:
 		await check_recipe("Machado "+suffix+" direita",[0,mat,mat,0,11,mat,0,11,0],axe,1,wear)
 		await check_recipe("Pá "+suffix,[0,mat,0,0,11,0,0,11,0],shovel,1,wear)
 		await check_recipe("Espada "+suffix,[0,mat,0,0,mat,0,0,11,0],sword,1,wear)
+	await check_recipe("Gamela de madeira",[0,10,0,0,10,0,0,10,0],73,1)
+	await check_recipe("Ensopado 2x2",[45,61,73,0],74,1)
+	await check_recipe("Ensopado 3x3",[45,61,0,73,0,0,0,0,0],74,1)
+	await check_recipe("Picareta de ferro",[43,43,43,0,11,0,0,11,0],72,1,180)
 	await check_recipe("Capacete",[43,43,43,43,0,43,0,0,0],50,1,80)
 	await check_recipe("Peitoral",[43,0,43,43,43,43,43,43,43],51,1,120)
 	await check_recipe("Calças",[43,43,43,43,0,43,43,0,43],52,1,100)

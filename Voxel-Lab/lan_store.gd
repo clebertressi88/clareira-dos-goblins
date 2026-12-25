@@ -1,4 +1,5 @@
 extends RefCounted
+const WOLF=preload("res://wolf_clothing.gd")
 const SEEDS=preload("res://world_seeds.gd")
 const TREE_LOOT=preload("res://tree_loot.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
@@ -17,18 +18,18 @@ const MAX_GROUND_ITEMS := 4096
 const GROUND_STACK := 64
 const GROUND_MAGNET_RADIUS := 1.35
 const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65]
-const ORIENTED := [24,25,27,28,30,32,33,34,37,38,49,57]
+const ORIENTED := [24,25,27,28,30,31,32,33,34,37,38,49,57]
 const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
-const MINING_TOOL_IDS := [17,18,19,20,21,22]
+const MINING_TOOL_IDS := [17,18,19,20,21,22,72]
 const BUCKET_IDS := [12,13,63,64]
-const TOOL_IDS := [12,13,14,17,18,19,20,21,22,63,64]
+const TOOL_IDS := [12,13,14,17,18,19,20,21,22,63,64,68,69,70,71,72]
 const MAX_WATER_SOURCES := 32
 const BIOME_WATER=preload("res://biome_water.gd")
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -65,7 +66,7 @@ static func chest_room(items: Dictionary,kind: int) -> int:
 # aggregate counts; no migration deletes or truncates legacy excess.
 const INVENTORY_SLOTS:=20
 const INVENTORY_STACK:=64
-const INVENTORY_DURABLE_IDS:=[12,13,14,16,17,18,19,20,21,22,23,50,51,52,53,54,55,63,64]
+const INVENTORY_DURABLE_IDS:=[12,13,14,16,17,18,19,20,21,22,23,50,51,52,53,54,55,63,64,68,69,70,71,72]
 
 static func inventory_stack_size(kind:int)->int:
 	return 1 if kind in INVENTORY_DURABLE_IDS else INVENTORY_STACK
@@ -249,6 +250,8 @@ static func clean_sign(raw: String) -> String:
 	return result.strip_edges()
 
 static func tool_max(kind: int) -> int:
+	if kind==72:return 180
+	if kind in WOLF.ITEMS:return int(WOLF.DURABILITY[kind])
 	if kind==14: return 40
 	if kind in [12,13]: return 4
 	if kind in [63,64]: return 20
@@ -258,7 +261,7 @@ static func valid_tools(rows: Variant,inventory: Dictionary) -> bool:
 	if not rows is Array or rows.size()>TOOL_IDS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or (not whole(row[0],12,64) or int(row[0]) not in TOOL_IDS) or not row[1] is Array: return false
+		if not row is Array or row.size()!=2 or (not whole(row[0],12,72) or int(row[0]) not in TOOL_IDS) or not row[1] is Array: return false
 		var kind:=int(row[0])
 		if seen.has(kind) or row[1].is_empty() or row[1].size()>MAX_TOOL_STACK or row[1].size()!=int(inventory.get(kind,0)): return false
 		for uses in row[1]:
@@ -304,15 +307,15 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,0,66) or (int(slot)!=0 and int(slot) not in ITEMS): return false
+		if not whole(slot,0,74) or (int(slot)!=0 and int(slot) not in ITEMS): return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,66) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,74) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
-	return valid_tools(record.get("tools",[]),inventory_from_rows(rows))
+	return WOLF.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
 	if terrain_generation not in [1,2,3,4,5] or (terrain_generation==5 and not SEEDS.valid(seed)): return false
@@ -385,7 +388,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		var kind:=int(seen[cell])
 		if kind not in ORIENTED: continue
 		if not turns.has(cell):
-			if kind in [30,32]: continue # Legacy chest/torch front/upright.
+			if kind in [30,31,32]: continue # Legacy chest/furnace front and torch upright.
 			return false
 		if kind==32:
 			var support:=cell-torch_normal(int(turns[cell]))
@@ -409,7 +412,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		var kinds: Dictionary={}
 		var occupied:=0
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,66) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,74) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 			occupied+=ceili(float(item[1])/CHEST_STACK)
@@ -453,7 +456,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		drop_ids[id]=true
 		if not valid_number(row[1]) or not valid_number(row[2]) or not valid_number(row[3]): return false
 		if absf(float(row[1]))>=100000.0 or absf(float(row[3]))>=100000.0 or float(row[2])< -12.0 or float(row[2])>26.0: return false
-		if not whole(row[4],1,66) or int(row[4]) not in ITEMS: return false
+		if not whole(row[4],1,74) or int(row[4]) not in ITEMS: return false
 		var durable:=int(row[4]) in TOOL_IDS
 		if durable:
 			if row.size()!=8 or not whole(row[7],1,tool_max(int(row[4]))): return false

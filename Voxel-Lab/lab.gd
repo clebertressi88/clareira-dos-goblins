@@ -41,11 +41,14 @@ const ITEM_IRON_BUCKET := 63
 const ITEM_IRON_WATER_BUCKET := 64
 const HAY_BLOCK := 65
 const ITEM_RABBIT_HIDE := 66
+const WOLF=preload("res://wolf_clothing.gd")
+const ITEM_WOLF_HIDE:=67
+const WOLF_ARMOR_ITEMS:=[68,69,70,71]
 const BUCKET_ITEMS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET]
 const CROP_SEEDS := [ITEM_SEED,ITEM_WHEAT_SEED,ITEM_POTATO_SEED]
-const NEW_FARM_ITEMS := [ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD]
+const NEW_FARM_ITEMS := [ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]
 const CROP_FOOD := {ITEM_SEED:ITEM_CARROT,ITEM_WHEAT_SEED:ITEM_WHEAT,ITEM_POTATO_SEED:ITEM_POTATO}
-const EDIBLE_CROPS := [ITEM_CARROT,ITEM_POTATO,ITEM_BREAD]
+const EDIBLE_CROPS := [ITEM_CARROT,ITEM_POTATO,ITEM_BREAD,ITEM_VEGETABLE_STEW]
 const SAND := 46
 const GLASS := 47
 const WOOD_SLAB := 48
@@ -62,6 +65,8 @@ var seed_count := 0
 var carrot_count := 0
 var farm_stock: Dictionary={}
 var rabbit_hide_count:=0
+var wolf_hide_count:=0
+var wolf_hide_mesh:ArrayMesh
 var rabbit_hide_mesh:ArrayMesh
 var crop_growth: Dictionary={}
 var crop_kinds: Dictionary={}
@@ -88,6 +93,9 @@ var coal_ore_count := 0
 var iron_ore_count := 0
 const ITEM_WOOD_PICK := 17
 const ITEM_STONE_PICK := 18
+const ITEM_IRON_PICK := 72
+const ITEM_WOOD_BOWL := 73
+const ITEM_VEGETABLE_STEW := 74
 const ITEM_WOOD_AXE := 19
 const ITEM_STONE_AXE := 20
 const ITEM_WOOD_SHOVEL := 21
@@ -101,7 +109,8 @@ const ITEM_SHIELD := 54
 const ITEM_BOW := 55
 const ITEM_ARROW := 56
 const ARMOR_ITEMS := [ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS]
-const GEAR_ITEMS := [ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]
+const ALL_ARMOR_ITEMS:=ARMOR_ITEMS+WOLF_ARMOR_ITEMS
+const GEAR_ITEMS := [ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]+WOLF_ARMOR_ITEMS
 var worn_armor: Dictionary={}
 var armor_buttons: Array[Button]=[]
 var arrow_count:=0
@@ -129,12 +138,21 @@ const BED_HEAD := 38
 const NO_BED_SPAWN := Vector3i(0,-999,0)
 var bed_respawn := NO_BED_SPAWN
 var lan_sleeping:=false
-# Cosmetic only: sleep never overwrites canonical look_pitch or player pose.
+# Sleep presentation never overwrites canonical look_pitch or player pose.
 var sleep_overlay:ColorRect
 var sleep_visual_blend:=0.0
-var solo_sleep_visual_remaining:=0.0
+var sleep_phase:=0 # 0 awake, 1 lie down, 2 hold, 3 fade, 4 black, 5 wake
+var sleep_elapsed:=0.0
+var sleep_alpha:=0.0
+var sleep_wake_from:=Vector2.ZERO
+var sleep_round_token:=0
+var sleep_cancel_sent:=false
+var sleep_dawn_committed:=false
 const SLEEP_VIEW_PITCH:=1.52
-const SLEEP_VIEW_ALPHA:=.72
+const SLEEP_LIE_SECONDS:=.55
+const SLEEP_HOLD_SECONDS:=1.5
+const SLEEP_FADE_SECONDS:=.85
+const SLEEP_WAKE_SECONDS:=.85
 
 const ITEM_CHARCOAL := 36
 var charcoal_count:=0
@@ -194,7 +212,7 @@ var torch_cells: Dictionary={}
 var torch_lights: Dictionary={}
 var torch_timer:=0.0
 var dropped_structure_meshes: Dictionary={}
-const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]
+const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]+WOLF_ARMOR_ITEMS
 var tool_durability: Dictionary={}
 var dropped_tool_meshes: Dictionary={}
 var dropped_tool_material:=StandardMaterial3D.new()
@@ -224,7 +242,7 @@ var mining_retry_cooldown:=0.0
 # Local-only cosmetic feedback. These nodes never own collision or inventory.
 const CRACK_STAGES := 5
 const MINING_VIEW_IDLE := Vector3(.43,-.56,-.78)
-const VISIBLE_MINING_TOOLS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
+const VISIBLE_MINING_TOOLS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
 var crack_meshes: Array[ArrayMesh]=[]
 var crack_overlay: MeshInstance3D
 var crack_stage: int=-1
@@ -264,7 +282,7 @@ var craft_right_handled:=false
 var craft_left_handled:=false
 var craft_left_origin:=-1
 var craft_hotbar_shortcut:=false
-const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE]
+const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL]
 var craft_brush_kind:=AIR
 var craft_shift_click:=false
 var craft_icons: Array[Control]=[]
@@ -1101,9 +1119,18 @@ func drop_mined(p: Vector3i,kind: int) -> void:
 	drop_pickup_delay[id]=.65
 
 func apple_rest_y(pos: Vector3) -> float:
-	for y in range(floori(pos.y-.2),MIN_Y-1,-1):
-		if solid_at(Vector3i(floori(pos.x),y,floori(pos.z))) not in [AIR,TORCH]:
-			return float(y)+1.2
+	var x:=floori(pos.x)
+	var z:=floori(pos.z)
+	# A block placed over a resting drop embeds it in the occupied cell.
+	# Find the first free cell above it, independent of float rounding at .2.
+	var y:=floori(pos.y)
+	if solid_at(Vector3i(x,y,z)) not in [AIR,WATER,TORCH]:
+		while y<=MAX_Y and solid_at(Vector3i(x,y,z)) not in [AIR,WATER,TORCH]:
+			y+=1
+		return float(y)+.2
+	for ground_y in range(mini(MAX_Y,floori(pos.y-.2+.001)),MIN_Y-1,-1):
+		if solid_at(Vector3i(x,ground_y,z)) not in [AIR,WATER,TORCH]:
+			return float(ground_y)+1.2
 	return float(MIN_Y)+1.2
 
 func change_stock(kind: int,delta: int) -> void:
@@ -1122,13 +1149,14 @@ func change_stock(kind: int,delta: int) -> void:
 		ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET: resize_bucket_stock(kind,stock(kind)+delta)
 		ITEM_SEED: seed_count+=delta
 		ITEM_CARROT: carrot_count+=delta
-		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: farm_stock[kind]=maxi(0,int(farm_stock.get(kind,0))+delta)
+		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW: farm_stock[kind]=maxi(0,int(farm_stock.get(kind,0))+delta)
 		COAL_ORE: coal_ore_count+=delta
 		IRON_ORE: iron_ore_count+=delta
 		ITEM_IRON_INGOT: iron_ingot_count+=delta
 		ITEM_ARROW: arrow_count=maxi(0,arrow_count+delta)
 		ITEM_CHARCOAL: charcoal_count+=delta
 		ITEM_RABBIT_HIDE: rabbit_hide_count=maxi(0,rabbit_hide_count+delta)
+		ITEM_WOLF_HIDE: wolf_hide_count=maxi(0,wolf_hide_count+delta)
 		_: 
 			if kind in STRUCTURE_ITEMS: structure_counts[kind]=maxi(0,int(structure_counts.get(kind,0))+delta)
 
@@ -1140,6 +1168,8 @@ func resize_bucket_stock(kind: int,count: int) -> void:
 	while items.size()<target: items.append(tool_max(kind))
 
 func tool_max(kind: int) -> int:
+	if kind==ITEM_IRON_PICK:return 180
+	if kind in WOLF_ARMOR_ITEMS:return int(WOLF.DURABILITY[kind])
 	if kind in [ITEM_BUCKET,ITEM_WATER_BUCKET]: return 4
 	if kind in [ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET]: return 20
 	match kind:
@@ -1337,21 +1367,31 @@ func make_small_drop(kind: int) -> ArrayMesh:
 			tool_box(st,pos+Vector3(.005,.006,.004),Vector3(.009,.008,.008),Color("#dcc198"))
 		if kind==ITEM_POTATO_SEED:
 			tool_box(st,Vector3(.018,radius*.77,0),Vector3(.022,.085,.022),Color("#88cb7b"))
+	elif kind in [ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]:
+		# Open shallow solid wooden vessel: outer base to rim, then inner
+		# wall to the recessed base. The cap is the floor, not the mouth.
+		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.09,-.065),Vector2(.15,-.045),Vector2(.20,.055),Vector2(.20,.075),Vector2(.174,.068),Vector2(.115,-.03),Vector2(.025,-.031)]),PackedColorArray([Color("#795030"),Color("#a36c3b"),Color("#cf9d64"),Color("#ead1a0"),Color("#936036"),Color("#bc8955")]),12,1.0,0.0)
+		if kind==ITEM_VEGETABLE_STEW:
+			drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.16,.038),Vector2(.171,.048)]),PackedColorArray([Color("#c38a43")]),12,1.0,0.0)
+			for pos:Vector3 in [Vector3(-.07,.061,-.035),Vector3(.066,.060,.048),Vector3(.01,.065,-.075)]:
+				tool_box(st,pos,Vector3(.045,.035,.047),Color("#e58432"))
+			for pos:Vector3 in [Vector3(.07,.061,-.04),Vector3(-.055,.060,.067),Vector3(.005,.065,.015)]:
+				tool_box(st,pos,Vector3(.050,.036,.050),Color("#f3d79a"))
 	elif kind==ITEM_BREAD:
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.13,-.08),Vector2(.18,-.055),Vector2(.177,.034),Vector2(.115,.10)]),PackedColorArray([Color("#855329"),Color("#bd7f3e"),Color("#e3ab61")]),10,1.48,.04)
 		for x: float in [-.09,0,.09]: tool_box(st,Vector3(x,.086,0),Vector3(.015,.018,.115),Color("#efd0a0"))
-	elif kind==ITEM_RABBIT_HIDE:
+	elif kind in [ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]:
 		# A flattened, irregular pelt with pale edge and four outward tabs.
 		var body:=PackedVector2Array([Vector2(-.09,-.16),Vector2(.065,-.17),Vector2(.12,-.095),Vector2(.10,.10),Vector2(.055,.17),Vector2(-.06,.16),Vector2(-.123,.07),Vector2(-.118,-.06)])
-		drop_prism(st,body,0.0,.035,Color("#8b5939"))
+		drop_prism(st,body,0.0,.035,Color("#55524d") if kind==ITEM_WOLF_HIDE else Color("#8b5939"))
 		var inner:=PackedVector2Array()
 		for point:Vector2 in body: inner.append(point*.80)
-		drop_prism(st,inner,.019,.009,Color("#c49a6c"))
+		drop_prism(st,inner,.019,.009,Color("#aaa49b") if kind==ITEM_WOLF_HIDE else Color("#c49a6c"))
 		for side:float in [-1.0,1.0]:
 			for y:float in [-.085,.070]:
 				var tab:=PackedVector2Array([Vector2(side*.085,y-.045),Vector2(side*.18,y-.039),Vector2(side*.18,y+.025),Vector2(side*.085,y+.035)])
 				if side<0: tab.reverse()
-				drop_prism(st,tab,0.0,.028,Color("#a97750"))
+				drop_prism(st,tab,0.0,.028,Color("#746d65") if kind==ITEM_WOLF_HIDE else Color("#a97750"))
 		drop_prism(st,PackedVector2Array([Vector2(-.035,-.13),Vector2(.032,-.11),Vector2(.025,.125),Vector2(-.028,.14)]),.027,.008,Color("#d6b48b"))
 	elif kind==ITEM_CHARCOAL:
 		drop_lathe(st,Vector3.ZERO,PackedVector2Array([Vector2(.065,-.10),Vector2(.14,-.055),Vector2(.158,.035),Vector2(.08,.105)]),PackedColorArray([Color("#2b2826"),Color("#3e3935"),Color("#655b52")]),7,.87,.16)
@@ -1416,7 +1456,27 @@ func make_gear_mesh(kind: int) -> ArrayMesh:
 	var metal:=Color("#9caeb8")
 	var trim:=Color("#546976")
 	var wood:=Color("#a57b4c")
-	if kind==ITEM_HELMET:
+	if kind in WOLF_ARMOR_ITEMS:
+		var fur:=Color("#82766b")
+		var cuff:=Color("#d0c4b5")
+		if kind==68:
+			tool_box(st,Vector3(0,.06,0),Vector3(.37,.20,.33),fur)
+			tool_box(st,Vector3(0,-.055,0),Vector3(.40,.07,.35),cuff)
+		elif kind==69:
+			tool_box(st,Vector3(0,0,0),Vector3(.30,.40,.13),fur)
+			tool_box(st,Vector3(0,.17,0),Vector3(.22,.08,.15),cuff)
+			for side:float in [-1.0,1.0]:
+				tool_box(st,Vector3(side*.21,.035,0),Vector3(.12,.30,.14),fur)
+				tool_box(st,Vector3(side*.21,-.10,0),Vector3(.13,.07,.15),cuff)
+		else:
+			var h:=.31 if kind==70 else .19
+			for side:float in [-1.0,1.0]:
+				tool_box(st,Vector3(side*.10,0,0),Vector3(.16,h,.15),fur.darkened(.2))
+				if kind==71:
+					tool_box(st,Vector3(side*.10,-.07,-.06),Vector3(.17,.10,.24),fur.darkened(.4))
+					tool_box(st,Vector3(side*.10,.09,0),Vector3(.18,.07,.17),cuff)
+			if kind==70:tool_box(st,Vector3(0,.16,0),Vector3(.36,.07,.15),cuff)
+	elif kind==ITEM_HELMET:
 		tool_box(st,Vector3(0,.09,0),Vector3(.39,.18,.32),metal)
 		# Slightly inset cheeks avoid overlapping coplanar front/back faces of the crown.
 		tool_box(st,Vector3(-.15,-.045,0),Vector3(.09,.18,.30),trim)
@@ -1456,7 +1516,7 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 	if kind in GEAR_ITEMS: return make_gear_mesh(kind)
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var head_color:=Color("#999da0") if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else Color("#bb925e")
+	var head_color:=Color("#dce9ed") if kind==ITEM_IRON_PICK else (Color("#999da0") if kind in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else Color("#bb925e"))
 	var handle_color:=Color("#765332")
 	if kind in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]:
 		tool_box(st,Vector3(0,-.20,0),Vector3(.065,.20,.065),handle_color)
@@ -1465,11 +1525,14 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 		st.generate_normals()
 		return st.commit()
 	tool_box(st,Vector3(0,-.08,0),Vector3(.055,.46,.055),handle_color)
-	if kind in [ITEM_WOOD_PICK,ITEM_STONE_PICK]:
+	if kind in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK]:
 		tool_box(st,Vector3(0,.18,0),Vector3(.38,.07,.08),head_color)
 		# Give adjoining pick tips a distinct depth to avoid coplanar surfaces.
 		tool_box(st,Vector3(-.16,.145,0),Vector3(.06,.12,.09),head_color)
 		tool_box(st,Vector3(.16,.145,0),Vector3(.06,.12,.09),head_color)
+		if kind==ITEM_IRON_PICK:
+			tool_box(st,Vector3(0,.125,0),Vector3(.095,.075,.10),Color("#425667"))
+			tool_box(st,Vector3(0,.223,0),Vector3(.22,.025,.085),Color("#f3fafc"))
 	elif kind in [ITEM_WOOD_AXE,ITEM_STONE_AXE]:
 		tool_box(st,Vector3(.1,.15,0),Vector3(.23,.18,.07),head_color)
 	elif kind in [ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL]:
@@ -1493,6 +1556,7 @@ func prepare_dropped_blocks() -> void:
 	for kind: int in NEW_FARM_ITEMS: farm_drop_meshes[kind]=make_small_drop(kind)
 	charcoal_mesh=make_small_drop(ITEM_CHARCOAL)
 	rabbit_hide_mesh=make_small_drop(ITEM_RABBIT_HIDE)
+	wolf_hide_mesh=make_small_drop(ITEM_WOLF_HIDE)
 	apple_mesh=make_small_drop(ITEM_APPLE)
 	torch_drop_mesh=make_small_drop(TORCH)
 	bed_drop_mesh=make_small_drop(BED)
@@ -1612,7 +1676,12 @@ func update_apples(dt: float) -> void:
 				apple_nodes.erase(id)
 			continue
 		var rest:=apple_rest_y(pos)
-		pos.y=move_toward(pos.y,rest,dt*4.5)
+		# A newly placed block can lift a drop out of a hole. Keep it visible
+		# above the block before proximity collection is allowed again.
+		if rest>pos.y+.01 and solid_at(Vector3i(pos.floor())) not in [AIR,WATER,TORCH]:
+			drop_pickup_delay[id]=maxf(delay,.85)
+			pos.y=rest # eject from the solid instead of rendering inside it
+		else: pos.y=move_toward(pos.y,rest,dt*4.5)
 		apple_drops[id]=pos
 		if absf(pos.y-rest)<.01:
 			var kind:=int(drop_kinds.get(id,ITEM_APPLE))
@@ -1695,8 +1764,8 @@ func configure_item_visual(node: MeshInstance3D,kind: int) -> void:
 	elif kind==ITEM_IRON_INGOT:
 		node.mesh=iron_ingot_mesh
 		node.material_override=iron_ingot_material
-	elif kind==ITEM_RABBIT_HIDE:
-		node.mesh=rabbit_hide_mesh
+	elif kind in [ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE]:
+		node.mesh=wolf_hide_mesh if kind==ITEM_WOLF_HIDE else rabbit_hide_mesh
 		node.material_override=seed_drop_material
 		node.rotation.x=PI/2.0
 	elif kind==ITEM_CHARCOAL:
@@ -2286,11 +2355,15 @@ func eat_carrot() -> bool:
 
 func eat_crop_food(kind: int) -> bool:
 	if kind not in EDIBLE_CROPS or stock(kind)<=0 or hunger>=99.9: return false
+	if kind==ITEM_VEGETABLE_STEW and not inventory_recipe_fits({ITEM_VEGETABLE_STEW:1},ITEM_WOOD_BOWL,1):
+		hit_text="Sem espaço para guardar a gamela. Libere um espaço."
+		return false
 	change_stock(kind,-1)
-	var nutrition:=30.0 if kind==ITEM_BREAD else (16.0 if kind==ITEM_POTATO else 20.0)
+	if kind==ITEM_VEGETABLE_STEW:change_stock(ITEM_WOOD_BOWL,1)
+	var nutrition:=40.0 if kind==ITEM_VEGETABLE_STEW else (30.0 if kind==ITEM_BREAD else (16.0 if kind==ITEM_POTATO else 20.0))
 	hunger=minf(100.0,hunger+nutrition)
 	starving_timer=0.0
-	hit_text="Comeu "+item_name(kind).to_lower()+"."
+	hit_text="Comeu o ensopado; gamela devolvida." if kind==ITEM_VEGETABLE_STEW else "Comeu "+item_name(kind).to_lower()+"."
 	return true
 
 func eat_apple() -> bool:
@@ -3691,11 +3764,8 @@ func set_bed_spawn(p: Vector3i) -> bool:
 	bed_respawn=base
 	hit_text="Ponto de renascimento definido na cama!"
 	if day_clock>=DAY_SECONDS:
-		day_clock=0.0
-		apply_daylight()
-		hit_text="Você descansou. Amanheceu!"
-		# Solo still advances dawn instantly; this is only its local rest view.
-		solo_sleep_visual_remaining=1.25
+		if sleep_phase==0: begin_sleep_presentation()
+		hit_text="Descansando..."
 	return true
 
 func respawn_position() -> Vector3:
@@ -3897,7 +3967,8 @@ func stock(kind: int) -> int:
 		ITEM_SEED: return seed_count
 		ITEM_CARROT: return carrot_count
 		ITEM_RABBIT_HIDE: return rabbit_hide_count
-		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD: return int(farm_stock.get(kind,0))
+		ITEM_WOLF_HIDE: return wolf_hide_count
+		ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW: return int(farm_stock.get(kind,0))
 		COAL_ORE: return coal_ore_count
 		IRON_ORE: return iron_ore_count
 		ITEM_IRON_INGOT: return iron_ingot_count
@@ -3978,7 +4049,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		structure_orientation[top]=structure_turn(kind)
 		grass_after_edit(top)
 	if kind in STRUCTURE_BLOCKS:
-		structure_orientation[p]=TORCH_RULES.chest_turn_toward(p,player.position,player.rotation.y)+(12 if mount==12 else 0) if kind==CHEST and is_instance_valid(player) else structure_turn(kind)
+		structure_orientation[p]=TORCH_RULES.chest_turn_toward(p,player.position,player.rotation.y)+(12 if kind==CHEST and mount==12 else 0) if kind in [CHEST,FURNACE] and is_instance_valid(player) else structure_turn(kind)
 		if kind==TORCH:
 			structure_orientation[p]=mount
 			torch_cells[p]=true
@@ -4374,7 +4445,7 @@ func fall_damage(distance: float) -> int:
 
 func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if amount<=0: return
-	if solo_sleep_visual_remaining>0.0: clear_sleep_presentation()
+	if sleep_phase in [1,2,3,4]: cancel_sleep_presentation()
 	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	health=maxi(0,health-amount)
 	hit_flash=.55
@@ -4517,7 +4588,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.89"
+	title.text="Reino Goblin 0.1.90"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -4909,6 +4980,9 @@ func join_discovered_lan() -> void:
 	join_lan_from_menu(str(lan_host_list.get_item_metadata(lan_host_list.selected)))
 
 func item_name(kind: int) -> String:
+	if kind==ITEM_IRON_PICK:return "Picareta de ferro"
+	if kind==ITEM_WOOD_BOWL:return "Gamela de madeira"
+	if kind==ITEM_VEGETABLE_STEW:return "Ensopado de legumes"
 	if kind in [BED,BED_HEAD]: return "Cama"
 	match kind:
 		ITEM_HELMET: return "Capacete de ferro"
@@ -4920,6 +4994,8 @@ func item_name(kind: int) -> String:
 		ITEM_ARROW: return "Flecha"
 	if kind==HAY_BLOCK: return "Bloco de palha"
 	if kind==ITEM_RABBIT_HIDE: return "Couro de coelho"
+	if kind==ITEM_WOLF_HIDE:return "Couro de lobo"
+	if kind in WOLF_ARMOR_ITEMS:return ["Gorro de couro de lobo","Jaqueta de couro de lobo","Calça de couro de lobo","Botas de couro de lobo"][kind-68]
 	if kind==SAND: return "Areia"
 	if kind==GLASS: return "Vidro"
 	if kind==WOOD_SLAB: return "Laje de madeira"
@@ -4942,7 +5018,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -5885,7 +5961,13 @@ func open_storage(cell: Vector3i,kind: int) -> void:
 	_fit_storage_panel.call_deferred()
 
 func toggle_armor(kind: int) -> bool:
-	if lan_mode or kind not in ARMOR_ITEMS: return false
+	if kind not in ALL_ARMOR_ITEMS:return false
+	if lan_mode:
+		if kind not in WOLF_ARMOR_ITEMS or not is_instance_valid(lan):return false
+		lan.request_wolf_armor(kind,not worn_armor.has(kind))
+		return true
+	var other:int=ARMOR_ITEMS[WOLF_ARMOR_ITEMS.find(kind)] if kind in WOLF_ARMOR_ITEMS else WOLF_ARMOR_ITEMS[ARMOR_ITEMS.find(kind)]
+	if worn_armor.has(other):return false
 	if worn_armor.has(kind):
 		if inventory_room(kind)<1:
 			hit_text="Inventário cheio!"
@@ -5903,8 +5985,9 @@ func toggle_armor(kind: int) -> bool:
 
 func armor_protection() -> int:
 	var rating:=0
-	for kind: int in ARMOR_ITEMS:
+	for kind: int in ALL_ARMOR_ITEMS:
 		if int(worn_armor.get(kind,0))<=0: continue
+		rating+=int(WOLF.PROTECTION.get(kind,0))
 		match kind:
 			ITEM_HELMET: rating+=10
 			ITEM_CHESTPLATE: rating+=20
@@ -5914,15 +5997,20 @@ func armor_protection() -> int:
 
 func refresh_armor_buttons() -> void:
 	for i in range(armor_buttons.size()):
-		var kind: int=ARMOR_ITEMS[i]
+		var kind: int=armor_slot_item(i)
 		var remaining:=int(worn_armor.get(kind,0))
-		var label: String=["Capacete","Peitoral","Calças","Botas"][i]
+		var label: String=["Gorro","Jaqueta","Calça","Botas"][i] if kind in WOLF_ARMOR_ITEMS else ["Capacete","Peitoral","Calças","Botas"][i]
 		armor_buttons[i].text=("%s: %d/%d · retirar" % [label,remaining,tool_max(kind)]) if remaining>0 else ("%s · equipar" % label)
-		armor_buttons[i].disabled=lan_mode or (remaining<=0 and stock(kind)<=0)
+		armor_buttons[i].disabled=(lan_mode and kind not in WOLF_ARMOR_ITEMS) or (remaining<=0 and stock(kind)<=0)
 		armor_buttons[i].tooltip_text=item_name(kind)+" · proteção contra ataques, não contra fome/queda/afogamento"
 
+func armor_slot_item(i:int)->int:
+	var wolf:int=WOLF_ARMOR_ITEMS[i]
+	var iron:int=ARMOR_ITEMS[i]
+	return wolf if worn_armor.has(wolf) or (not worn_armor.has(iron) and (lan_mode or stock(wolf)>0)) else iron
+
 func armor_button_pressed(kind: int) -> void:
-	if toggle_armor(kind): refresh_inventory()
+	if toggle_armor(armor_slot_item(ARMOR_ITEMS.find(kind))): refresh_inventory()
 
 func shield_is_held() -> bool:
 	return not lan_mode and not menu_open and not command_open and not inventory_open and selected_material()==ITEM_SHIELD and tool_remaining(ITEM_SHIELD)>0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
@@ -5940,7 +6028,7 @@ func combat_damage_amount(amount: int,attacker: Vector3,blocking: bool) -> int:
 	var rating:=armor_protection()
 	if rating>0:
 		reduced=maxi(1,ceili(float(reduced)*(1.0-float(rating)/100.0)))
-		for kind: int in ARMOR_ITEMS:
+		for kind: int in ALL_ARMOR_ITEMS:
 			if not worn_armor.has(kind): continue
 			var uses:=int(worn_armor[kind])-1
 			if uses<=0: worn_armor.erase(kind)
@@ -6808,6 +6896,7 @@ func _clear_craft_slot(slot: int) -> void:
 	refresh_craft_grid()
 
 func gear_pattern(kind: int) -> Array:
+	if kind in WOLF_ARMOR_ITEMS:return WOLF.PATTERNS[kind].duplicate()
 	match kind:
 		ITEM_HELMET: return [ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,0,0]
 		ITEM_CHESTPLATE: return [ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT]
@@ -6855,6 +6944,9 @@ func craft_grid_result() -> Vector2i:
 		filled+=1
 	for item: int in counts:
 		if stock(item)<int(counts[item]): return Vector2i.ZERO
+	# Cooking recipes reuse the same canonical validation as LAN authority.
+	var cooking:=LAN_SESSION.cooking_preview(craft_cells)
+	if cooking.x!=AIR:return cooking
 	# The simple recipes also fit anywhere on a workbench.
 	var columns:=3 if craft_at_bench else 2
 	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
@@ -6902,6 +6994,7 @@ func craft_grid_result() -> Vector2i:
 		if filled==8 and craft_cells[4]==0:
 			if int(counts.get(PLANKS,0))==8: return Vector2i(CHEST,1)
 			if int(counts.get(STONE,0))==8: return Vector2i(FURNACE,1)
+		if filled==5 and int(counts.get(ITEM_IRON_INGOT,0))==3 and int(counts.get(ITEM_STICK,0))==2 and craft_cells[0]==ITEM_IRON_INGOT and craft_cells[1]==ITEM_IRON_INGOT and craft_cells[2]==ITEM_IRON_INGOT and craft_cells[4]==ITEM_STICK and craft_cells[7]==ITEM_STICK:return Vector2i(ITEM_IRON_PICK,1)
 		for material_kind: int in [PLANKS,STONE]:
 			var stone:=material_kind==STONE
 			if filled==3 and int(counts.get(material_kind,0))==1 and int(counts.get(ITEM_STICK,0))==2:
@@ -6943,7 +7036,8 @@ func quick_recipe_catalog(bench: bool) -> Array:
 			[WORKBENCH,[PLANKS,PLANKS,PLANKS,PLANKS]],
 			[SAND,[STONE,0,0,0]],
 			[TORCH,[ITEM_CHARCOAL,0,ITEM_STICK,0]],
-			[TORCH,[COAL_ORE,0,ITEM_STICK,0]]
+			[TORCH,[COAL_ORE,0,ITEM_STICK,0]],
+			[ITEM_VEGETABLE_STEW,[ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,0]]
 		]
 		if not lan_mode: basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
 		return basic
@@ -6962,7 +7056,9 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[WOOD_SLAB,[PLANKS,PLANKS,PLANKS,0,0,0,0,0,0]],
 		[WOOD_ROOF,[PLANKS,0,0,0,PLANKS,0,0,0,PLANKS]],
 		[WOOD_SIGN,[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]],
-		[ITEM_BREAD,[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,0,0,0,0,0,0]]
+		[ITEM_BREAD,[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT,0,0,0,0,0,0]],
+		[ITEM_WOOD_BOWL,[0,PLANKS,0,0,PLANKS,0,0,PLANKS,0]],
+		[ITEM_VEGETABLE_STEW,[ITEM_CARROT,ITEM_POTATO,0,ITEM_WOOD_BOWL,0,0,0,0,0]]
 	]
 	options.append_array([
 		[ITEM_BUCKET,[PLANKS,0,PLANKS,0,PLANKS,0,0,0,0]],
@@ -6973,6 +7069,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[WOOD_LADDER,[ITEM_STICK,0,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,0,ITEM_STICK]],
 		[WOOD_STAIRS,[PLANKS,0,0,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS]]
 	])
+	options.append([ITEM_IRON_PICK,[ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_STICK,0,0,ITEM_STICK,0]])
 	for material_kind: int in [PLANKS,STONE]:
 		var stone:=material_kind==STONE
 		options.append_array([
@@ -7111,7 +7208,7 @@ func take_craft_result(maximum: bool=false) -> void:
 	_clear_recipe_preview()
 
 	if lan_mode:
-		if is_instance_valid(lan): lan.call("request_craft",craft_cells.duplicate(),batches)
+		if is_instance_valid(lan): lan.call("request_craft",craft_cells.duplicate(),batches,active_bench_cell)
 		refresh_craft_grid()
 		return
 	var needs:=recipe_ingredients(craft_cells)
@@ -7170,6 +7267,8 @@ func _direct_craft_plan(item:int)->Dictionary:
 	match item:
 		HAY_BLOCK:return {"needs":{ITEM_WHEAT:9},"amount":1}
 		ITEM_BREAD:return {"needs":{ITEM_WHEAT:3},"amount":1}
+		ITEM_WOOD_BOWL:return {"needs":{PLANKS:3},"amount":1}
+		ITEM_VEGETABLE_STEW:return {"needs":{ITEM_WOOD_BOWL:1,ITEM_CARROT:1,ITEM_POTATO:1},"amount":1}
 		SAND:return {"needs":{STONE:1},"amount":2}
 		PLANKS:return {"needs":{WOOD:1},"amount":4}
 		ITEM_STICK:return {"needs":{PLANKS:2},"amount":4}
@@ -7196,9 +7295,9 @@ func _direct_craft_plan(item:int)->Dictionary:
 	if item in GEAR_ITEMS or item==ITEM_ARROW:
 		return {"needs":recipe_ingredients(gear_pattern(item)),"amount":4 if item==ITEM_ARROW else 1}
 	if item in NEW_TOOLS:
-		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
+		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
 		var handle_count:=1 if item==ITEM_STONE_SWORD else 2
-		var material_kind:=STONE if item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else PLANKS
+		var material_kind:=ITEM_IRON_INGOT if item==ITEM_IRON_PICK else (STONE if item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD] else PLANKS)
 		return {"needs":{material_kind:material_count,ITEM_STICK:handle_count},"amount":1}
 	return {}
 
@@ -7209,6 +7308,14 @@ func craft_recipe(item: int) -> bool:
 	if item==HAY_BLOCK and craft_at_bench and stock(ITEM_WHEAT)>=9:
 		change_stock(ITEM_WHEAT,-9)
 		change_stock(HAY_BLOCK,1)
+		amount=1
+	elif item==ITEM_WOOD_BOWL and craft_at_bench:
+		change_stock(PLANKS,-3)
+		change_stock(ITEM_WOOD_BOWL,1)
+		amount=1
+	elif item==ITEM_VEGETABLE_STEW:
+		for kind:int in [ITEM_WOOD_BOWL,ITEM_CARROT,ITEM_POTATO]:change_stock(kind,-1)
+		change_stock(ITEM_VEGETABLE_STEW,1)
 		amount=1
 	elif item==ITEM_BREAD and craft_at_bench and stock(ITEM_WHEAT)>=3:
 		change_stock(ITEM_WHEAT,-3)
@@ -7286,10 +7393,10 @@ func craft_recipe(item: int) -> bool:
 			grant_tool(item,tool_max(item))
 			amount=1
 	elif item in NEW_TOOLS and craft_at_bench and item not in GEAR_ITEMS:
-		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
+		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
 		var handle_count:=1 if item==ITEM_STONE_SWORD else 2
 		var stone:=item in [ITEM_STONE_PICK,ITEM_STONE_AXE,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD]
-		var material_kind:=STONE if stone else PLANKS
+		var material_kind:=ITEM_IRON_INGOT if item==ITEM_IRON_PICK else (STONE if stone else PLANKS)
 		if stock(material_kind)<material_count or stick_count<handle_count: return false
 		change_stock(material_kind,-material_count)
 		stick_count-=handle_count
@@ -7415,7 +7522,7 @@ func _assign_inventory_item(item: int) -> void:
 	refresh_inventory()
 
 func assign_slot(slot: int,item: int) -> bool:
-	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE] or stock(item)<=0: return false
+	if slot<1 or slot>6 or item not in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS or stock(item)<=0: return false
 	var index:=slot_items.find(item)
 	if index>=0 and index!=slot-1: slot_items[index]=slot_items[slot-1]
 	slot_items[slot-1]=item
@@ -7731,6 +7838,9 @@ func _input(event: InputEvent) -> void:
 	if lan_disconnected:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE: get_viewport().set_input_as_handled()
 		return
+	if sleep_input(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _hotbar_clear_input(event) or _recipe_book_max_input(event) or _hotbar_shortcut_input(event) or _craft_gesture_input(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -7751,6 +7861,7 @@ func _input(event: InputEvent) -> void:
 func set_menu(open: bool) -> void:
 	if lan_disconnected: return
 	if open:
+		if sleep_phase in [1,2,3,4]: cancel_sleep_presentation()
 		_reset_craft_gesture()
 		cancel_mining()
 	if is_instance_valid(lan_menu) and lan_menu.visible: close_lan_menu()
@@ -7898,6 +8009,12 @@ func lan_apply_inventory(rows: Array) -> void:
 		if active_storage_kind in [CHEST,FURNACE]: refresh_storage_panel()
 		else: refresh_inventory()
 
+func lan_apply_wolf_armor(rows:Array)->void:
+	if not WOLF.valid(rows):return
+	worn_armor=WOLF.as_dict(rows)
+	hud_update()
+	if inventory_open:refresh_inventory()
+
 func lan_restore_profile(record: Dictionary) -> void:
 	lan_sleeping=false
 	clear_sleep_presentation()
@@ -7928,6 +8045,7 @@ func lan_restore_profile(record: Dictionary) -> void:
 	selected=clampi(int(record["selected"]),1,6)
 	lan_apply_tools(record.get("tools",[]))
 	lan_apply_inventory(record["inventory"])
+	lan_apply_wolf_armor(record.get("wolf_armor",[]))
 	update_health()
 
 func lan_craft_result(ok: bool,kind: int,amount: int) -> void:
@@ -7960,6 +8078,8 @@ func lan_survival_event(hp: int,amount: int,dead: bool,spawn: Vector3,reason: St
 		if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 		hit_text="%s: %d" % [reason,amount]
 	elif reason=="Alimento": hit_text="LAN: alimento recuperou fome."
+	elif reason=="Ensopado":hit_text="Comeu o ensopado; gamela devolvida."
+	elif reason=="Gamela sem espaço":hit_text="Sem espaço para guardar a gamela. Libere um espaço."
 	elif reason=="Regeneração": hit_text="Vida se recuperando."
 	if dead:
 		lan_crouching=false
@@ -8164,7 +8284,7 @@ func save_lab() -> bool:
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p],int(crop_kinds.get(p,ITEM_SEED))])
 	var signs:Array=[]
 	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
-	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"wolf_hide_count":wolf_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
@@ -8203,11 +8323,12 @@ func load_lab(force_headless: bool=false) -> void:
 			saved_player_yaw=float(pose[3]) if is_finite(float(pose[3])) else 0.0
 			saved_player_pitch=clampf(float(pose[4]),-1.52,1.52) if is_finite(float(pose[4])) else 0.0
 	arrow_count=maxi(0,int(data.get("arrow_count",0)))
+	worn_armor.clear()
 	var saved_armor: Variant=data.get("worn_armor",{})
 	if saved_armor is Dictionary:
 		for key in saved_armor:
 			var kind:=int(key)
-			if kind in ARMOR_ITEMS and int(saved_armor[key])>0: worn_armor[kind]=clampi(int(saved_armor[key]),1,tool_max(kind))
+			if kind in ALL_ARMOR_ITEMS and int(saved_armor[key])>0: worn_armor[kind]=clampi(int(saved_armor[key]),1,tool_max(kind))
 	var saved_tools: Variant=data.get("tool_durability",{})
 	if saved_tools is Dictionary:
 		for key in saved_tools:
@@ -8293,6 +8414,7 @@ func load_lab(force_headless: bool=false) -> void:
 	seed_count=maxi(0,int(data.get("seed_count",0)))
 	carrot_count=maxi(0,int(data.get("carrot_count",0)))
 	rabbit_hide_count=clampi(int(data.get("rabbit_hide_count",0)),0,LAN_SESSION.STORE.MAX_STOCK)
+	wolf_hide_count=clampi(int(data.get("wolf_hide_count",0)),0,LAN_SESSION.STORE.MAX_STOCK)
 	var saved_farm: Variant=data.get("farm_stock",{})
 	if saved_farm is Dictionary:
 		for kind: int in NEW_FARM_ITEMS: farm_stock[kind]=maxi(0,int(saved_farm.get(str(kind),saved_farm.get(kind,0))))
@@ -8329,9 +8451,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
-			if not TORCH_RULES.whole(saved_slots[i],0,ITEM_RABBIT_HIDE): continue
+			if not TORCH_RULES.whole(saved_slots[i],0,74): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE]: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS: slot_items[i]=kind
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
@@ -8352,7 +8474,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -8401,7 +8523,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.89"
+	get_window().title = "Reino Goblin 0.1.90"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -8526,6 +8648,7 @@ void fragment() {
 	sleep_overlay=ColorRect.new()
 	sleep_overlay.name="SleepView"
 	sleep_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	sleep_overlay.z_index=100
 	canvas.add_child(sleep_overlay)
 	sleep_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	sleep_overlay.color=Color(0,0,0,0)
@@ -8897,6 +9020,13 @@ func drop_rabbit_hide(pos: Vector3) -> bool:
 	if lan_mode:
 		return is_instance_valid(lan) and lan.hosting and lan.spawn_rabbit_hide(cell)
 	drop_mined(cell,ITEM_RABBIT_HIDE)
+	return true
+
+func drop_wolf_hide(pos:Vector3)->bool:
+	if not pos.is_finite():return false
+	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+	if lan_mode:return is_instance_valid(lan) and lan.hosting and lan.spawn_wolf_hide(cell)
+	drop_mined(cell,ITEM_WOLF_HIDE)
 	return true
 
 func drop_goblin_club(roll: float) -> bool:
@@ -9796,6 +9926,8 @@ func _render_daylight(exposure: float) -> void:
 	# Existing warm local OmniLights are independent of this sky exposure.
 
 func advance_daylight(dt: float) -> void:
+	if not lan_mode and sleep_phase in [1,2,3,4]: return
+	if lan_mode and is_instance_valid(lan) and lan.hosting and lan.sleep_round_active(): return
 	day_clock=fposmod(day_clock+dt,DAY_SECONDS+NIGHT_SECONDS)
 
 # Sample geometry only at the old 4 Hz rate, even on LAN. Interpolate the
@@ -9828,16 +9960,66 @@ func day_label() -> String:
 	minutes=posmod(minutes,1440)
 	return "%s %02d:%02d" % [label,floori(float(minutes)/60.0),minutes%60]
 
-# Presentation runs on rendered frames, independently of simulation pauses.
-# Sleeping targets the zenith; wake immediately restores the canonical aim
-# (so the first gameplay click is correct) while the veil fades away smoothly.
+# Presentation runs on rendered frames. The canonical aim and collision body
+# remain unchanged; the entire frame is black before the clock changes.
 func set_lan_sleeping(value:bool) -> void:
 	lan_sleeping=value
-	if not value and is_instance_valid(camera): camera.rotation.x=look_pitch
+	if value:
+		if sleep_phase==0 or sleep_phase==5: begin_sleep_presentation()
+	elif sleep_phase!=0 and sleep_phase!=5: begin_sleep_wake(false)
+
+func begin_sleep_presentation() -> void:
+	sleep_phase=1
+	sleep_elapsed=0.0
+	sleep_visual_blend=0.0
+	sleep_alpha=0.0
+	sleep_cancel_sent=false
+	sleep_dawn_committed=false
+	sleep_round_token=0
+	cancel_mining()
+	if is_instance_valid(player): player.velocity=Vector3.ZERO
+
+func begin_sleep_fade(token:int) -> void:
+	if sleep_phase not in [1,2]: return
+	sleep_round_token=token
+	# A delayed packet may arrive before our upward animation finishes.
+	if sleep_phase==1: return
+	sleep_phase=3
+	sleep_elapsed=0.0
+
+func begin_sleep_wake(dawn:bool) -> void:
+	if sleep_phase==0 or sleep_phase==5: return
+	sleep_dawn_committed=dawn
+	sleep_wake_from=Vector2(sleep_visual_blend,sleep_alpha)
+	sleep_phase=5
+	sleep_elapsed=0.0
+	lan_sleeping=false
+
+func cancel_sleep_presentation() -> void:
+	if sleep_phase not in [1,2,3,4] or sleep_cancel_sent: return
+	sleep_cancel_sent=true
+	if lan_mode and is_instance_valid(lan):
+		lan.request_wake()
+	else:
+		begin_sleep_wake(false)
+
+func sleep_input(event:InputEvent)->bool:
+	if sleep_phase==0: return false
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ESCAPE,KEY_W,KEY_A,KEY_S,KEY_D,KEY_SPACE]:
+		cancel_sleep_presentation()
+	elif event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT]:
+		cancel_sleep_presentation()
+	# Consume all gameplay inputs until the original camera aim is restored.
+	return true
 
 func clear_sleep_presentation() -> void:
-	solo_sleep_visual_remaining=0.0
-	if sleep_visual_blend>0.0 and is_instance_valid(camera): camera.rotation.x=look_pitch
+	if sleep_phase!=0 and is_instance_valid(camera): camera.rotation.x=look_pitch
+	sleep_phase=0
+	sleep_elapsed=0.0
+	sleep_alpha=0.0
+	sleep_cancel_sent=false
+	sleep_dawn_committed=false
+	sleep_round_token=0
 	sleep_visual_blend=0.0
 	if is_instance_valid(sleep_overlay):
 		sleep_overlay.color=Color(0,0,0,0)
@@ -9846,21 +10028,50 @@ func clear_sleep_presentation() -> void:
 func _process(dt:float) -> void:
 	if not is_instance_valid(camera) or not is_instance_valid(sleep_overlay): return
 	if lan_disconnected or lan_exit_pending:
-		if sleep_visual_blend>0.0 or solo_sleep_visual_remaining>0.0: clear_sleep_presentation()
+		if sleep_phase!=0: clear_sleep_presentation()
 		return
-	if solo_sleep_visual_remaining>0.0:
-		if menu_open or inventory_open or command_open or Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_SPACE):
-			clear_sleep_presentation()
-			return
-		solo_sleep_visual_remaining=maxf(0.0,solo_sleep_visual_remaining-dt)
-	var resting:=lan_sleeping or solo_sleep_visual_remaining>.60
-	# No per-frame drawing or camera writes while the effect is inactive.
-	if not resting and sleep_visual_blend<=0.0: return
-	sleep_visual_blend=move_toward(sleep_visual_blend,1.0 if resting else 0.0,minf(dt,.1)*2.5)
-	var eased:=smoothstep(0.0,1.0,sleep_visual_blend)
-	camera.rotation.x=lerpf(look_pitch,SLEEP_VIEW_PITCH,eased) if resting else look_pitch
-	sleep_overlay.color=Color(0,0,0,SLEEP_VIEW_ALPHA*eased)
-	sleep_overlay.visible=sleep_visual_blend>0.0
+	if sleep_phase==0: return
+	if sleep_phase in [1,2,3,4] and (menu_open or inventory_open or command_open): cancel_sleep_presentation()
+	sleep_elapsed+=minf(dt,.1)
+	match sleep_phase:
+		1:
+			sleep_visual_blend=smoothstep(0.0,SLEEP_LIE_SECONDS,sleep_elapsed)
+			if sleep_elapsed>=SLEEP_LIE_SECONDS:
+				sleep_phase=2
+				sleep_elapsed=0.0
+		2:
+			if (not lan_mode and sleep_elapsed>=SLEEP_HOLD_SECONDS) or (lan_mode and sleep_round_token>0):
+				sleep_phase=3
+				sleep_elapsed=0.0
+		3:
+			sleep_alpha=smoothstep(0.0,SLEEP_FADE_SECONDS,sleep_elapsed)
+			if sleep_elapsed>=SLEEP_FADE_SECONDS:
+				sleep_phase=4
+				sleep_elapsed=0.0
+		4:
+			# One rendered frame at full black precedes the authoritative dawn.
+			if not sleep_cancel_sent and sleep_elapsed>=.10:
+				if lan_mode:
+					if sleep_round_token>0:
+						lan.sleep_black_ready(sleep_round_token)
+						sleep_round_token=0
+				else:
+					if bed_safe_position(bed_respawn).is_finite():
+						day_clock=0.0
+						apply_daylight()
+						hit_text="Você descansou. Amanheceu!"
+						begin_sleep_wake(true)
+					else: begin_sleep_wake(false)
+		5:
+			var t:=smoothstep(0.0,SLEEP_WAKE_SECONDS,sleep_elapsed)
+			sleep_visual_blend=lerpf(sleep_wake_from.x,0.0,t)
+			sleep_alpha=lerpf(sleep_wake_from.y,0.0,t)
+			if sleep_elapsed>=SLEEP_WAKE_SECONDS:
+				clear_sleep_presentation()
+				return
+	camera.rotation.x=lerpf(look_pitch,SLEEP_VIEW_PITCH,sleep_visual_blend)
+	sleep_overlay.color=Color(0,0,0,sleep_alpha)
+	sleep_overlay.visible=sleep_alpha>0.0
 
 func _physics_process(dt: float) -> void:
 	advance_cave_light(dt)
@@ -9887,14 +10098,10 @@ func _physics_process(dt: float) -> void:
 		hud_update()
 		return
 	advance_daylight(dt)
-	if lan_mode and lan_sleeping and is_instance_valid(lan):
-		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_SPACE):
-			lan.request_wake()
-			set_lan_sleeping(false)
-		else:
-			player.velocity=Vector3.ZERO
-			hud_update()
-			return
+	if sleep_phase!=0:
+		player.velocity=Vector3.ZERO
+		hud_update()
+		return
 	var move := Vector3.ZERO
 	var move_forward:=not ui_blocks_input and Input.is_physical_key_pressed(KEY_W)
 	var move_back:=not ui_blocks_input and Input.is_physical_key_pressed(KEY_S)
@@ -10602,9 +10809,8 @@ func scroll_slot(slot: int, direction: int) -> int:
 # an assigned item even when its stack is empty: it is not a held item then.
 func lan_right_click(shift: bool) -> void:
 	if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")): return
-	if lan_sleeping:
-		lan.request_wake()
-		set_lan_sleeping(false)
+	if sleep_phase!=0:
+		cancel_sleep_presentation()
 		return
 	var origin:=camera.global_position
 	var query:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
@@ -10656,12 +10862,8 @@ func lan_right_click(shift: bool) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if lan_disconnected: return
-	# The solo rest animation is interruptible without consuming the input.
-	if solo_sleep_visual_remaining>0.0 and (event is InputEventMouseMotion or (event is InputEventMouseButton and event.pressed) or (event is InputEventKey and event.pressed)):
-		clear_sleep_presentation()
-	if lan_mode and lan_sleeping and event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT] and is_instance_valid(lan):
-		lan.request_wake()
-		set_lan_sleeping(false)
+	if sleep_input(event):
+		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and not event.pressed:
 		cancel_mining()
@@ -10727,6 +10929,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if lan_mode:
 			if not is_instance_valid(lan): return
 			if event.button_index==MOUSE_BUTTON_RIGHT:
+				if selected_material() in WOLF_ARMOR_ITEMS:
+					toggle_armor(selected_material())
+					return
 				lan_right_click(event.shift_pressed or Input.is_physical_key_pressed(KEY_SHIFT))
 				return
 			var start:=camera.global_position
@@ -10764,7 +10969,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			cancel_mining()
 			launch_bow(camera.global_position,-camera.global_transform.basis.z)
 			return
-		if event.button_index==MOUSE_BUTTON_RIGHT and gear_selected in ARMOR_ITEMS:
+		if event.button_index==MOUSE_BUTTON_RIGHT and gear_selected in ALL_ARMOR_ITEMS:
 			toggle_armor(gear_selected)
 			return
 		if event.button_index==MOUSE_BUTTON_RIGHT and gear_selected==ITEM_SHIELD and stock(ITEM_SHIELD)>0: return
@@ -10837,7 +11042,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.89 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.90 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -10855,7 +11060,7 @@ func hud_update() -> void:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())
 			if not biome_save_compatible: hud.text+="\nSave de biomas incompatível: gravação bloqueada."
 	if not lan_mode and not solo_save_notice.is_empty(): hud.text+="\n"+solo_save_notice
-	if not lan_mode and armor_protection()>0: hud.text+="\nArmadura: %d%% de proteção" % armor_protection()
+	if armor_protection()>0: hud.text+="\nArmadura: %d%% de proteção" % armor_protection()
 	if not lan_mode and selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
 	if not lan_mode and selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [club_durability[0],CLUB_MAX_DURABILITY]

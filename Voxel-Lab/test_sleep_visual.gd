@@ -31,15 +31,15 @@ func animate(n:int)->void:
 func sleeping_view(label:String)->void:
 	var pose_before:Vector3=game.player.position
 	animate(1)
-	check(game.sleep_overlay.visible and game.sleep_overlay.color.a>0.0 and game.sleep_overlay.color.a<.72,label+" gradual veil")
+	check(not game.sleep_overlay.visible and game.sleep_overlay.color.a==0.0,label+" clear while lying down")
 	check(game.camera.rotation.x>PITCH and game.camera.rotation.x<1.52,label+" gradual upward view")
-	animate(4)
-	check(is_equal_approx(game.camera.rotation.x,1.52) and is_equal_approx(game.sleep_overlay.color.a,.72),label+" upward and partially dark")
+	animate(5)
+	check(is_equal_approx(game.camera.rotation.x,1.52) and is_zero_approx(game.sleep_overlay.color.a),label+" upward and holding")
 	check(is_equal_approx(game.look_pitch,PITCH) and is_equal_approx(game.player.rotation.y,YAW) and game.player.position==pose_before,label+" canonical aim/body unchanged")
-	check(game.sleep_overlay.mouse_filter==Control.MOUSE_FILTER_IGNORE and game.sleep_overlay.get_index()<game.hud.get_index(),label+" no UI/input obstruction")
+	check(game.sleep_overlay.mouse_filter==Control.MOUSE_FILTER_IGNORE and game.sleep_overlay.z_index>game.hud.z_index,label+" whole frame black, no UI/input obstruction")
 	check(game.sleep_overlay.get_parent().get_children().filter(func(n):return n.name=="SleepView").size()==1,label+" one overlay")
 func awake_view(label:String)->void:
-	animate(5)
+	animate(10)
 	check(not game.sleep_overlay.visible and is_zero_approx(game.sleep_overlay.color.a) and is_zero_approx(game.sleep_visual_blend),label+" veil cleared")
 	check(is_equal_approx(game.camera.rotation.x,PITCH) and is_equal_approx(game.player.rotation.y,YAW),label+" original look restored")
 func prepare_floor(p:Vector3i)->void:
@@ -69,20 +69,40 @@ func run()->void:
 		game.day_clock=300
 		check(game.set_bed_spawn(BASE) and game.day_clock==300 and not game.sleep_overlay.visible,"daytime checkpoint has no sleep veil")
 		game.day_clock=1300
-		check(game.set_bed_spawn(BASE) and game.day_clock==0.0 and not game.lan_sleeping,"solo dawn remains immediate")
+		check(game.set_bed_spawn(BASE) and game.day_clock==1300 and not game.lan_sleeping,"solo dawn waits")
 		sleeping_view("solo night")
-		animate(13)
+		animate(15)
+		check(game.day_clock==1300 and game.sleep_phase==3,"hold finishes before gradual fade")
+		animate(3)
+		check(game.sleep_overlay.color.a>0.0 and game.sleep_overlay.color.a<1.0 and game.day_clock==1300,"gradual fade still at night")
+		animate(6)
+		check(game.sleep_phase==4 and game.sleep_overlay.color.a==1.0 and game.day_clock==1300,"fully black still at night")
+		animate(1)
+		check(game.day_clock==0.0 and game.sleep_phase==5 and game.sleep_overlay.color.a==1.0,"dawn only while black")
+		animate(3)
+		check(game.camera.rotation.x>PITCH and game.camera.rotation.x<1.52 and game.sleep_overlay.color.a>0.0 and game.sleep_overlay.color.a<1.0,"smooth wake from black")
 		awake_view("solo recovered")
 		game.day_clock=1300
 		check(game.set_bed_spawn(BASE),"solo rest again")
 		animate(2)
 		var click:=InputEventKey.new()
 		click.pressed=true
-		click.keycode=KEY_E
+		click.keycode=KEY_ESCAPE
 		game._unhandled_input(click)
-		check(game.inventory_open,"solo input still opens menu")
+		check(not game.inventory_open and game.day_clock==1300,"cancel key consumed and night preserved")
 		awake_view("solo cancelled")
 		game.set_inventory(false)
+		game.day_clock=1300
+		game.set_bed_spawn(BASE)
+		animate(24)
+		check(game.sleep_phase==3 and game.sleep_overlay.color.a>0.0,"solo mid fade")
+		var pos_before:Vector3=game.player.position
+		game.player.velocity=Vector3(4,0,2)
+		game._physics_process(.1)
+		check(game.player.position==pos_before and game.player.velocity==Vector3.ZERO,"sleep blocks movement")
+		game._unhandled_input(click)
+		check(game.sleep_phase==5 and game.day_clock==1300,"mid fade cancel preserves night")
+		awake_view("solo interrupted fade")
 		game.day_clock=1300
 		game.set_bed_spawn(BASE)
 		animate(2)
@@ -93,6 +113,7 @@ func run()->void:
 		quit(0 if errors==0 else 1)
 		return
 	var lan:Node=game.lan
+	game.set_process(true)
 	var host:=args[0]=="--lan-host"
 	if host:
 		if not check(await until(func(): return lan.ready_for_play and lan.participants.size()==2),"actual two peers"): quit(1); return
@@ -131,7 +152,10 @@ func run()->void:
 		mark("guest-sleep-again")
 		if not check(await until(func():return seen("guest-second-sleep")),"guest waits again"): quit(1);return
 		lan.request_bed(BASE)
-		check(game.day_clock==0.0 and lan.sleep_votes.is_empty() and not game.lan_sleeping,"unanimity remains immediate")
+		check(game.day_clock>=1200 and lan.sleep_votes.size()==2 and game.lan_sleeping,"unanimity waits for presentation")
+		check(await until(func():return game.sleep_phase==3),"host eventually fades")
+		check(game.day_clock>=1200,"host fades while night")
+		check(await until(func():return game.sleep_phase==5 and game.day_clock<1200),"host dawn after fade")
 		awake_view("host dawn")
 		if not check(await until(func():return seen("guest-dawn")),"guest dawn view cleared"):quit(1);return
 		game.day_clock=1300
@@ -158,6 +182,8 @@ func run()->void:
 		check(await until(func():return game.lan_sleeping),"guest second sleep")
 		sleeping_view("guest second wait")
 		mark("guest-second-sleep")
+		check(await until(func():return game.sleep_phase==3),"guest fades with host")
+		check(game.day_clock>=1200,"guest fades while night")
 		check(await until(func():return not game.lan_sleeping and game.day_clock<1200),"guest dawn from host consensus")
 		awake_view("guest morning")
 		mark("guest-dawn")
@@ -171,3 +197,4 @@ func run()->void:
 		check(game.lan_disconnected and not game.lan_sleeping and game.menu_open,"disconnect lobby unobstructed")
 	print("SLEEP VISUAL LAN ",("host" if host else "guest")," errors=",errors)
 	quit(0 if errors==0 else 1)
+
