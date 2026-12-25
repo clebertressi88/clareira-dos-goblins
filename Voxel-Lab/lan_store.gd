@@ -245,7 +245,7 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,1,65) or int(slot) not in ITEMS: return false
+		if not whole(slot,0,65) or (int(slot)!=0 and int(slot) not in ITEMS): return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
