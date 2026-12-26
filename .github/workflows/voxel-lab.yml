@@ -312,6 +312,12 @@ jobs:
           if ($ironArmor -notmatch 'IRON ARMOR ERRORS 0') { throw 'Armadura de ferro LAN, desgaste e persistencia falharam.' }
           $inventoryLayout = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_layout_equipment.gd' (Join-Path $testRoot 'inventory-layout-equipment')
           if ($inventoryLayout -notmatch 'INVENTORY LAYOUT ERRORS 0') { throw 'Layout, interacao de armadura e fonte exata falharam.' }
+          $protectionHud = Run-Godot '--headless --path Voxel-Lab --script res://test_protection_hud.gd' (Join-Path $testRoot 'protection-hud')
+          if ($protectionHud -notmatch 'PROTECTION HUD ERRORS 0') { throw 'Indicador percentual de armadura e dano real falhou.' }
+          $nonStackable = Run-Godot '--headless --path Voxel-Lab --script res://test_nonstackable_items.gd' (Join-Path $testRoot 'nonstackable-items')
+          if ($nonStackable -notmatch 'NONSTACKABLE ERRORS 0') { throw 'Ferramentas e armaduras individuais, descarte e migracao de pilhas falharam.' }
+          $handWall = Run-Godot '--headless --path Voxel-Lab --script res://test_hand_wall.gd' (Join-Path $testRoot 'hand-wall')
+          if ($handWall -notmatch 'HAND WALL ERRORS 0') { throw 'Mao e ferramenta perto de parede, colisoes parciais e LAN falharam.' }
           $saplingClock = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_sapling_clock.gd' (Join-Path $testRoot 'lan-sapling-clock')
           if ($saplingClock -notmatch 'SAPLING CLOCK OK') { throw 'Relogio real de mudas LAN falhou.' }
           $villageRoofs = Run-Godot '--headless --path Voxel-Lab --script res://test_village_roofs.gd' (Join-Path $testRoot 'village-roofs')
