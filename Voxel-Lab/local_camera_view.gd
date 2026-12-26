@@ -126,7 +126,7 @@ func _refresh_body(dt:float)->void:
 		body.mesh=model_source._avatar_mesh(slot,armor)
 		mesh_slot=slot
 		mesh_mask=armor
-	var kind:int=game.selected_material()
+	var kind:int=game.creative_held_kind()
 	if kind!=item_kind:
 		game.configure_held_visual(held,kind,true)
 		item_kind=kind
