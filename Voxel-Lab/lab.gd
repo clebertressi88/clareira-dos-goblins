@@ -644,6 +644,9 @@ var session_boot_args:=PackedStringArray()
 var update_label: Label
 var install_button: Button
 var updater: Node
+@export var startup_front_menu:=false
+var front_menu_only:=false
+var scene_switch_pending:=false
 var menu_open := false
 var saved_player_position := Vector3.INF
 var saved_player_yaw := 0.0
@@ -5679,6 +5682,101 @@ func advance_game_sfx(dt:float)->void:
 		elif biome in [2,3,4]:
 			play_game_sfx("wind",feet+Vector3(3,1,2))
 
+# The front menu shares the established world/LAN selectors, but deliberately
+# never builds a player, terrain, inventory meshes, or simulation.
+func make_front_menu()->void:
+	var canvas:=CanvasLayer.new()
+	add_child(canvas)
+	var root:=Control.new()
+	canvas.add_child(root)
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var background:=ColorRect.new()
+	background.color=Color("#263f36")
+	background.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	root.add_child(background)
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	pause_panel=PanelContainer.new()
+	root.add_child(pause_panel)
+	MENU_STYLE.panel(pause_panel)
+	var box:=VBoxContainer.new()
+	box.add_theme_constant_override("separation",9)
+	pause_panel.add_child(box)
+	var title:=Label.new()
+	title.text="Reino Goblin "+str(ProjectSettings.get_setting("application/config/version",""))
+	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	MENU_STYLE.label(title,true)
+	box.add_child(title)
+	var intro:=Label.new()
+	intro.text="Escolha como jogar"
+	intro.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	MENU_STYLE.label(intro)
+	box.add_child(intro)
+	var grid:=GridContainer.new()
+	grid.columns=2
+	grid.add_theme_constant_override("h_separation",10)
+	grid.add_theme_constant_override("v_separation",8)
+	box.add_child(grid)
+	resume_menu_button=menu_button(grid,"Jogar sozinho","world",show_world_menu)
+	menu_button(grid,"Hospedar LAN","host",show_lan_menu.bind(true))
+	menu_button(grid,"Entrar LAN","join",show_lan_menu.bind(false))
+	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
+	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
+	performance_logger.ensure_identity()
+	_update_performance_button()
+	menu_button(grid,"Arquivos de diagnóstico","gear",_open_performance_folder)
+	make_view_distance_option(box)
+	make_sfx_volume_option(box)
+	var name_row:=HBoxContainer.new()
+	var name_label:=Label.new()
+	name_label.text="Seu nome"
+	MENU_STYLE.label(name_label)
+	name_row.add_child(name_label)
+	player_name_entry=LineEdit.new()
+	player_name_entry.name="PlayerName"
+	player_name_entry.placeholder_text="Ex.: Cleber, Davi"
+	player_name_entry.max_length=16
+	player_name_entry.text=load_player_name()
+	player_name_entry.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	name_row.add_child(player_name_entry)
+	player_name_entry.text_submitted.connect(func(_value:String):_save_name_from_menu())
+	var name_save:=Button.new()
+	name_save.text="Salvar"
+	name_save.pressed.connect(_save_name_from_menu)
+	name_row.add_child(name_save)
+	box.add_child(name_row)
+	player_name_status=Label.new()
+	player_name_status.text="O nome aparece para os outros jogadores."
+	MENU_STYLE.label(player_name_status)
+	box.add_child(player_name_status)
+	install_button=menu_button(box,"Instalar atualização","download",func():updater.call("download_and_install"))
+	install_button.disabled=true
+	update_label=Label.new()
+	update_label.custom_minimum_size.x=380
+	update_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	MENU_STYLE.label(update_label)
+	box.add_child(update_label)
+	menu_button(box,"Fechar jogo","exit",_save_and_quit)
+	make_world_menu(root)
+	make_lan_menu(root)
+	get_viewport().size_changed.connect(fit_game_menus)
+	fit_game_menus.call_deferred()
+	resume_menu_button.grab_focus()
+
+func start_front_menu()->void:
+	front_menu_only=true
+	terrain_generation=0
+	menu_open=true
+	set_physics_process(false)
+	get_tree().auto_accept_quit=false
+	get_window().title="Reino Goblin "+str(ProjectSettings.get_setting("application/config/version",""))
+	Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+	make_front_menu()
+	updater=UPDATER.new()
+	add_child(updater)
+	updater.connect("status_changed",on_update_state)
+	updater.connect("install_ready",install_update)
+	on_update_state(updater.get_state())
+
 func make_menu(canvas: CanvasLayer) -> void:
 	var root := Control.new()
 	canvas.add_child(root)
@@ -5707,7 +5805,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.109"
+	title.text="Reino Goblin 0.1.110"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5739,12 +5837,11 @@ func make_menu(canvas: CanvasLayer) -> void:
 		menu_button(grid,"Criar LAN","host",show_lan_menu.bind(true))
 		menu_button(grid,"Entrar LAN","join",show_lan_menu.bind(false))
 	else:
-		menu_button(grid,"Voltar ao solo","back",func():call_deferred("leave_lan_session",true))
 		lan_rules_button=menu_button(grid,"Regras da partida","gear",show_lan_rules)
 		lan_rules_button.hide()
 	menu_button(grid,"Local seguro","home",recover_player)
 	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
-	menu_button(grid,"Salvar e sair","exit",_save_and_quit)
+	menu_button(grid,"Salvar e voltar ao menu","exit",_save_to_main_menu)
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
 	performance_logger.ensure_identity()
 	_update_performance_button()
@@ -6028,15 +6125,22 @@ func make_world_menu(root:Control)->void:
 	info.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(info)
 	box.add_child(info)
-	world_new_title=world_title_field(box,"Nome do novo mundo (opcional)")
+	if front_menu_only:
+		var name_hint:=Label.new()
+		name_hint.text="Nome do mundo novo (antes de jogar)"
+		MENU_STYLE.label(name_hint)
+		box.add_child(name_hint)
+	world_new_title=world_title_field(box,"Ex.: Casa do Davi (opcional)" if front_menu_only else "Nome do novo mundo (opcional)")
 	var row:=HBoxContainer.new()
 	box.add_child(row)
 	world_seed_input=seed_field(row)
 	menu_button(row,"Sortear","dice",func():world_seed_input.text=str(SEEDS.random_unused(false,SEEDS.NEW_PROFILE)))
-	menu_button(box,"Criar novo mundo","new",func():
+	menu_button(box,"Jogar · criar novo mundo" if front_menu_only else "Criar novo mundo","new",func():
 		var raw:=world_seed_input.text.strip_edges()
 		var seed:=SEEDS.random_unused(false,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
-		world_status.text=open_seeded_world(seed,false,SEEDS.NEW_PROFILE,world_new_title.text))
+		var new_title:=world_new_title.text
+		if front_menu_only and WORLD_NAMES.clean(new_title).is_empty():new_title="Mundo "+str(seed)
+		world_status.text=open_seeded_world(seed,false,SEEDS.NEW_PROFILE,new_title))
 	var sep:=HSeparator.new()
 	box.add_child(sep)
 	var saved_label:=Label.new()
@@ -6048,7 +6152,7 @@ func make_world_menu(root:Control)->void:
 	world_list.fit_to_longest_item=false
 	world_list.add_theme_font_size_override("font_size",18)
 	box.add_child(world_list)
-	world_continue_button=menu_button(box,"Continuar mundo salvo","play",continue_selected_world)
+	world_continue_button=menu_button(box,"Jogar · mundo salvo" if front_menu_only else "Continuar mundo salvo","play",continue_selected_world)
 	var rename_row:=HBoxContainer.new()
 	box.add_child(rename_row)
 	world_saved_title=world_title_field(rename_row,"Editar nome do mundo salvo")
@@ -6109,13 +6213,13 @@ func continue_selected_world()->void:
 func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE,new_world_title:String="")->String:
 	if profile not in [5,6,7,8,9,10]:return "Perfil de terreno inválido."
 	if not SEEDS.valid(seed):return "Digite uma semente de 1 a 2147483647 ou use Sortear."
-	if terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
+	if not front_menu_only and terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
 	var found:=SEEDS.exists(SEEDS.path_for(seed,false,profile))
 	if continuing and not found:return "Não encontrei um save para essa semente."
 	if continuing and not bool(SOLO_STORE.recover(SEEDS.path_for(seed,false,profile),true,profile,seed).get("ok",false)):return "Save inválido; os arquivos foram preservados."
 	if not continuing and found:return "Já existe um mundo com essa semente. Use Continuar."
 	if lan_mode:return "Saia da LAN antes de abrir outro mundo."
-	if not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
+	if not front_menu_only and not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
 	if not continuing and not WORLD_NAMES.write_name(SEEDS.path_for(seed,false,profile),new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(PackedStringArray([SEEDS.solo_arg(profile),str(seed)]))
 
@@ -6124,15 +6228,18 @@ func switch_scene_args(args:PackedStringArray)->String:
 	# including chunks, maps and menus, before instantiating the new scene.
 	# Keep the application window/process and OS command-line unchanged.
 	if get_tree().current_scene!=self:return "Abra o jogo normal para trocar de mundo."
+	if scene_switch_pending:return "Já estamos abrindo o menu ou mundo."
 	if update_in_progress():return "Aguarde a atualização antes de trocar de mundo."
 	if lan_mode and lan_disconnected and multiplayer.multiplayer_peer!=null:
 		multiplayer.multiplayer_peer.close()
 		multiplayer.multiplayer_peer=OfflineMultiplayerPeer.new()
 	var window:=get_tree().root
 	window.set_meta(BOOT_ARGS_META,args)
-	var error:=get_tree().change_scene_to_file("res://lab.tscn")
+	scene_switch_pending=true
+	var error:=get_tree().change_scene_to_file("res://startup_menu.tscn" if "--main-menu" in args else "res://lab.tscn")
 	if error!=OK:
 		window.remove_meta(BOOT_ARGS_META)
+		scene_switch_pending=false
 		return "Não foi possível abrir o mundo: "+error_string(error)
 	return ""
 
@@ -6199,7 +6306,7 @@ func make_lan_menu(root: Control) -> void:
 	lan_pvp_option.text="Permitir combate entre jogadores (PvP)"
 	lan_host_options.add_child(lan_pvp_option)
 	lan_start_button=Button.new()
-	lan_start_button.text="Abrir para LAN"
+	lan_start_button.text="Jogar · hospedar LAN" if front_menu_only else "Abrir para LAN"
 	MENU_STYLE.button(lan_start_button,"host")
 	lan_start_button.pressed.connect(start_lan_from_menu)
 	lan_host_options.add_child(lan_start_button)
@@ -6242,10 +6349,10 @@ func make_lan_menu(root: Control) -> void:
 	lan_menu_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(lan_menu_status)
 	var back:=Button.new()
-	back.text="Fechar jogo" if lan_disconnected else "Voltar ao menu"
+	back.text="Voltar ao menu"
 	MENU_STYLE.button(back,"back",44)
 	back.pressed.connect(func():
-		if lan_disconnected: get_tree().quit()
+		if lan_disconnected: call_deferred("leave_lan_session",true,true)
 		else: close_lan_menu())
 	box.add_child(back)
 	lan_menu.hide()
@@ -6341,6 +6448,7 @@ func start_lan_from_menu() -> void:
 			if not SEEDS.valid(seed):
 				lan_menu_status.text="Digite uma semente de 1 a 2147483647 ou use Sortear."
 				return
+			if front_menu_only and WORLD_NAMES.clean(str(new_name)).is_empty():new_name="Mundo LAN "+str(seed)
 			if SEEDS.exists(SEEDS.path_for(seed,true,profile)):
 				lan_menu_status.text="Já existe um mundo com essa semente. Escolha Continuar."
 				return
@@ -9711,12 +9819,12 @@ func world_command(parts:PackedStringArray)->String:
 	var choice:=parts[1].to_lower()
 	var want_biomes:=choice=="biomas"
 	var want_cavernas:=choice=="cavernas"
-	if terrain_generation not in [5,6,7,8,9,10] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
+	if not front_menu_only and terrain_generation not in [5,6,7,8,9,10] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
 	# Legacy commands remain for existing save compatibility; no new separate worlds.
 	var target:=BIOMES_SAVE_PATH if want_biomes else (CAVERN_V2_SAVE_PATH if want_cavernas else SAVE_PATH)
 	if not SEEDS.exists(target):return "Não há um mundo antigo salvo nessa modalidade."
 	if not bool(SOLO_STORE.recover(target,want_biomes,2 if want_cavernas else 1).get("ok",false)):return "Save antigo inválido; os arquivos foram preservados."
-	if not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
+	if not front_menu_only and not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
 	return switch_scene_args(PackedStringArray(["--biomas" if want_biomes else ("--cavernas-v2" if want_cavernas else "--classico")]))
 
 func time_command(night: bool) -> String:
@@ -9803,7 +9911,7 @@ func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 	if action=="sair":
 		if not lan_mode:return "Você já está no modo solo."
 		if parts.size()!=2:return help
-		call_deferred("leave_lan_session",true)
+		call_deferred("leave_lan_session",true,true)
 		return ""
 	if lan_mode and (not lan_disconnected or action!="join"):return "Use /lan sair antes de abrir outra sessão."
 	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy","join"] or parts.size()<3 or parts.size()>(5 if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy"] else 4):return help
@@ -9826,7 +9934,7 @@ func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 			if parts[3].to_lower()!="pvp":return help
 			args.append("pvp")
 		else:args.append("nome="+parts[3])
-	if not lan_mode:
+	if not lan_mode and not front_menu_only:
 		if not save_lab():return "Não foi possível salvar o mundo solo."
 		get_tree().root.set_meta(RETURN_SOLO_META,current_solo_boot_args())
 	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]:
@@ -9892,6 +10000,7 @@ func _hotbar_shortcut_input(event: InputEvent) -> bool:
 	return true
 
 func _input(event: InputEvent) -> void:
+	if front_menu_only:return
 	if lan_disconnected:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE: get_viewport().set_input_as_handled()
 		return
@@ -9916,6 +10025,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func set_menu(open: bool) -> void:
+	if front_menu_only:return
 	if lan_disconnected: return
 	if open:
 		if sleep_phase in [1,2,3,4]: cancel_sleep_presentation()
@@ -9976,7 +10086,24 @@ func on_update_state(state: Dictionary) -> void:
 	install_button.disabled=str(state.get("phase",""))!="ready"
 	fit_game_menus.call_deferred()
 
+func _save_to_main_menu()->void:
+	if scene_switch_pending or lan_exit_pending:return
+	if update_in_progress():
+		update_label.text="Aguarde a atualização antes de sair do mapa."
+		return
+	if lan_mode:
+		call_deferred("leave_lan_session",true,true)
+		return
+	if not save_lab():
+		update_label.text="Não foi possível salvar. Os arquivos anteriores foram preservados. Tente novamente."
+		return
+	var error:=switch_scene_args(PackedStringArray(["--main-menu"]))
+	if not error.is_empty():update_label.text=error
+
 func _save_and_quit() -> void:
+	if front_menu_only:
+		get_tree().quit()
+		return
 	if lan_mode:
 		call_deferred("leave_lan_session",false)
 		return
@@ -9988,7 +10115,7 @@ func _save_and_quit() -> void:
 		update_label.text="Não foi possível salvar. Os arquivos anteriores foram preservados. Tente novamente ou confirme sair sem salvar."
 		if is_instance_valid(unsaved_exit_button): unsaved_exit_button.show()
 
-func leave_lan_session(return_solo: bool) -> void:
+func leave_lan_session(return_solo: bool,return_menu:bool=false) -> void:
 	if lan_exit_pending: return
 	if return_solo and update_in_progress():
 		hit_text="Aguarde a atualização antes de trocar de mundo."
@@ -10019,7 +10146,8 @@ func leave_lan_session(return_solo: bool) -> void:
 		if multiplayer.multiplayer_peer!=null:
 			multiplayer.multiplayer_peer.close()
 			multiplayer.multiplayer_peer=OfflineMultiplayerPeer.new()
-		var args:PackedStringArray=get_tree().root.get_meta(RETURN_SOLO_META,PackedStringArray())
+		var args:PackedStringArray=PackedStringArray(["--main-menu"]) if return_menu else get_tree().root.get_meta(RETURN_SOLO_META,PackedStringArray())
+		if return_menu and get_tree().root.has_meta(RETURN_SOLO_META):get_tree().root.remove_meta(RETURN_SOLO_META)
 		var error:=switch_scene_args(args)
 		if not error.is_empty():
 			lan_exit_pending=false
@@ -10268,7 +10396,7 @@ func install_update() -> void:
 	if lan_mode:
 		updater.call("abort_install","Saia da sessão LAN antes de atualizar.")
 		return
-	if not save_lab():
+	if not front_menu_only and not save_lab():
 		updater.call("abort_install","Não foi possível salvar o laboratório. Atualização cancelada.")
 		return
 	if updater.call("launch_installer"):
@@ -10387,6 +10515,7 @@ func restored_player_position() -> Vector3:
 	return safe_spawn()
 
 func save_lab() -> bool:
+	if front_menu_only:return true
 	if not performance_logger.enabled or lan_mode:return _perf_save_lab()
 	var started:=Time.get_ticks_usec()
 	var ok:=_perf_save_lab()
@@ -10665,7 +10794,7 @@ func _notification(what: int) -> void:
 		_reset_craft_gesture()
 		cancel_mining()
 		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
-	if what==NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(player):
+	if what==NOTIFICATION_WM_CLOSE_REQUEST and (is_instance_valid(player) or front_menu_only):
 		if lan_mode: call_deferred("leave_lan_session",false)
 		else: call_deferred("_save_and_quit")
 
@@ -10682,6 +10811,12 @@ func _ready() -> void:
 	session_boot_args=lan_args.duplicate()
 	if "--perf-log" in lan_args or get_tree().root.has_meta("reino_perf_enabled"):
 		if performance_logger.start():get_tree().root.set_meta("reino_perf_enabled",true)
+	var explicit_world:=false
+	for arg:String in lan_args:
+		if arg.begins_with("--world-seed") or arg.begins_with("--lan-") or arg in ["--classico","--biomas","--biomes","--cavernas-v2"]:explicit_world=true
+	if "--main-menu" in lan_args or (startup_front_menu and not explicit_world):
+		start_front_menu()
+		return
 	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-join"]
 	var pending_guest: bool=lan_mode and lan_args[0]=="--lan-join"
 	var seeded_host:=lan_mode and lan_args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]
@@ -10696,23 +10831,10 @@ func _ready() -> void:
 			printerr("Semente inválida, nenhum mundo aberto ou salvo.")
 			get_tree().quit(2)
 			return
-	elif lan_args.is_empty() and not OS.has_feature("editor") and DisplayServer.get_name()!="headless":
-		var saved_seeds:=SEEDS.existing(false,SEEDS.NEW_PROFILE)
-		var profile:=SEEDS.NEW_PROFILE
-		if saved_seeds.is_empty() and not SEEDS.existing(false,9).is_empty():saved_seeds=SEEDS.existing(false,9);profile=9
-		if saved_seeds.is_empty() and not SEEDS.existing(false,8).is_empty():saved_seeds=SEEDS.existing(false,8);profile=8
-		if saved_seeds.is_empty() and not SEEDS.existing(false,7).is_empty():saved_seeds=SEEDS.existing(false,7);profile=7
-		if saved_seeds.is_empty() and not SEEDS.existing(false,6).is_empty():saved_seeds=SEEDS.existing(false,6);profile=6
-		if saved_seeds.is_empty() and not SEEDS.existing(false,5).is_empty():saved_seeds=SEEDS.existing(false,5);profile=5
-		# Existing legacy saves remain available; no forced migration.
-		if not saved_seeds.is_empty() or not SEEDS.exists(SAVE_PATH):
-			terrain_generation=profile
-			terrain_seed=saved_seeds[0] if not saved_seeds.is_empty() else SEEDS.random_unused(false,profile)
-			if not SEEDS.valid(terrain_seed):get_tree().quit(2);return
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.109"
+	get_window().title = "Reino Goblin 0.1.110"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -13472,6 +13594,12 @@ func lan_right_click(shift: bool) -> void:
 	elif held in LAN_SESSION.BLOCKS: lan.call("request_block",true,destination,held,placement_mount(held,hit.position,hit.normal,shift))
 
 func _unhandled_input(event: InputEvent) -> void:
+	if front_menu_only:
+		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+			if lan_menu.visible:close_lan_menu()
+			elif world_menu.visible:close_world_menu()
+			get_viewport().set_input_as_handled()
+		return
 	if lan_disconnected: return
 	if sleep_input(event):
 		get_viewport().set_input_as_handled()
@@ -13675,7 +13803,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.109 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.110 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -13755,6 +13883,7 @@ func _toggle_performance_log()->void:
 	_update_performance_button()
 
 func _performance_mode()->String:
+	if front_menu_only:return "main_menu"
 	if not lan_mode:return "solo"
 	if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")):return "connecting"
 	return "host" if bool(lan.get("hosting")) else "guest"
@@ -13771,7 +13900,7 @@ func _performance_ui()->String:
 	return "closed"
 
 func _performance_metrics()->Dictionary:
-	var peers:=1
+	var peers:=0 if front_menu_only else 1
 	if lan_mode and is_instance_valid(lan):
 		if bool(lan.get("hosting")):peers=lan.participants.size()
 		else:peers=1+lan.avatars.size()
