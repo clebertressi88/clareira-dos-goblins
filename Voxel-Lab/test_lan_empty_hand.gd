@@ -4,6 +4,7 @@ extends SceneTree
 class RecordingLan:
 	extends Node
 	var ready_for_play:=true
+	var local_mining_allowed:=true
 	var hosting:=false
 	var craft_pending:=false
 	var eats:Array=[]

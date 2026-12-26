@@ -115,8 +115,8 @@ func run()->void:
 	legacy.change_stock(3,9)
 	check(legacy.save_lab(),"save legacy seeded world")
 	var old_path:=SEEDS.path_for(SEED,false,5)
-	# Public player command starts a distinct profile6 even for identical numeric seed.
-	check(legacy.world_command(PackedStringArray(["/mundo","novo",str(SEED)]))=="","new public world command")
+	# Explicit previous profile6 opener preserves a distinct terrain even for identical numeric seed.
+	check(legacy.open_seeded_world(SEED,false,6)=="","explicit profile6 world open")
 	await scene_changed
 	var g:Node=current_scene
 	g.set_physics_process(false)

@@ -290,6 +290,41 @@ jobs:
           if ($placementGuard -notmatch 'PLACE ERRORS 0') { throw 'Protecao de colocacao falhou.' }
           $updaterTarget = Run-Godot '--headless --path Voxel-Lab --script res://test_updater_target.gd' (Join-Path $testRoot 'updater-target')
           if ($updaterTarget -notmatch 'UPDATER TARGET TEST errors=0') { throw 'Versao alvo do atualizador falhou.' }
+          $rabbits = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_breeding.gd' (Join-Path $testRoot 'rabbit-family')
+          if ($rabbits -notmatch 'RABBIT FAMILY ERRORS 0') { throw 'Familia de coelhos falhou.' }
+          $trees = Run-Godot '--headless --path Voxel-Lab --script res://test_tree_soil_profile.gd' (Join-Path $testRoot 'tree-soil-profile')
+          if ($trees -notmatch 'TREE SOIL totals.*errors=0') { throw 'Arvores e solo do perfil 7 falharam.' }
+          $glassShatter = Run-Godot '--headless --path Voxel-Lab --script res://test_glass_shatter.gd' (Join-Path $testRoot 'glass-shatter')
+          if ($glassShatter -notmatch 'GLASS SHATTER ERRORS 0') { throw 'Vidro estilhacado falhou.' }
+          $lanSwords = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_swords.gd' (Join-Path $testRoot 'lan-swords')
+          if ($lanSwords -notmatch 'LAN SWORDS TEST errors=0') { throw 'Espadas LAN falharam.' }
+          foreach ($terrain in @('v2','v3')) {
+            $meshCache = Run-Godot "--headless --path Voxel-Lab --script res://test_mesh_slice_cache.gd -- --world-seed-$terrain 324553" (Join-Path $testRoot "mesh-slice-cache-$terrain")
+            if ($meshCache -notmatch 'MESH CACHE TEST ERRORS 0') { throw "Paridade do cache de malha $terrain falhou." }
+          }
+          foreach ($phase in @('fresh','resume')) {
+            $treeReady = Join-Path $env:GITHUB_WORKSPACE "Voxel-Lab/.godot/tree-soil-ready-$phase"
+            Remove-Item -LiteralPath $treeReady -Force -ErrorAction SilentlyContinue
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_tree_soil_lan.gd -- --lan-host-seed-v3 127.0.0.1 324553 $phase" (Join-Path $testRoot 'tree-soil-lan-host')
+            $guestJob = $null
+            try {
+              $deadline = (Get-Date).AddSeconds(90)
+              while (-not (Test-Path -LiteralPath $treeReady)) {
+                if ($hostJob.Proc.HasExited) { $null = Wait-Godot $hostJob; throw 'Host perfil 7 encerrou antes de preparar o mundo.' }
+                if ((Get-Date) -ge $deadline) { throw 'Host perfil 7 nao preparou o mundo a tempo.' }
+                Start-Sleep -Milliseconds 250
+              }
+              $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_tree_soil_lan.gd -- --lan-join 127.0.0.1 nome=TreeTest $phase" (Join-Path $testRoot 'tree-soil-lan-guest')
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'TREE ROOT LAN HOST OK' -or $g -notmatch 'TREE ROOT LAN GUEST OK') { throw "Perfil 7 LAN $phase falhou." }
+              $hf = [regex]::Match($h,'TREE ROOT LAN FINGERPRINT (-?\d+) root=(.*?) soil=\d+ world=([a-f0-9]+)')
+              $gf = [regex]::Match($g,'TREE ROOT LAN FINGERPRINT (-?\d+) root=(.*?) soil=\d+ world=([a-f0-9]+)')
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value -ne $gf.Groups[1].Value -or $hf.Groups[2].Value -ne $gf.Groups[2].Value -or $hf.Groups[3].Value -ne $gf.Groups[3].Value) { throw 'Terreno, raiz ou identidade do perfil 7 divergiu.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if ($null -ne $task -and -not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_v2.gd' (Join-Path $testRoot 'test_cavern_v2')
           if ($extra -notmatch 'CAVERN V2 OK') { throw 'Falhou: test_cavern_v2.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_lan_guards.gd' (Join-Path $testRoot 'test_cavern_lan_guards')

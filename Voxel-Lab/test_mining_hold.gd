@@ -8,6 +8,8 @@ class RecordingLan:
 	var finishes: Array=[]
 	var cancels: int=0
 	var ready_for_play:=true
+	var hosting:=false
+	var local_mining_allowed:=true
 	func request_mining_begin(cell: Vector3i,tool: int) -> void: begins.append([cell,tool])
 	func request_mining_finish(cell: Vector3i,tool: int) -> void: finishes.append([cell,tool])
 	func request_mining_cancel() -> void: cancels+=1

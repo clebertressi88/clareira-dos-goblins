@@ -48,6 +48,9 @@ func dist(a:Node,b:Node)->float:
 	var delta:Vector3=a.player.position-b.player.position
 	return Vector2(delta.x,delta.z).length()
 func run()->void:
+	# Three uncapped headless viewports can starve ENet pose polling.
+	# Keep realistic rendered-frame pacing without altering runtime or reducing assertions.
+	Engine.max_fps=60
 	var solo:Node=load("res://lab.tscn").instantiate()
 	root.add_child(solo);solo.set_physics_process(false)
 	await process_frame

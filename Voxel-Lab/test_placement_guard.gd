@@ -118,10 +118,21 @@ func run()->void:
 	await create_timer(.3).timeout
 	check(a.block_at(cell)==2 and b.block_at(cell)==2 and c.block_at(cell)==2,"safe guest jump pillar accepted and replicated")
 	check(absf(b.player.position.x-2.5)<.02,"LAN pillar does not shift horizontally")
-	var neighbor:=Vector3i(3,20,1)
+	var neighbor:=Vector3i(1,20,0)
+	# Use the side of the placed pillar away from the other guest. A
+	# just-completed jump can temporarily reserve a nearby cell in the
+	# host's swept-pose safety corridor. Wait for that corridor to clear,
+	# then send exactly one ordinary placement and observe all replicas.
+	for i in range(30):
+		if not h._occupied(neighbor,jid):break
+		await create_timer(.1).timeout
+	check(not h._occupied(neighbor,jid),"ordinary adjacent cell clear after recent movement")
+	var before_neighbor:int=h.inventories[jid].get(2,0)
 	j.request_block(true,neighbor,2)
-	await create_timer(.3).timeout
-	check(a.block_at(neighbor)==2 and b.block_at(neighbor)==2 and c.block_at(neighbor)==2,"ordinary adjacent placement still works")
+	for i in range(30):
+		if a.block_at(neighbor)==2 and b.block_at(neighbor)==2 and c.block_at(neighbor)==2:break
+		await create_timer(.1).timeout
+	check(a.block_at(neighbor)==2 and b.block_at(neighbor)==2 and c.block_at(neighbor)==2 and h.inventories[jid].get(2,0)==before_neighbor-1,"ordinary adjacent placement still works exactly once")
 	h.set_process(false);j.set_process(false);k.set_process(false)
 	if is_instance_valid(h.discovery):h.discovery.stop_advertising()
 	j.multiplayer.multiplayer_peer.close();k.multiplayer.multiplayer_peer.close();h.multiplayer.multiplayer_peer.close()

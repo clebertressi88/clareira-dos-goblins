@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 30
+const PROTOCOL := 31
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -165,7 +165,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4,5,6] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
+		if map_generation not in [1,2,3,4,5,6,7] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
@@ -212,6 +212,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 				game.crop_growth[crop_cell]=float(row[3])
 				game.crop_kinds[crop_cell]=int(row[4]) if row.size()==5 else 44
 			game.day_clock=float(data["day_clock"])
+			if game.has_method("lan_restore_rabbit_family"):game.lan_restore_rabbit_family(data.get("rabbit_families",[]))
 			_restore_ground_drops(data.get("drops",[]))
 			if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),false)
 			_rebuild_snapshot()
@@ -280,9 +281,9 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int,seed:int=0) -> bool:
-	if value not in [1,2,3,4,5,6]: return false
+	if value not in [1,2,3,4,5,6,7]: return false
 	if game.has_method("lan_prepare_generation"):
-		if value in [5,6]:return bool(game.call("lan_prepare_generation",value,seed))
+		if value in [5,6,7]:return bool(game.call("lan_prepare_generation",value,seed))
 		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -347,6 +348,7 @@ func _perf_save_now() -> bool:
 	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"chest_slot_layouts":chest_layout_rows,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows(),"pvp":pvp,"restricted_miners":restricted_miners.keys()}
 	if game.has_method("lan_tree_sapling_rows"): data["sapling_sites"]=game.lan_tree_sapling_rows()
 	if game.has_method("grass_tuft_rows"):data["removed_grass_tufts"]=game.grass_tuft_rows()
+	if game.has_method("lan_rabbit_family_rows"):data["rabbit_families"]=game.lan_rabbit_family_rows()
 	if game.has_method("lan_sapling_rows"):
 		var trees:Array=game.lan_sapling_rows()
 		data["plantings"]=trees[0]
@@ -356,8 +358,8 @@ func _perf_save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation in [4,5,6]: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6] else 0):
+	if terrain_generation in [4,5,6,7]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7] else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -655,7 +657,7 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6] or (not SEEDS.valid(seed) if value in [5,6] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6] else 0):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7] or (not SEEDS.valid(seed) if value in [5,6,7] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7] else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -689,7 +691,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -821,7 +823,7 @@ func _perf__process(dt: float) -> void:
 @rpc("authority","call_remote","unreliable_ordered")
 func _mob_snapshot(gob: Array,animals: Array) -> void:
 	if hosting or not ready_for_play or not terrain_descriptor_received or terrain_descriptor_rejected: return
-	if animals.size()>12 or gob.size()>9: return
+	if animals.size()>14 or gob.size()>9: return
 	if game.has_method("lan_sync_mob_rows"): game.lan_sync_mob_rows(gob,animals)
 
 func _advance_leaf_decay(dt: float) -> void:
@@ -1504,7 +1506,7 @@ static func hard_rock(kind: int) -> bool:
 	return kind in [3,40,41]
 
 static func mining_yields(kind: int,tool: int) -> bool:
-	return kind!=6 and (not hard_rock(kind) or tool in [17,18,72]) # foliage gives no block without shears
+	return kind not in [6,47] and (not hard_rock(kind) or tool in [17,18,72]) # leaves without shears and shattered glass give no block
 
 static func mining_duration(kind: int,tool: int) -> float:
 	var base:=.5
@@ -2827,7 +2829,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6] else 0): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7] else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:
@@ -3084,6 +3086,9 @@ static func craft_preview(cells: Array) -> Vector2i:
 		for material: int in [10,3]:
 			var stone:=material==3
 			var material_count:=stones if stone else planks
+			if filled==3 and material_count==2 and sticks==1:
+				for col in range(3):
+					if cells[col]==material and cells[col+3]==material and cells[col+6]==11:return Vector2i(23 if stone else 16,1)
 			if filled==3 and material_count==1 and sticks==2:
 				for col in range(3):
 					if cells[col]==material and cells[col+3]==11 and cells[col+6]==11: return Vector2i(22 if stone else 21,1)
@@ -3124,7 +3129,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in WOLF.ITEMS or recipe.x==76:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in WOLF.ITEMS or recipe.x in [16,23,76]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -3455,21 +3460,26 @@ func _rabbit_lure_request(target:int)->void:
 	if multiplayer.is_server():_apply_rabbit_lure(multiplayer.get_remote_sender_id(),target)
 
 func _apply_rabbit_lure(peer:int,target:int)->bool:
-	if not hosting or save_failed or session_ending or not ready_for_play or target<=0 or not participants.has(peer) or not positions.has(peer):return false
+	if not hosting or save_failed or session_ending or not ready_for_play or target<=0 or not participants.has(peer) or not positions.has(peer) or not game.has_method("rabbit_feedback") or not is_instance_valid(game.mob_manager):return false
 	var held:=int(game.selected_material()) if peer==1 else _held_item_kind(peer)
 	if held!=45 or int(inventories.get(peer,{}).get(45,0))<1:return false
 	if not _rate_limit(peer):return false
 	var pos:Vector3=game.player.position if peer==1 else positions[peer]
-	var ok:bool=game.lan_rabbit_lure(target,peer,pos)
-	if ok:
-		if peer==1:_rabbit_lure_feedback()
-		else:_rabbit_lure_feedback.rpc_id(peer)
-	return ok
+	var action:String=game.mob_manager.carrot_action(target,peer,pos)
+	if action=="feed":
+		var source:=_selected_source(peer,45)
+		if source<=0 or not _stock_add(peer,45,-1,false,false,source):return false
+		game.mob_manager.mark_fed(target)
+		_send_stock(peer)
+	if not action.is_empty():
+		if peer==1:_rabbit_lure_feedback(action)
+		else:_rabbit_lure_feedback.rpc_id(peer,action)
+	return not action.is_empty()
 
 @rpc("authority","call_remote","reliable")
-func _rabbit_lure_feedback()->void:
+func _rabbit_lure_feedback(action:String)->void:
 	if not ready_for_play:return
-	game.hit_text="Coelho atraído! Segure a cenoura."
+	game.rabbit_feedback(action)
 	game.hud_update()
 
 func request_mob_attack(target: int) -> void:
@@ -3492,12 +3502,12 @@ func _apply_mob_attack(id: int,target: int) -> void:
 	var now:=Time.get_ticks_msec()
 	if now-int(last_hits.get(id,-1000))<450: return
 	var record: Dictionary=profiles[participants[id]]
-	var kind:=int(game.selected_material()) if id==1 else int(record["slots"][int(record["selected"])-1])
+	var kind:=int(game.selected_material()) if id==1 and game.has_method("selected_material") else _held_item_kind(id)
 	var tools:=STORE.tools_from_rows(record.get("tools",[]))
 	var held: Array=tools.get(kind,[])
-	var armed:=kind==14 or kind in STORE.MINING_TOOL_IDS
-	armed=armed and not held.is_empty() and held.size()==int(inventories[id].get(kind,0))
-	var damage:=30 if armed and kind==14 else (25 if armed and kind==20 else 20)
+	var armed:=kind in [14,16,23] or kind in STORE.MINING_TOOL_IDS
+	armed=armed and not held.is_empty() and held.size()==int(inventories[id].get(kind,0)) and _selected_source(id,kind)>0
+	var damage:=35 if armed and kind==23 else (30 if armed and kind==14 else (25 if armed and kind in [16,20] else 20))
 	if not game.lan_mob_hit(target,damage,source): return
 	last_hits[id]=now
 	if armed: _wear_authoritative_tool(id,kind)
@@ -3588,7 +3598,7 @@ func _attack_request(target:int,epoch:int=-1)->void:
 	if multiplayer.is_server() and epoch==pvp_epoch:_apply_attack(multiplayer.get_remote_sender_id(),target)
 
 func _apply_attack(attacker: int,target: int) -> void:
-	if not hosting or not pvp or attacker==target or not positions.has(attacker) or not positions.has(target): return
+	if not hosting or not pvp or attacker==target or not positions.has(attacker) or not positions.has(target) or not participants.has(attacker) or not participants.has(target): return
 	if sleep_votes.has(attacker): return
 	var start: Vector3=positions[attacker]+Vector3.UP
 	var end: Vector3=positions[target]+Vector3.UP
@@ -3599,8 +3609,14 @@ func _apply_attack(attacker: int,target: int) -> void:
 		if game.solid_at(cell)!=0: return
 	var now:=Time.get_ticks_msec()
 	if now-int(last_hits.get(attacker,-1000))<450: return
+	# Preserve normal PvP hit damage; swords match their already-defined solo damage.
+	var kind:=int(game.selected_material()) if attacker==1 and game.has_method("selected_material") else _held_item_kind(attacker)
+	var uses:Array=STORE.tools_from_rows(profiles[participants[attacker]].get("tools",[])).get(kind,[])
+	var sword:=kind in [16,23] and not uses.is_empty() and uses.size()==int(inventories[attacker].get(kind,0)) and _selected_source(attacker,kind)>0
+	var damage:=35 if sword and kind==23 else (25 if sword else 20)
 	last_hits[attacker]=now
-	_apply_survival_damage(target,_wolf_armor_damage(target,20),"Golpe de jogador")
+	_apply_survival_damage(target,_wolf_armor_damage(target,damage),"Golpe de jogador")
+	if sword:_wear_authoritative_tool(attacker,kind)
 
 @rpc("authority","call_remote","reliable")
 func _take_hit() -> void:

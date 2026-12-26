@@ -4,6 +4,8 @@ class RecordingLan:
 	extends Node
 	var finishes:=0
 	var ready_for_play:=true
+	var hosting:=false
+	var local_mining_allowed:=true
 	var status:="Test"
 	func request_mining_begin(_cell: Vector3i,_tool: int) -> void: pass
 	func request_mining_cancel() -> void: pass

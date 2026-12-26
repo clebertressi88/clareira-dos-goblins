@@ -1,4 +1,5 @@
 extends RefCounted
+const RABBIT_SAVE=preload("res://rabbit_save.gd")
 const TUFTS=preload("res://grass_tufts.gd")
 const WOLF=preload("res://wolf_clothing.gd")
 const SEEDS=preload("res://world_seeds.gd")
@@ -33,7 +34,7 @@ const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const MINING_TOOL_IDS := [17,18,19,20,21,22,72,76]
 const BUCKET_IDS := [12,13,63,64]
-const TOOL_IDS := [12,13,14,17,18,19,20,21,22,63,64,68,69,70,71,72,76]
+const TOOL_IDS := [12,13,14,16,17,18,19,20,21,22,23,63,64,68,69,70,71,72,76]
 const MAX_WATER_SOURCES := 32
 const BIOME_WATER=preload("res://biome_water.gd")
 const RIVER_VALLEYS=preload("res://river_valleys.gd")
@@ -42,7 +43,7 @@ static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -699,7 +700,7 @@ static func tool_max(kind: int) -> int:
 	if kind==14: return 40
 	if kind in [12,13]: return 4
 	if kind in [63,64]: return 20
-	return 90 if kind in [18,20,22] else 30
+	return 90 if kind in [18,20,22,23] else 30
 
 static func valid_tools(rows: Variant,inventory: Dictionary) -> bool:
 	if not rows is Array or rows.size()>TOOL_IDS.size(): return false
@@ -770,11 +771,11 @@ static func valid_profile(record: Variant) -> bool:
 	return WOLF.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
-	if terrain_generation not in [1,2,3,4,5,6] or (terrain_generation in [5,6] and not SEEDS.valid(seed)): return false
-	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6] else 0)
+	if terrain_generation not in [1,2,3,4,5,6,7] or (terrain_generation in [5,6,7] and not SEEDS.valid(seed)): return false
+	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6,7] else 0)
 	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
 	var valley_levels:Dictionary={}
-	if terrain_generation==6 and not removed.is_empty():
+	if terrain_generation in [6,7] and not removed.is_empty():
 		if cached_valley_seed!=seed:
 			cached_valley_seed=seed
 			cached_valley_levels=RIVER_VALLEYS.prepare(seed)["levels"]
@@ -789,7 +790,7 @@ static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation
 			seen[cell]=true
 			if index==1:
 				var pond_ok:=cell.y==0 and Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8
-				var river_ok:=int(valley_levels.get(Vector2i(cell.x,cell.z),-999))==cell.y if terrain_generation==6 else (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0))
+				var river_ok:=int(valley_levels.get(Vector2i(cell.x,cell.z),-999))==cell.y if terrain_generation in [6,7] else (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0))
 				if not pond_ok and not river_ok:return false
 	return true
 
@@ -812,12 +813,13 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2,3,4,5,6] or not whole(data.get("terrain_generation",1),1,6) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation not in [1,2,3,4,5,6,7] or not whole(data.get("terrain_generation",1),1,7) or int(data.get("terrain_generation",1))!=terrain_generation: return false
 	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
 	if terrain_generation==4 and not whole(data.get("terrain_seed",null),BIOME_V4.SEED,BIOME_V4.SEED): return false
-	if terrain_generation in [5,6] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
+	if terrain_generation in [5,6,7] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
 	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed): return false
 	if not TUFTS.valid_rows(data.get("removed_grass_tufts",[])):return false
+	if not RABBIT_SAVE.valid_rows(data.get("rabbit_families",[])):return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false
 	var edits: Variant=data.get("edits",null)

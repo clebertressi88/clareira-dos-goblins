@@ -1,7 +1,13 @@
 extends Node3D
 
 # Lightweight runtime population. Dynamic mobs are derived, never written into terrain saves.
-const MAX_CREATURES := 4
+const MAX_CREATURES := 6
+const WILD_CAP:=4
+const MAX_FAMILY:=12
+const GROW_SECONDS:=120.0
+const FED_SECONDS:=45.0
+const BREED_COOLDOWN:=90.0
+const FEED_REACH:=2.0
 const MAX_RABBITS := 3 # leave one place for a wolf even before sunset
 const MAX_CORPSES := 8
 const CORPSE_SECONDS := 3.0
@@ -18,6 +24,8 @@ var next_id:=1
 var clock:=0.0
 var population_tick:=0.0
 var player_hit_timer:=0.0
+var parked_rabbits:Dictionary={}
+var family_tick:=0.0
 
 func bind_world(world: Node3D) -> void:
 	game=world
@@ -41,22 +49,45 @@ func append_box(st: SurfaceTool,c: Vector3,s: Vector3,color: Color) -> void:
 		st.set_color(color)
 		for i in [0,2,1,0,3,2]: st.add_vertex(corners[face[i]])
 
+# A single shared mesh with faceted ellipsoids; no skeleton, texture or additional draws.
+func append_round(st:SurfaceTool,c:Vector3,size:Vector3,color:Color,tilt:float=0.0)->void:
+	var rings:Array[Vector3]=[]
+	for y in [-PI*.5,-PI/6.0,PI/6.0,PI*.5]:
+		for j in range(8):
+			var a:=TAU*float(j)/8.0
+			var v:=Vector3(cos(a)*cos(y),sin(y),sin(a)*cos(y))*size*.5
+			rings.append(c+v.rotated(Vector3.RIGHT,tilt))
+	for r in range(3):
+		for j in range(8):
+			var a:=r*8+j
+			var b:=r*8+(j+1)%8
+			var d:=a+8
+			var e:=b+8
+			for face:Array in [[a,b,d],[b,e,d]]:
+				var n:Vector3=(rings[face[1]]-rings[face[0]]).cross(rings[face[2]]-rings[face[0]])
+				if n.length_squared()<.000000001:continue
+				st.set_color(color)
+				st.set_normal(-n.normalized())
+				for i:int in face:st.add_vertex(rings[i])
+
 func make_creature_mesh(species: String) -> ArrayMesh:
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	if species=="rabbit":
 		var fur:=Color("#b3a38d")
-		append_box(st,Vector3(0,.27,-.07),Vector3(.38,.39,.49),fur)
-		append_box(st,Vector3(0,.42,.20),Vector3(.33,.34,.32),fur.lightened(.1))
-		append_box(st,Vector3(0,.31,.34),Vector3(.20,.16,.14),Color("#d4c8b2"))
-		append_box(st,Vector3(0,.37,.42),Vector3(.075,.05,.038),Color("#915b64"))
-		for side: float in [-1.,1.]:
-			append_box(st,Vector3(side*.105,.71,.16),Vector3(.085,.31,.11),fur.darkened(.08))
-			append_box(st,Vector3(side*.105,.72,.222),Vector3(.046,.23,.014),Color("#bb8580"))
-			append_box(st,Vector3(side*.105,.48,.365),Vector3(.062,.077,.023),Color("#272d2f"))
-			append_box(st,Vector3(side*.13,.08,.11),Vector3(.115,.14,.25),fur.darkened(.08))
-			append_box(st,Vector3(side*.155,.09,-.22),Vector3(.16,.17,.31),fur)
-		append_box(st,Vector3(0,.31,-.39),Vector3(.15,.16,.17),Color("#e4dcc8"))
+		append_round(st,Vector3(0,.27,-.10),Vector3(.42,.45,.56),fur)
+		append_round(st,Vector3(0,.40,.20),Vector3(.35,.35,.36),fur.lightened(.12))
+		append_round(st,Vector3(0,.31,.34),Vector3(.23,.19,.20),Color("#e4d6c2"))
+		append_round(st,Vector3(0,.36,.432),Vector3(.075,.055,.042),Color("#915b64"))
+		for side:float in [-1.,1.]:
+			append_round(st,Vector3(side*.095,.70,.145),Vector3(.104,.34,.125),fur.darkened(.08),-.14)
+			append_round(st,Vector3(side*.095,.70,.210),Vector3(.058,.24,.020),Color("#c88e88"),-.14)
+			append_round(st,Vector3(side*.151,.46,.30),Vector3(.065,.083,.085),Color("#242020"))
+			append_round(st,Vector3(side*.169,.481,.332),Vector3(.024,.023,.027),Color("#fff4df"))
+			append_round(st,Vector3(side*.122,.075,.16),Vector3(.125,.15,.24),fur.darkened(.04))
+			append_round(st,Vector3(side*.15,.19,-.18),Vector3(.215,.30,.33),fur)
+			append_round(st,Vector3(side*.155,.07,-.18),Vector3(.17,.14,.34),fur.lightened(.05))
+		append_round(st,Vector3(0,.28,-.39),Vector3(.18,.18,.19),Color("#f0e7d7"))
 	else:
 		var fur:=Color("#747d80")
 		append_box(st,Vector3(0,.52,-.10),Vector3(.52,.46,.86),fur)
@@ -78,10 +109,10 @@ func make_creature_mesh(species: String) -> ArrayMesh:
 func mob_sector(pos: Vector3) -> Vector2i:
 	return game.call("sector_at",Vector3i(floori(pos.x),0,floori(pos.z)))
 
-func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse:bool=false) -> CharacterBody3D:
-	if not meshes.has(species) or (not visual_corpse and creatures.size()>=MAX_CREATURES): return null
+func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse:bool=false,family:bool=false) -> CharacterBody3D:
+	if not meshes.has(species) or (not visual_corpse and creatures.size()>=(MAX_CREATURES if family or remote_id!=0 else WILD_CAP)): return null
 	var key:=mob_sector(pos)
-	if remote_id==0 and sector_members.has(key): return null
+	if remote_id==0 and sector_members.has(key) and not family: return null
 	var id:=next_id if remote_id==0 else remote_id
 	var body:=CharacterBody3D.new()
 	body.name=("Coelho" if species=="rabbit" else "Lobo")+str(id)
@@ -108,7 +139,7 @@ func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse
 		_make_corpse(id,entry,true)
 	else:
 		creatures[id]=entry
-		if remote_id==0: sector_members[key]=id
+		if not sector_members.has(key) and (remote_id==0 or family): sector_members[key]=id
 	next_id=maxi(next_id,id+1)
 	return body
 
@@ -120,6 +151,7 @@ func remove_creature(id: int,defeated: bool=false) -> void:
 	if sector_members.get(key)==id: sector_members.erase(key)
 	creatures.erase(id)
 	if defeated:
+		parked_rabbits.erase(id)
 		respawn_at[key]=clock+SPAWN_COOLDOWN
 		_make_corpse(id,entry,false)
 	elif is_instance_valid(body):
@@ -176,13 +208,13 @@ func target_name(body: Node3D) -> String:
 	var id:=int(body.get_meta("creature_id",-1))
 	if not creatures.has(id): return "—"
 	var entry: Dictionary=creatures[id]
-	return "%s %d/%d" % ["Coelho" if entry["species"]=="rabbit" else "Lobo",entry["hp"],entry["max_hp"]]
+	return "%s %d/%d" % ["Coelho" if entry["species"]=="rabbit" else "Lobo",entry["hp"],entry["max_hp"]]+ (" • filhote" if entry.get("age",GROW_SECONDS)<GROW_SECONDS else (" • alimentado" if entry.get("fed",0.0)>0.0 else ""))
 
 func occupies(cell: Vector3i) -> bool:
 	for entry: Dictionary in creatures.values():
 		var body: CharacterBody3D=entry["body"]
-		var radius:=.24 if entry["species"]=="rabbit" else .34
-		var height:=.68 if entry["species"]=="rabbit" else .94
+		var radius:=.24*rabbit_scale(entry) if entry["species"]=="rabbit" else .34
+		var height:=.68*rabbit_scale(entry) if entry["species"]=="rabbit" else .94
 		if AABB(body.position+Vector3(-radius,0,-radius),Vector3(radius*2.0,height,radius*2.0)).intersects(AABB(Vector3(cell),Vector3.ONE)): return true
 	return false
 
@@ -242,7 +274,7 @@ func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
 	var current:=mob_sector(origin)
 	for key: Vector2i in respawn_at.keys():
 		if float(respawn_at[key])<=clock or key.distance_to(current)>8.0: respawn_at.erase(key)
-	if creatures.size()>=MAX_CREATURES: return
+	if creatures.size()>=WILD_CAP: return
 	var loaded: Dictionary=game.get("chunks")
 	var night:=float(game.get("day_clock"))>=1200.0
 	var rabbits:=0
@@ -320,6 +352,146 @@ func invite_rabbit(id:int,peer:int,pos:Vector3)->bool:
 	e["lure_peer"]=peer
 	return true
 
+# Feeding is explicit, only in short reach. At lure range no stock changes.
+func carrot_action(id:int,peer:int,pos:Vector3)->String:
+	if not invite_rabbit(id,peer,pos):return ""
+	var e:Dictionary=creatures[id]
+	if pos.distance_to(e["body"].position)>FEED_REACH:return "lure"
+	if float(e.get("age",GROW_SECONDS))<GROW_SECONDS:return "baby"
+	if float(e.get("fed",0.0))>0.0 or float(e.get("cooldown",0.0))>0.0:return "rest"
+	if not e.get("family",false) and family_count()>=MAX_FAMILY:return "full"
+	return "feed"
+
+func mark_fed(id:int)->void:
+	var e:Dictionary=creatures[id]
+	e["family"]=true
+	e["fed"]=FED_SECONDS
+
+func rabbit_scale(e:Dictionary)->float:
+	return lerpf(.48,1.0,clampf(float(e.get("age",GROW_SECONDS))/GROW_SECONDS,0.0,1.0))
+
+func apply_rabbit_scale(e:Dictionary)->void:
+	if e["species"]!="rabbit":return
+	var size:=rabbit_scale(e)
+	if is_equal_approx(e["model"].scale.x,size):return
+	e["model"].scale=Vector3.ONE*size
+	var hitbox:CollisionShape3D=e["body"].get_child(0)
+	var shape:CapsuleShape3D=hitbox.shape
+	if size<shape.height/.65:
+		shape.radius=.23*size
+		shape.height=.65*size
+	else:
+		shape.height=.65*size
+		shape.radius=.23*size
+	hitbox.position.y=shape.height*.5
+
+func family_count()->int:
+	var n:=parked_rabbits.size()
+	for e:Dictionary in creatures.values():
+		if e.get("family",false):n+=1
+	return n
+
+func rabbit_row(id:int,e:Dictionary)->Array:
+	var body:CharacterBody3D=e["body"]
+	return [id,body.position.x,body.position.y,body.position.z,body.rotation.y,int(e["hp"]),float(e.get("age",GROW_SECONDS)),float(e.get("fed",0.0)),float(e.get("cooldown",0.0))]
+
+func family_rows()->Array:
+	var rows:Array=parked_rabbits.values()
+	for id:int in creatures:
+		var e:Dictionary=creatures[id]
+		if e.get("family",false):rows.append(rabbit_row(id,e))
+	return rows
+
+func load_family(rows:Array)->void:
+	for id:int in creatures.keys():remove_creature(id)
+	parked_rabbits.clear()
+	for row:Array in rows:
+		next_id=maxi(next_id,int(row[0])+1)
+		parked_rabbits[int(row[0])]=row.duplicate()
+
+func _safe_birth(pos:Vector3,targets:Dictionary)->Vector3:
+	# A voxel-centered dry location at parent's height, empty clearance,
+	# physically separate from nearby animals and players.
+	var cell:=Vector3i(floori(pos.x),floori(pos.y+.08),floori(pos.z))
+	for d:Vector3i in [Vector3i(1,0,0),Vector3i(-1,0,0),Vector3i(0,0,1),Vector3i(0,0,-1),Vector3i(1,0,1),Vector3i(-1,0,-1)]:
+		var at:=cell+d
+		if not game.get("chunks").has(game.sector_at(at)) or game.block_at(at)!=0 or game.block_at(at+Vector3i.UP)!=0 or game.block_at(at+Vector3i.DOWN) not in [1,2,3,4,6,10,46,65,75]:continue
+		var p:=Vector3(at)+Vector3(.5,.03,.5)
+		if not game.lan_mob_clear_path(pos+Vector3.UP*.35,p+Vector3.UP*.35):continue
+		var bad:=false
+		for e:Dictionary in creatures.values():
+			if e["body"].position.distance_to(p)<.75:bad=true
+		for peer:Vector3 in targets.values():
+			if peer.distance_to(p)<1.0:bad=true
+		if not bad:return p
+	return Vector3.INF
+
+func _advance_family(dt:float,targets:Dictionary)->void:
+	for row:Array in parked_rabbits.values():
+		row[6]=minf(GROW_SECONDS,float(row[6])+dt)
+		row[7]=maxf(0.0,float(row[7])-dt)
+		row[8]=maxf(0.0,float(row[8])-dt)
+	for e:Dictionary in creatures.values():
+		if not e.get("family",false):continue
+		e["fed"]=maxf(0.0,float(e.get("fed",0.0))-dt)
+		e["cooldown"]=maxf(0.0,float(e.get("cooldown",0.0))-dt)
+		if float(e.get("age",GROW_SECONDS))<GROW_SECONDS:
+			e["age"]=minf(GROW_SECONDS,float(e["age"])+dt)
+			apply_rabbit_scale(e)
+	family_tick+=dt
+	if family_tick<.25:return
+	family_tick=0.0
+	for id:int in parked_rabbits.keys():
+		if creatures.size()>=MAX_CREATURES:break
+		var row:Array=parked_rabbits[id]
+		var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
+		if not game.get("chunks").has(mob_sector(pos)):continue
+		var near:=nearest_target(pos,targets)
+		if not targets.has(near) or pos.distance_to(targets[near])>DESPAWN_RANGE-3.0:continue
+		var cell:=Vector3i(floori(pos.x),floori(pos.y+.08),floori(pos.z))
+		if game.block_at(cell)!=0:
+			pos=_safe_birth(pos,targets)
+			if not pos.is_finite():continue
+		var b:=create_creature("rabbit",pos,id,false,true)
+		if b==null:continue
+		b.collision_mask=3
+		b.rotation.y=float(row[4])
+		var e:Dictionary=creatures[id]
+		e["family"]=true
+		e["hp"]=int(row[5])
+		e["age"]=float(row[6])
+		e["fed"]=float(row[7])
+		e["cooldown"]=float(row[8])
+		apply_rabbit_scale(e)
+		parked_rabbits.erase(id)
+	if creatures.size()>=MAX_CREATURES or family_count()>=MAX_FAMILY:return
+	for id:int in creatures.keys():
+		var e:Dictionary=creatures[id]
+		if float(e.get("fed",0.0))<=0.0:continue
+		var pos:Vector3=e["body"].position
+		var count:=0
+		for a:Dictionary in creatures.values():
+			if a["species"]=="rabbit" and a["body"].position.distance_to(pos)<=12.0:count+=1
+		if count>=5:continue
+		for other:int in creatures.keys():
+			if other<=id:continue
+			var mate:Dictionary=creatures[other]
+			if float(mate.get("fed",0.0))<=0.0 or pos.distance_to(mate["body"].position)>3.0:continue
+			if not game.lan_mob_clear_path(pos+Vector3.UP*.35,mate["body"].position+Vector3.UP*.35):continue
+			var site:=_safe_birth(pos,targets)
+			if not site.is_finite():continue
+			var child:=create_creature("rabbit",site,0,false,true)
+			if child==null:continue
+			var kid:Dictionary=creatures[int(child.get_meta("creature_id"))]
+			kid["family"]=true
+			kid["age"]=0.0
+			kid["cooldown"]=BREED_COOLDOWN
+			apply_rabbit_scale(kid)
+			for parent:Dictionary in [e,mate]:
+				parent["fed"]=0.0
+				parent["cooldown"]=BREED_COOLDOWN
+			return
+
 func _holds_carrot(peer:int)->bool:
 	if not is_instance_valid(game):return false
 	if not bool(game.get("lan_mode")):
@@ -347,6 +519,7 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 	if authority and targets.is_empty(): return
 	if not authority: targets={1:player.position}
 	clock+=dt
+	_advance_family(dt,targets)
 	_advance_corpses(dt)
 	player_hit_timer=maxf(0.0,player_hit_timer-dt)
 	population_tick+=dt
@@ -364,6 +537,7 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		var target: Vector3=targets.get(target_id,player.position)
 		var distance:=body.position.distance_to(target)
 		if distance>DESPAWN_RANGE or not loaded.has(mob_sector(body.position)) or body.position.y<-16.0:
+			if entry.get("family",false) and body.position.y>=-16.0:parked_rabbits[id]=rabbit_row(id,entry)
 			remove_creature(id)
 			continue
 		entry["attack"]=maxf(0.0,float(entry["attack"])-dt)
@@ -389,7 +563,13 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 					to_player=target-body.position
 					to_player.y=0.0
 			if not lured:entry.erase("lure_peer")
-		var fleeing:=species=="rabbit" and distance<5.0 and not lured
+		var partner:=Vector3.INF
+		if float(entry.get("fed",0.0))>0.0:
+			for other:int in creatures:
+				if other==id or float(creatures[other].get("fed",0.0))<=0.0:continue
+				var p:Vector3=creatures[other]["body"].position
+				if p.distance_to(body.position)<6.0 and (not partner.is_finite() or p.distance_to(body.position)<partner.distance_to(body.position)):partner=p
+		var fleeing:=species=="rabbit" and distance<5.0 and not lured and not partner.is_finite()
 		var predator:Vector3=game.call("goblin_predator_position",id) if species=="rabbit" else Vector3.INF
 		if predator.is_finite() and predator.distance_to(body.position)<5.0 and (lured or predator.distance_to(body.position)<distance):
 			fleeing=true
@@ -398,6 +578,10 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		var direction: Vector3=entry["direction"]
 		if hostile: direction=to_player.normalized()
 		elif fleeing: direction=-to_player.normalized()
+		elif partner.is_finite():
+			var offset:=partner-body.position
+			offset.y=0.0
+			direction=offset.normalized() if offset.length()>1.3 else Vector3.ZERO
 		elif lured:direction=to_player.normalized() if distance>LURE_STOP_RANGE else Vector3.ZERO
 		elif float(entry["think"])<=0.0:
 			var heading:=clock*1.7+float(id)*2.399
@@ -453,11 +637,15 @@ func network_rows() -> Array:
 	for id: int in creatures:
 		var e: Dictionary=creatures[id]
 		var body: CharacterBody3D=e["body"]
-		rows.append([id,e["species"],body.position,body.rotation.y,int(e["hp"]),float(e["hurt"])>0.0,Vector2(body.velocity.x,body.velocity.z).length()>.12])
+		var row:Array=[id,e["species"],body.position,body.rotation.y,int(e["hp"]),float(e["hurt"])>0.0,Vector2(body.velocity.x,body.velocity.z).length()>.12]
+		if e.get("family",false):row.append_array([-1.0,float(e.get("age",GROW_SECONDS))])
+		rows.append(row)
 	for id:int in corpses:
 		var e:Dictionary=corpses[id]
 		var body:CharacterBody3D=e["body"]
-		rows.append([id,e["species"],body.position,body.rotation.y,0,float(e["dead_elapsed"])<.22,false,float(e["dead_elapsed"])])
+		var row:Array=[id,e["species"],body.position,body.rotation.y,0,float(e["dead_elapsed"])<.22,false,float(e["dead_elapsed"])]
+		if e.get("family",false):row.append(float(e.get("age",GROW_SECONDS)))
+		rows.append(row)
 	return rows
 
 func sync_remote_rows(rows: Array) -> void:
@@ -465,11 +653,12 @@ func sync_remote_rows(rows: Array) -> void:
 	var seen_dead:Dictionary={}
 	var accepted: Array=[]
 	for row in rows:
-		if not row is Array or row.size() not in [7,8] or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in ["rabbit","wolf"] or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
+		if not row is Array or row.size() not in [7,8,9] or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in ["rabbit","wolf"] or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
+		if row.size()==9 and (not row[7] is float or not is_finite(float(row[7])) or not row[8] is float or not is_finite(float(row[8])) or float(row[8])<0.0 or float(row[8])>GROW_SECONDS):continue
 		var id:=int(row[0])
 		var maxhp:=30 if row[1]=="rabbit" else 70
 		if seen.has(id) or seen_dead.has(id): continue
-		var dead:bool=row.size()==8
+		var dead:bool=row.size()==8 or (row.size()==9 and float(row[7])>=0.0)
 		if dead:
 			if int(row[4])!=0 or not row[7] is float or not is_finite(float(row[7])) or float(row[7])<0.0 or float(row[7])>=CORPSE_SECONDS or seen_dead.size()>=MAX_CORPSES: continue
 			seen_dead[id]=true
@@ -490,7 +679,7 @@ func sync_remote_rows(rows: Array) -> void:
 		if not seen_dead.has(id): _remove_corpse(id)
 	for row in accepted:
 		var id:=int(row[0])
-		var dead:bool=row.size()==8
+		var dead:bool=row.size()==8 or (row.size()==9 and float(row[7])>=0.0)
 		var records:Dictionary=corpses if dead else creatures
 		if not records.has(id):
 			if create_creature(str(row[1]),row[2],id,dead)==null: continue
@@ -504,6 +693,9 @@ func sync_remote_rows(rows: Array) -> void:
 		e["pose_dt"]=0.0
 		e["hp"]=int(row[4])
 		e["moving"]=bool(row[6])
+		if row.size()==9:
+			e["age"]=float(row[8])
+			apply_rabbit_scale(e)
 		if dead:e["dead_elapsed"]=float(row[7])
 		var mat: StandardMaterial3D=e["model"].material_override
 		mat.emission_enabled=bool(row[5])
