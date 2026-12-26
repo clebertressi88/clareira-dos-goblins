@@ -153,6 +153,166 @@ static func hotbar_reconcile(inv:Dictionary,slots:Array=[],amounts:Array=[],spil
 			remaining[kind]=int(remaining[kind])-move
 	return {"slots":actual_slots,"amounts":actual_amounts,"backpack":remaining}
 
+const BAG=preload("res://bag_slots.gd")
+
+static func physical_layout(inv:Dictionary,slots:Array=[],amounts:Array=[],bag_rows:Array=[],spill:bool=true)->Dictionary:
+	var layout:=hotbar_reconcile(inv,slots,amounts,false)
+	var rows:=BAG.reconcile(layout["backpack"],bag_rows)
+	# Existing aggregate-only legacy profiles use the original deterministic
+	# spill rule before creating slot metadata. Once physical slots exist,
+	# only the actual overflowing tail may move into free hotbar cells.
+	if spill and (bag_rows.is_empty() or BAG.occupied(bag_rows)==0) and inventory_occupied(layout["backpack"])>INVENTORY_SLOTS:
+		layout=hotbar_reconcile(inv,layout["slots"],layout["amounts"],true)
+		rows=BAG.reconcile(layout["backpack"])
+	elif spill and rows.size()>INVENTORY_SLOTS:
+		var ids:Array=layout["slots"];var counts:Array=layout["amounts"]
+		for i in range(rows.size()-1,INVENTORY_SLOTS-1,-1):
+			var kind:=int(rows[i][0])
+			if kind<=0:continue
+			for phase in range(2):
+				for h in range(HOTBAR_SLOTS):
+					if int(rows[i][1])<=0:break
+					if (phase==0 and int(ids[h])!=kind) or (phase==1 and int(ids[h])!=0):continue
+					var moved:=mini(int(rows[i][1]),inventory_stack_size(kind)-int(counts[h]))
+					if moved<=0:continue
+					ids[h]=kind;counts[h]=int(counts[h])+moved
+					rows[i][1]-=moved
+					if int(rows[i][1])==0:rows[i]=BAG.EMPTY.duplicate()
+					if int(rows[i][0])==0:break
+		layout=hotbar_reconcile(inv,ids,counts,false)
+		rows=BAG.reconcile(layout["backpack"],rows)
+	layout["bag_rows"]=rows
+	return layout
+
+# Automatic spill must not silently swap two worn instances. Existing hotbar
+# tokens stay attached to their cell. Legacy allocation moves first bag
+# instances, while the physical spill path fills from the overflowing tail.
+static func physical_spill_tool_order(tools:Dictionary,old:Dictionary,next:Dictionary,legacy:bool=false)->Dictionary:
+	var out:=tools.duplicate(true)
+	for kind:int in tools:
+		var previous:Array=[]
+		var bag:Array=tools[kind].duplicate()
+		for i in range(HOTBAR_SLOTS):
+			if int(old["slots"][i])==kind:
+				if bag.is_empty():return {}
+				previous.append(bag.pop_front())
+			else:previous.append(null)
+		var wear:Array=[]
+		for i in range(HOTBAR_SLOTS):
+			if int(next["slots"][i])!=kind:continue
+			if previous[i]!=null:wear.append(previous[i])
+			elif bag.is_empty():return {}
+			else:wear.append(bag.pop_front() if legacy else bag.pop_back())
+		wear.append_array(bag)
+		if wear.size()!=tools[kind].size():return {}
+		out[kind]=wear
+	return out
+
+static func physical_bag_move(inv:Dictionary,slots:Array,amounts:Array,bag_rows:Array,source:int,target:int,kind:int,amount:int,bag_source:int=-1,bag_target:int=-1)->Dictionary:
+	if source<0 or source>HOTBAR_SLOTS or target<0 or target>HOTBAR_SLOTS:return {}
+	var current:=physical_layout(inv,slots,amounts,bag_rows,false)
+	var rows:Array=current["bag_rows"]
+	if source==0 and target==0:
+		var moved:=BAG.reposition(rows,bag_source,bag_target,kind,amount)
+		if moved.is_empty():return {}
+		current["bag_rows"]=moved
+		return current
+	if source==0 and bag_source>=0:
+		if bag_source>=rows.size() or int(rows[bag_source][0])!=kind or amount>int(rows[bag_source][1]):return {}
+	# Exact hotbar -> backpack swaps must update both physical containers.
+	if source>0 and target==0 and bag_target>=0:
+		if bag_target>=INVENTORY_SLOTS or rows.size()>INVENTORY_SLOTS or int(slots[source-1])!=kind or amount>int(amounts[source-1]):return {}
+		var here:Array=rows[bag_target]
+		if int(here[0])>0 and (int(here[0])!=kind or kind in INVENTORY_DURABLE_IDS):
+			if amount!=int(amounts[source-1]):return {}
+			var ids:=slots.duplicate();var counts:=amounts.duplicate()
+			ids[source-1]=int(here[0]);counts[source-1]=int(here[1])
+			rows=rows.duplicate(true);rows[bag_target]=[kind,amount]
+			if not hotbar_counts_valid(inv,ids,counts) or not BAG.matches(rows,hotbar_backpack(inv,ids,counts)):return {}
+			return {"slots":ids,"amounts":counts,"bag_rows":rows,"bag_swap":true}
+		var take:=mini(amount,inventory_stack_size(kind)-int(here[1]))
+		if take<=0:return {}
+		var ids:=slots.duplicate();var counts:=amounts.duplicate()
+		counts[source-1]=int(counts[source-1])-take
+		if int(counts[source-1])==0:ids[source-1]=0
+		rows=BAG.place_exact(rows,bag_target,kind,take)
+		if rows.is_empty():return {}
+		return {"slots":ids,"amounts":counts,"bag_rows":rows}
+	var next:=hotbar_move(inv,slots,amounts,source,target,kind,amount)
+	if next.is_empty():return {}
+	var after:=hotbar_backpack(inv,next["slots"],next["amounts"])
+	if source==0 and bag_source>=0:
+		var removed:=int(current["backpack"].get(kind,0))-int(after.get(kind,0))
+		if removed>0:
+			rows=BAG.remove_exact(rows,bag_source,kind,removed)
+			if rows.is_empty():return {}
+			# Swapped hotbar stack returns to the just-cleared source cell.
+			var displaced:=int(slots[target-1])
+			if displaced>0 and displaced!=kind and int(rows[bag_source][0])==0:
+				var placed:=BAG.place_exact(rows,bag_source,displaced,int(amounts[target-1]))
+				if not placed.is_empty():rows=placed
+	var projection:=BAG.reconcile(after,rows)
+	if projection.size()>INVENTORY_SLOTS and BAG.occupied(projection)>BAG.occupied(current["bag_rows"]):return {}
+	next["bag_rows"]=projection
+	return next
+
+static func physical_tool_order(tools:Dictionary,old_slots:Array,old_bag:Array,new:Dictionary,source:int,target:int,kind:int,bag_offset:int=0,bag_source:int=-1,bag_target:int=-1)->Dictionary:
+	var new_bag:Array=new["bag_rows"]
+	if source==0 and target==0:return BAG.order_durable(tools,old_bag,new_bag,bag_source,bag_target,old_slots)
+	# Build a token per physical old tool cell; move the two selected tokens
+	# according to the real source/destination, then read them in new slot order.
+	var held:Dictionary={};var bag:Dictionary={}
+	for k:int in tools:
+		var uses:Array=tools[k].duplicate()
+		for i in range(old_slots.size()):
+			if int(old_slots[i])==k and not uses.is_empty():held[i]=[k,uses.pop_front()]
+		for i in range(old_bag.size()):
+			if int(old_bag[i][0])==k and not uses.is_empty():bag[i]=[k,uses.pop_front()]
+		if not uses.is_empty():return {} # malformed or unsupported enormous legacy tool overflow
+	var actual_source:=bag_source
+	if source==0 and actual_source<0 and kind in INVENTORY_DURABLE_IDS:
+		var skipped:=0
+		for i in range(old_bag.size()):
+			if int(old_bag[i][0])!=kind:continue
+			if skipped==bag_offset:actual_source=i;break
+			skipped+=1
+	var moving:Array=held.get(source-1,[]) if source>0 else bag.get(actual_source,[])
+	var displaced:Array=held.get(target-1,[]) if target>0 else bag.get(bag_target,[]) if bag_target>=0 else []
+	if source>0:held.erase(source-1)
+	elif actual_source>=0:bag.erase(actual_source)
+	if target>0:
+		held.erase(target-1)
+		if not moving.is_empty():held[target-1]=moving
+	elif bag_target>=0:
+		bag.erase(bag_target)
+		if not moving.is_empty():bag[bag_target]=moving
+	var returned:Array=[]
+	if target==0 and bag_target<0 and not moving.is_empty():returned.append(moving)
+	if not displaced.is_empty():
+		if source>0 and (target>0 or bool(new.get("bag_swap",false))):held[source-1]=displaced
+		elif source==0 and actual_source>=0 and int(new_bag[actual_source][0])==int(displaced[0]):bag[actual_source]=displaced
+		else:returned.append(displaced)
+	# Auto-return finds the actual newly allocated bag cell.
+	for token:Array in returned:
+		var placed:=false
+		for i in range(new_bag.size()):
+			if int(new_bag[i][0])==int(token[0]) and not bag.has(i):bag[i]=token;placed=true;break
+		if not placed:return {}
+	var out:Dictionary={}
+	for k:int in tools:
+		var wear:Array=[]
+		for i in range(new["slots"].size()):
+			if int(new["slots"][i])==k:
+				if not held.has(i) or int(held[i][0])!=k:return {}
+				wear.append(held[i][1])
+		for i in range(new_bag.size()):
+			if int(new_bag[i][0])==k:
+				if not bag.has(i) or int(bag[i][0])!=k:return {}
+				wear.append(bag[i][1])
+		if wear.size()!=tools[k].size():return {}
+		out[k]=wear
+	return out
+
 static func hotbar_pickup(inv:Dictionary,slots:Array,amounts:Array,kind:int,received:int)->Dictionary:
 	var layout:=hotbar_reconcile(inv,slots,amounts,false)
 	var ids:Array=layout["slots"]
@@ -271,6 +431,19 @@ static func hotbar_reorder_tools(tools:Dictionary,old_slots:Array,new_slots:Arra
 
 # Plan real debits before touching stock. Explicit dragged hotbar sources get
 # priority; remaining requirements draw from the backpack, then hotbar.
+static func physical_craft_bag_debits(bag_rows:Array,needs:Dictionary,hotbar_debits:Array,bag_debits:Array)->Dictionary:
+	var rows:=bag_rows.duplicate(true)
+	var remaining:=needs.duplicate()
+	for row:Array in hotbar_debits:remaining[int(row[1])]=int(remaining.get(int(row[1]),0))-int(row[2])
+	for row in bag_debits:
+		if not row is Array or row.size()!=3 or not whole(row[0],0,4095) or not whole(row[1],1,255) or not whole(row[2],1,64):return {}
+		var index:=int(row[0]);var kind:=int(row[1]);var amount:=int(row[2])
+		if amount>int(remaining.get(kind,0)):return {}
+		rows=BAG.remove_exact(rows,index,kind,amount)
+		if rows.is_empty():return {}
+		remaining[kind]=int(remaining[kind])-amount
+	return {"rows":rows}
+
 static func hotbar_debit_plan(inv:Dictionary,slots:Array,amounts:Array,needs:Dictionary,explicit:Array=[])->Dictionary:
 	if not hotbar_counts_valid(inv,slots,amounts):return {}
 	var ids:=slots.duplicate()
@@ -314,27 +487,29 @@ static func hotbar_container_return(inv:Dictionary,slots:Array,amounts:Array,foo
 	out["inventory"]=trial
 	return out
 
-static func inventory_room(inv:Dictionary,kind:int,slots:Array=[],amounts:Array=[])->int:
+static func inventory_room(inv:Dictionary,kind:int,slots:Array=[],amounts:Array=[],bag_rows:Array=[])->int:
 	var physical:=slots.size()==HOTBAR_SLOTS and amounts.size()==HOTBAR_SLOTS
 	var bag:=hotbar_backpack(inv,slots,amounts) if physical else inv
 	var used:=inventory_occupied(bag)
 	if used>INVENTORY_SLOTS:return 0
+	var actual:=BAG.reconcile(bag,bag_rows) if not bag_rows.is_empty() else []
+	if not actual.is_empty() and actual.size()>INVENTORY_SLOTS:return 0
 	var count:=maxi(0,int(bag.get(kind,0)))
 	var size:=inventory_stack_size(kind)
 	var partial:=posmod(count,size)
-	var room:=(INVENTORY_SLOTS-used)*size+(size-partial if partial>0 else 0)
+	var room:=BAG.room(actual,kind) if not actual.is_empty() else (INVENTORY_SLOTS-used)*size+(size-partial if partial>0 else 0)
 	if physical:
 		for i in range(HOTBAR_SLOTS):
 			if int(slots[i])==0:room+=size
 			elif int(slots[i])==kind:room+=size-int(amounts[i])
 	return maxi(0,mini(room,(MAX_TOOL_STACK if kind in INVENTORY_DURABLE_IDS else MAX_STOCK)-int(inv.get(kind,0))))
 
-static func inventory_layout_fits(inv:Dictionary,slots:Array=[],amounts:Array=[])->bool:
+static func inventory_layout_fits(inv:Dictionary,slots:Array=[],amounts:Array=[],bag_rows:Array=[])->bool:
 	if slots.size()!=HOTBAR_SLOTS or amounts.size()!=HOTBAR_SLOTS:return inventory_occupied(inv)<=INVENTORY_SLOTS
-	var layout:=hotbar_reconcile(inv,slots,amounts)
-	return inventory_occupied(layout["backpack"])<=INVENTORY_SLOTS
+	var layout:=physical_layout(inv,slots,amounts,bag_rows)
+	return layout["bag_rows"].size()<=INVENTORY_SLOTS and BAG.matches(layout["bag_rows"],layout["backpack"])
 
-static func inventory_recipe_fits(inv:Dictionary,needs:Dictionary,result:int,amount:int,batches:int=1,slots:Array=[],amounts:Array=[])->bool:
+static func inventory_recipe_fits(inv:Dictionary,needs:Dictionary,result:int,amount:int,batches:int=1,slots:Array=[],amounts:Array=[],bag_rows:Array=[])->bool:
 	if result<=0 or amount<=0 or batches<=0:return false
 	var after:=inv.duplicate()
 	var totals:Dictionary={}
@@ -347,9 +522,9 @@ static func inventory_recipe_fits(inv:Dictionary,needs:Dictionary,result:int,amo
 		after[kind]=left
 	after[result]=int(after.get(result,0))+amount*batches
 	if int(after[result])>(MAX_TOOL_STACK if result in INVENTORY_DURABLE_IDS else MAX_STOCK):return false
-	return inventory_layout_fits(after,planned.get("slots",slots),planned.get("amounts",amounts))
+	return inventory_layout_fits(after,planned.get("slots",slots),planned.get("amounts",amounts),bag_rows)
 
-static func inventory_recipe_limit(inv:Dictionary,needs:Dictionary,result:int,amount:int,maximum:int=1664,slots:Array=[],amounts:Array=[])->int:
+static func inventory_recipe_limit(inv:Dictionary,needs:Dictionary,result:int,amount:int,maximum:int=1664,slots:Array=[],amounts:Array=[],bag_rows:Array=[])->int:
 	if result<=0 or amount<=0 or needs.is_empty():return 0
 	var spaces:=INVENTORY_SLOTS+(HOTBAR_SLOTS if slots.size()==HOTBAR_SLOTS and amounts.size()==HOTBAR_SLOTS else 0)
 	var limit:=mini(maximum,floori(float(spaces*inventory_stack_size(result))/amount))
@@ -357,7 +532,7 @@ static func inventory_recipe_limit(inv:Dictionary,needs:Dictionary,result:int,am
 		if int(needs[kind])<=0:return 0
 		limit=mini(limit,floori(float(int(inv.get(kind,0)))/int(needs[kind])))
 	for count in range(limit,0,-1):
-		if inventory_recipe_fits(inv,needs,result,amount,count,slots,amounts):return count
+		if inventory_recipe_fits(inv,needs,result,amount,count,slots,amounts,bag_rows):return count
 	return 0
 
 # Keep the remaining drop batches and their original expiration times.
@@ -576,6 +751,7 @@ static func valid_profile(record: Variant) -> bool:
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	if record.has("hotbar_amounts") and not hotbar_counts_valid(inventory_from_rows(rows),slots,record["hotbar_amounts"]):return false
+	if record.has("backpack_slots") and not BAG.valid_shape(record["backpack_slots"]):return false
 	return WOLF.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
