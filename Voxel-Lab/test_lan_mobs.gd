@@ -108,8 +108,8 @@ func run() -> void:
 			if rec.get("display_name")!="Fighter": continue
 			var stock:=STORE.inventory_from_rows(rec["inventory"])
 			var tools:=STORE.tools_from_rows(rec.get("tools",[]))
-			found=int(stock.get(66,0))==1 and int(stock.get(14,0))==1 and int(stock.get(20,0))==1 and int(tools.get(20,[0])[0])==1 and int(tools.get(14,[0])[0])>=9 and int(tools.get(14,[0])[0])<=34
-		if not check(found,"one club and exact tool wear persisted after all attacks"): return
+			found=int(stock.get(67,0))==1 and int(stock.get(66,0))==1 and int(stock.get(14,0))==1 and int(stock.get(20,0))==1 and int(tools.get(20,[0])[0])==1 and int(tools.get(14,[0])[0])>=9 and int(tools.get(14,[0])[0])<=34
+		if not check(found,"one club, rabbit hide, wolf hide and exact tool wear persisted after all attacks"): return
 		if not check(data["drops"].size()==1 and int(data["drops"][0][4])==14 and data["drops"][0].size()==8 and int(data["drops"][0][7])==17,"separate uncollected club saved with exact durability"): return
 		var malformed:=data.duplicate(true)
 		malformed["drops"][0][7]=41
@@ -119,7 +119,7 @@ func run() -> void:
 		return
 	if not check(await wait_for(func(): return l.ready_for_play),"real guest ready"): return
 	if resume:
-		if not check(g.stock(66)==1 and g.stock(14)==1 and g.stock(20)==1 and g.tool_remaining(20)==1 and g.club_durability.size()==1,"reconnect preserves club and axe wear"): return
+		if not check(g.stock(67)==1 and g.stock(66)==1 and g.stock(14)==1 and g.stock(20)==1 and g.tool_remaining(20)==1 and g.club_durability.size()==1,"reconnect preserves both hides, club and axe wear"): return
 	else:
 		await move(g,OBSERVE if observer else FIGHT)
 		if not check(await wait_for(func(): return is_instance_valid(g.goblin) and g.goblin.visible and animal(g,"rabbit")>0 and animal(g,"wolf")>0,10.0),"all three remote models/snapshot available"): return
@@ -129,7 +129,7 @@ func run() -> void:
 		if observer:
 			l.request_mob_attack(0) # far from goblin, cannot spoof damage
 			if not check(await wait_for(func(): return g.goblin_health==0 and animal(g,"rabbit")==-1 and animal(g,"wolf")==-1,55.0),"observer sees same kills and despawns"): return
-			if not check(g.stock(14)==0 and g.stock(66)==0,"observer cannot duplicate loot"): return
+			if not check(g.stock(14)==0 and g.stock(66)==0 and g.stock(67)==0,"observer cannot duplicate loot"): return
 		else:
 			if not check(await wait_for(func(): return g.health<=90 and g.stock(20)==1 and g.tool_remaining(20)==8,12.0),"nearest guest receives host AI damage and tool fixture"): return
 			g.assign_slot(1,20)
@@ -170,6 +170,10 @@ func run() -> void:
 				if not check(await wait_for(func(): return g.tool_remaining(20)==remaining,4.0),"wolf hit authority response"): return
 				await create_timer(.6).timeout
 			if not check(await wait_for(func(): return animal(g,"wolf")==-1 and g.tool_remaining(20)==1,5.0),"wolves preserve 70 HP and exact axe wear"): return
+			# Wolf hides are real ground loot since 0.1.90. Its .65s pickup grace
+			# and .2s authority tick can outlast the final .6s attack interval.
+			# Wait for the actual authoritative stock acknowledgement before leaving.
+			if not check(await wait_for(func(): return g.stock(67)==1,5.0),"one wolf hide ground loot collected before disconnect"): return
 			if not check(g.stock(14)==1,"animals do not create extra club loot"): return
 	l.begin_leave()
 	if not check(await wait_for(func(): return l.leave_finished,8.0) and l.leave_ok,"leave save acknowledged"): return
