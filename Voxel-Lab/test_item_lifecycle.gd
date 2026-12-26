@@ -66,7 +66,9 @@ func _run() -> void:
 		if int(game.call("stock",kind))!=1 or game.get("apple_drops").has(next_id): fail(label+" pickup or duplication")
 		if durable and int(game.call("equipment_items",kind)[0])!=durability: fail(label+" pickup durability")
 		player.position=original_pos
-		if int(game.call("chest_transfer",chest,kind,true,1))!=1 or int(game.call("stock",kind))!=0 or int(game.call("chest_transfer",chest,kind,true,1))!=0:
+		var source_slot:int=game.slot_items.find(kind)+1
+		if source_slot<1:fail(label+" pickup did not fill hotbar")
+		if int(game.call("chest_transfer",chest,kind,true,1,0,Vector3i(0,-999,0),source_slot))!=1 or int(game.call("stock",kind))!=0 or int(game.call("chest_transfer",chest,kind,true,1))!=0:
 			fail(label+" chest deposit")
 		if int(game.call("chest_transfer",chest,kind,false,1))!=1 or int(game.call("stock",kind))!=1 or int(game.call("chest_transfer",chest,kind,false,1))!=0:
 			fail(label+" chest withdrawal")

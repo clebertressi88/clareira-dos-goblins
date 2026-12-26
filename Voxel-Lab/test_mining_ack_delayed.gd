@@ -49,7 +49,8 @@ func run()->void:
 	g.player.position=Vector3(2.5,18,4.5)
 	g.player.rotation=Vector3.ZERO
 	g.camera.rotation=Vector3.ZERO
-	g.slot_items[0]=g.ITEM_STONE_PICK
+	if not check(g.assign_slot(1,g.ITEM_STONE_PICK),"request physical pickaxe slot"):return
+	if not check(await wait_for(func():return not l.hotbar_pending and g.selected_material()==g.ITEM_STONE_PICK,5),"authoritative pickaxe assigned"):return
 	g.selected=1
 	if not check(await wait_for(func():return g.block_at(U)==g.DIRT,15),"host chunk update"):return
 	await physics_frame

@@ -40,7 +40,7 @@ func run() -> void:
 	# Keep the wooden bucket in a chest and take it back; durability is not reset.
 	var chest:=Vector3i(23,18,22)
 	g.changes[chest]=g.CHEST
-	if not check(g.chest_transfer(chest,wood,true,1)==1 and g.stock(wood)==0 and g.chest_transfer(chest,wood,false,1)==1 and g.tool_remaining(wood)==3,"solo chest preserves individual wear"): return
+	if not check(g.chest_transfer(chest,wood,true,1,0,Vector3i(0,-999,0),1)==1 and g.stock(wood)==0 and g.chest_transfer(chest,wood,false,1)==1 and g.tool_remaining(wood)==3,"solo chest preserves individual wear"): return
 	g.assign_slot(1,wood)
 	if not check(g.drop_selected() and g.stock(wood)==0,"drop worn bucket"): return
 	var drop: int=g.next_apple_id-1

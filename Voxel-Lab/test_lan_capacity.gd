@@ -17,7 +17,8 @@ class FakeWorld:
 	const DAY_SECONDS:=1200.0
 	var sleep_dawn_committed:=false
 	var day_clock:=0.0
-	var slots: Array=[1,2,3,5,6,10]
+	var slots: Array=[0,0,0,0,0,0]
+	var slot_amounts:Array=[0,0,0,0,0,0]
 	var selected:=1
 	var craft_ok:=false
 	func _ready() -> void: add_child(player)
@@ -41,7 +42,7 @@ class FakeWorld:
 		else: torch_cells.erase(cell)
 	func lan_capture_profile() -> Dictionary:
 		var p:=player.position
-		return {"pose":[p.x,p.y,p.z,player.rotation.y,0.0],"health":health,"slots":slots.duplicate(),"selected":selected,"inventory":STORE.inventory_rows(inventory)}
+		return {"pose":[p.x,p.y,p.z,player.rotation.y,0.0],"health":health,"slots":slots.duplicate(),"hotbar_amounts":slot_amounts.duplicate(),"selected":selected,"inventory":STORE.inventory_rows(inventory)}
 	func lan_restore_profile(record: Dictionary) -> void:
 		var p: Array=record["pose"]
 		player.position=Vector3(p[0],p[1],p[2])
@@ -49,9 +50,16 @@ class FakeWorld:
 		health=int(record["health"])
 		slots=record["slots"].duplicate()
 		selected=int(record["selected"])
-		lan_apply_inventory(record["inventory"])
+		lan_apply_inventory(record["inventory"],record["slots"],record.get("hotbar_amounts",[]))
 		lan_apply_tools(record.get("tools",[]))
-	func lan_apply_inventory(rows: Array) -> void: inventory=STORE.inventory_from_rows(rows)
+	func lan_apply_inventory(rows:Array,layout_slots:Array=[],layout_amounts:Array=[]) -> void:
+		inventory=STORE.inventory_from_rows(rows)
+		var layout:=STORE.hotbar_reconcile(inventory,layout_slots if not layout_slots.is_empty() else slots,layout_amounts if not layout_amounts.is_empty() else slot_amounts)
+		slots=layout["slots"]
+		slot_amounts=layout["amounts"]
+	func lan_craft_batch_result(ok:bool,_kind:int,_amount:int,_batches:int,rows:Array,layout_slots:Array=[],layout_amounts:Array=[],_debits:Array=[]) -> void:
+		lan_apply_inventory(rows,layout_slots,layout_amounts)
+		craft_ok=ok
 	func lan_apply_tools(rows: Array) -> void: tools=STORE.tools_from_rows(rows)
 	func lan_craft_result(ok: bool,_kind: int,_amount: int) -> void: craft_ok=ok
 	func lan_set_health(hp: int) -> void: health=hp

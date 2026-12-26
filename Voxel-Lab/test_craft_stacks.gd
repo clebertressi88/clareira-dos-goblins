@@ -162,9 +162,10 @@ func run() -> void:
 	# Ordinary inventory Shift-right uses an empty hotbar slot, never overwrites
 	# full slots; native left drag still targets a specific slot.
 	await grid(false)
-	game.slot_items.assign([1,2,3,5,6,8])
+	game.slot_items.fill(0);game.slot_amounts.fill(0)
 	for k:int in [1,3,5,6,8]: set_stock(k,1)
 	set_stock(2,0)
+	for i:int in [0,2,3,4,5]:game.assign_slot(i+1,[1,2,3,5,6,8][i])
 	set_stock(10,12)
 	set_stock(11,12)
 	game.refresh_inventory()

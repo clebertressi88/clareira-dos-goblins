@@ -76,7 +76,8 @@ func run()->void:
 		var old:float=.21 if group==0 else .12
 		var duration:float=.28 if group==0 else .16
 		var uses:int=g.tool_remaining(tool)
-		g.slot_items[0]=tool
+		if not check(g.assign_slot(1,tool),"assign physical shovel"):return
+		if not solo and not check(await wait_for(func():return not g.lan.hotbar_pending and g.selected_material()==tool,5),"authoritative shovel assigned"):return
 		if not check(is_equal_approx(g.mining_seconds(g.DIRT,tool),duration),"actual local duration"):return
 		var first:Vector3i=CELLS[group*2]
 		if not check(hit_cell(g.mining_ray())==first,"real camera ray targets dirt"):return

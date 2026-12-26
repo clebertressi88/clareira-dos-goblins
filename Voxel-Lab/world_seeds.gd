@@ -2,9 +2,12 @@ extends RefCounted
 # Profile 5 is immutable once released. Numeric seed identifies a new world;
 # old profiles retain original paths, descriptors and generation entirely.
 const PROFILE:=5
+const NEW_PROFILE:=6
 const MAX_SEED:=2147483647
 const SOLO_PREFIX:="voxel_world_seed_"
 const LAN_PREFIX:="voxel_lan_seed_"
+const SOLO_V2_PREFIX:="voxel_world_seed_v2_"
+const LAN_V2_PREFIX:="voxel_lan_seed_v2_"
 
 static func valid(seed:Variant)->bool:
 	return (seed is int or seed is float) and is_finite(float(seed)) and float(seed)>=1.0 and float(seed)<=float(MAX_SEED) and floorf(float(seed))==float(seed)
@@ -15,9 +18,12 @@ static func parse(raw:String)->int:
 	var result:=int(s)
 	return result if valid(result) else 0
 
-static func path_for(seed:int,lan:bool)->String:
-	if not valid(seed):return ""
-	return "user://"+(LAN_PREFIX if lan else SOLO_PREFIX)+str(seed)+".json"
+static func prefix_for(lan:bool,profile:int)->String:
+	if profile==6:return LAN_V2_PREFIX if lan else SOLO_V2_PREFIX
+	return LAN_PREFIX if lan else SOLO_PREFIX
+static func path_for(seed:int,lan:bool,profile:int=5)->String:
+	if not valid(seed) or profile not in [5,6]:return ""
+	return "user://"+prefix_for(lan,profile)+str(seed)+".json"
 
 static func exists(path:String)->bool:
 	if path.is_empty():return false
@@ -26,8 +32,8 @@ static func exists(path:String)->bool:
 		if name.begins_with(path.get_file()+".tmp-"):return true
 	return false
 
-static func existing(lan:bool)->Array[int]:
-	var prefix:=LAN_PREFIX if lan else SOLO_PREFIX
+static func existing(lan:bool,profile:int=5)->Array[int]:
+	var prefix:=prefix_for(lan,profile)
 	var seeds:Array[int]=[]
 	for name:String in DirAccess.get_files_at("user://"):
 		if not name.begins_with(prefix): continue
@@ -39,8 +45,8 @@ static func existing(lan:bool)->Array[int]:
 		var seed:=parse(suffix.substr(0,stop))
 		if seed>0 and seed not in seeds: seeds.append(seed)
 	seeds.sort_custom(func(a:int,b:int):
-		var aa:=modified(path_for(a,lan))
-		var bb:=modified(path_for(b,lan))
+		var aa:=modified(path_for(a,lan,profile))
+		var bb:=modified(path_for(b,lan,profile))
 		return aa>bb if aa!=bb else a<b)
 	return seeds
 
@@ -50,10 +56,10 @@ static func modified(path:String)->int:
 		if FileAccess.file_exists(path+suffix):result=maxi(result,FileAccess.get_modified_time(path+suffix))
 	return result
 
-static func random_unused(lan:bool)->int:
+static func random_unused(lan:bool,profile:int=5)->int:
 	var rng:=RandomNumberGenerator.new()
 	rng.randomize()
 	for attempt in range(64):
 		var seed:=rng.randi_range(1,MAX_SEED)
-		if not exists(path_for(seed,lan)):return seed
+		if not exists(path_for(seed,lan,profile)):return seed
 	return 0

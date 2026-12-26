@@ -120,7 +120,7 @@ func _run() -> void:
 	if int(game.get("stone_count"))!=91 or int(game.get("health"))!=78 or absf(float(game.get("hunger"))-33.5)>.01 or absf(float(game.get("oxygen"))-12.5)>.01 or absf(float(game.get("drown_timer"))-.4)>.01 or absf(float(game.get("starving_timer"))-4.2)>.01:
 		fail("survival real reload")
 		return
-	if game.get("bed_respawn")!=bed or not game.call("bed_safe_position",bed).is_finite() or int(game.get("selected"))!=4 or int(game.call("selected_material"))!=18:
+	if game.get("bed_respawn")!=bed or not game.call("bed_safe_position",bed).is_finite() or int(game.get("selected"))!=4 or int(game.call("selected_material"))!=0:
 		fail("checkpoint and hotbar reload")
 		return
 	if int(game.get("worn_armor").get(50,0))!=43 or not game.call("toggle_armor",50) or int(game.call("tool_remaining",50))!=43:

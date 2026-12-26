@@ -25,10 +25,9 @@ func run()->void:
 	if solo:
 		var kinds:Array=[g.GLASS,g.COAL_ORE,g.ITEM_CHARCOAL,g.WOOD,g.ITEM_APPLE,g.ITEM_WHEAT,g.CHEST,g.ITEM_WOOD_PICK]
 		for kind:int in kinds:
-			g.slot_items[0]=kind
-			g.selected=1
 			if kind==g.ITEM_WOOD_PICK: g.grant_tool(kind,5)
 			else: g.change_stock(kind,1)
+			g.assign_slot(1,kind)
 			var before:int=g.stock(kind)
 			g.update_mining_view_pose(.05)
 			if not check(item.visible and item.mesh!=null and item.material_override!=null and g.stock(kind)==before,"render real held kind "+str(kind)): return
@@ -38,7 +37,7 @@ func run()->void:
 			if kind==g.GLASS and not check(item.material_override==g.glass_material and g.glass_material.transparency!=0,"glass alpha"): return
 			if kind==g.ITEM_CHARCOAL and not check(item.mesh==g.charcoal_mesh and item.material_override==g.charcoal_material,"coal authentic shape"): return
 			if kind==g.ITEM_WOOD_PICK and not check(is_equal_approx(item.scale.x,1.0) and item.mesh==g.dropped_tool_meshes[kind],"tool original scale"): return
-		g.slot_items[0]=g.GLASS
+		g.assign_slot(1,g.GLASS)
 		g.change_stock(g.GLASS,-g.stock(g.GLASS))
 		g.update_mining_view_pose(.05)
 		if not check(not item.visible,"depleted slot empty"): return
@@ -53,11 +52,9 @@ func run()->void:
 		for id:int in lan.participants:
 			lan.inventories[id][g.GLASS]=1
 			lan.inventories[id][g.ITEM_CHARCOAL]=1
-			if id!=1: lan._inventory_sync.rpc_id(id,LAN.STORE.inventory_rows(lan.inventories[id]))
-			else: lan._inventory_sync(LAN.STORE.inventory_rows(lan.inventories[id]))
+			lan._send_stock(id)
 	if not check(await wait_for(func():return g.stock(g.GLASS)>0 and g.stock(g.ITEM_CHARCOAL)>0),"authoritative inventory arrives"): return
-	g.slot_items[0]=g.GLASS if host else g.ITEM_CHARCOAL
-	g.selected=1
+	g.assign_slot(1,g.GLASS if host else g.ITEM_CHARCOAL)
 	var expected:int=g.ITEM_CHARCOAL if host else g.GLASS
 	if not check(await wait_for(func():return remote_kind(lan,other)==expected),"other peer receives held item kind"): return
 	var remote:MeshInstance3D=lan.avatars[other].get_node("PlayerVisual/HeldItem")

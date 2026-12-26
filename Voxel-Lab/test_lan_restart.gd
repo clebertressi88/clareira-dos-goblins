@@ -210,8 +210,9 @@ func run() -> void:
 			if int(game.call("tool_remaining",21))!=29 or game.call("block_at",tool_cell)!=0:
 				fail("actual host tool wear and mining")
 				return
-			# A broken tool leaves its ID in the hotbar. The GUI must mine as a hand.
-			game.get("slot_items")[2]=22
+			# Broken tool leaves a physically empty slot; the GUI must mine as a hand.
+			game.get("slot_items")[2]=0
+			game.get("slot_amounts")[2]=0
 			game.set("selected",3)
 			var hand_cell:=Vector3i(-3,int(game.call("height_at",-3,0)),0)
 			if not bool(game.call("start_mining",hand_cell)) or int(game.get("mining_network_tool"))!=0:
