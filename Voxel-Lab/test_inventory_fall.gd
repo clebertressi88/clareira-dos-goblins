@@ -13,7 +13,14 @@ func peer(hosting:bool) -> Node:
 	count+=1
 	var game:Node=load("res://lab.tscn").instantiate()
 	game.name="FallWorld"+str(count)
-	root.add_child(game)
+	# Simulate different computers: each peer owns an independent physics world.
+	# Otherwise the host-side clone of the guest collides with the guest body.
+	var view:=SubViewport.new()
+	view.name="FallView"+str(count)
+	view.own_world_3d=true
+	view.size=Vector2i(640,360)
+	root.add_child(view)
+	view.add_child(game)
 	game.set_physics_process(false)
 	game.lan_mode=true
 	set_multiplayer(SceneMultiplayer.new(),game.get_path())
@@ -27,7 +34,7 @@ func close_peer(session:Node) -> void:
 	session.set_process(false)
 	if is_instance_valid(session.discovery): session.discovery.stop_advertising()
 	session.multiplayer.multiplayer_peer.close()
-	session.game.queue_free()
+	session.game.get_parent().queue_free()
 	await process_frame
 func wait_ready(session:Node) -> bool:
 	for i in range(100):
@@ -42,6 +49,8 @@ func key(code:Key,pressed:bool) -> void:
 	Input.parse_input_event(e)
 	await process_frame
 func run() -> void:
+	# Match the game’s normal frame cadence while both real ENet peers run here.
+	Engine.max_fps=60
 	prefix="user://fall_ci_"+STORE.token()
 	var host:=peer(true)
 	var guest:=peer(false)
@@ -57,6 +66,22 @@ func run() -> void:
 	guest.game.fall_tracking=false
 	guest.game.edge_anchor=false
 	guest.game.health=100
+	# The fixture teleports from spawn, where initial bodies may overlap.
+	# Let the real host accept the airborne pose and send a fresh zero-contact
+	# snapshot before starting gravity; do not confuse a stale spawn impulse
+	# with keyboard motion while the inventory is open.
+	var settled:=false
+	var clear_samples:=0
+	for i in range(40):
+		await create_timer(.1).timeout
+		if Vector3(host.positions[id]).distance_to(drop)<.01 and Vector3(host.contact_forces.get(id,Vector3.ZERO))==Vector3.ZERO and guest.game.lan_contact_target==Vector3.ZERO:
+			clear_samples+=1
+			if clear_samples>=3:
+				settled=true
+				break
+		else:
+			clear_samples=0
+	if not check(settled,"host accepted isolated airborne pose; fresh contact cleared"): return
 	guest.game.set_physics_process(true)
 	await create_timer(.13).timeout
 	var before:float=guest.game.player.position.y
