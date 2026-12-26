@@ -144,21 +144,23 @@ jobs:
             Write-Host $output
             return @{ RC=$rc; Output=$output }
           }
+          $script = if (${{ matrix.jitter }} -eq 600) { 'test_lan_mobs_forced.gd' } else { 'test_lan_mobs.gd' }
           foreach ($attempt in @(1,2,3,4)) {
             foreach ($phase in @('initial','resume')) {
-              $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot "mobs-host-$attempt")
+              $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://$script -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot "mobs-host-$attempt")
               Start-Sleep -Seconds 2
-              $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-join 127.0.0.1 nome=Fighter $phase" (Join-Path $testRoot "mobs-fighter-$attempt")
+              $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://$script -- --lan-join 127.0.0.1 nome=Fighter $phase" (Join-Path $testRoot "mobs-fighter-$attempt")
               $jobs = @($hostJob,$guestJob)
               if ($phase -eq 'initial') {
                 Start-Sleep -Milliseconds ${{ matrix.jitter }}
-                $observerJob = Start-Godot '--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-join 127.0.0.1 nome=Observer observer' (Join-Path $testRoot "mobs-observer-$attempt")
+                $observerJob = Start-Godot "--headless --path Voxel-Lab --script res://$script -- --lan-join 127.0.0.1 nome=Observer observer" (Join-Path $testRoot "mobs-observer-$attempt")
                 $jobs += $observerJob
               }
               $failed = $false
               foreach ($task in $jobs) {
                 $r = Collect-Godot $task
-                if ($r.RC -ne 0 -or $r.Output -match 'SCRIPT ERROR:|Parse Error') { $failed = $true }
+                if ($r.RC -ne 0 -or $r.Output -match 'SCRIPT ERROR:|Parse Error' -or $r.Output -notmatch 'MOBS (HOST|GUEST) OK') { $failed = $true }
+                if (${{ matrix.jitter }} -eq 600 -and $phase -eq 'initial' -and $r.Output -match 'MOBS GUEST OK: AI damage' -and $r.Output -notmatch 'MOBS PICKUP WALK') { throw 'Forced outside pickup radius did not exercise the walk.' }
               }
               Write-Host "MOBS PROBE attempt=$attempt phase=$phase failed=$failed"
               if ($failed) { throw "Mob diagnostic failed, complete process output above." }

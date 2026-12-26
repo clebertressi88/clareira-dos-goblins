@@ -66,7 +66,6 @@ func run() -> void:
 		for id:int in l.participants:
 			if l.participant_names.get(id)=="Fighter": fighter=id
 		if not check(fighter!=0,"fighter identity"): return
-		var fighter_identity:String=l.participants[fighter]
 		if not resume:
 			if not check(await wait_for(func(): return Vector3(l.positions[fighter]).distance_to(FIGHT)<.3),"guest near actual mob"): return
 			# Actual host physics tick chooses the remote fighter, winds up and
@@ -101,14 +100,11 @@ func run() -> void:
 			g.lan_advance_mobs(.02,{1:g.player.position})
 			if not check(g.goblin_health==0 and g.goblin_respawn_timer>g.goblin_death_cooldown-.1,"unloaded defeat preserves respawn delay"): return
 			if not check(l.spawn_mob_club(Vector3i(80,18,80),17),"fixture uncollected durable club before host shutdown"): return
-		var entry:Dictionary=l.profiles.get(fighter_identity,{})
-		print("MOBS PROBE host before save resume=",resume," inventory=",entry.get("inventory",[])," tools=",entry.get("tools",[])," display=",entry.get("display_name","")," drops=",l._ground_save_rows())
 		if not check(l.save_now(),"actual host save"): return
 		var data:Dictionary=STORE.load_recovery(l.world_path)["data"]
 		var found:=false
 		for identity in data["profiles"]:
 			var rec: Dictionary=data["profiles"][identity]
-			print("MOBS PROBE saved profile fighter_id=",identity==fighter_identity," display=",rec.get("display_name","")," stock=",rec.get("inventory",[])," tools=",rec.get("tools",[]))
 			if rec.get("display_name")!="Fighter": continue
 			var stock:=STORE.inventory_from_rows(rec["inventory"])
 			var tools:=STORE.tools_from_rows(rec.get("tools",[]))
@@ -174,12 +170,22 @@ func run() -> void:
 				if not check(await wait_for(func(): return g.tool_remaining(20)==remaining,4.0),"wolf hit authority response"): return
 				await create_timer(.6).timeout
 			if not check(await wait_for(func(): return animal(g,"wolf")==-1 and g.tool_remaining(20)==1,5.0),"wolves preserve 70 HP and exact axe wear"): return
-			# Wolf hides are real ground loot since 0.1.90. Its .65s pickup grace
-			# and .2s authority tick can outlast the final .6s attack interval.
-			# Wait for the actual authoritative stock acknowledgement before leaving.
-			if not check(await wait_for(func(): return g.stock(67)==1,5.0),"one wolf hide ground loot collected before disconnect"): return
+			# The wolf attack radius is larger than the pickup radius; the
+			# interpolated creature position is not necessarily the loot cell.
+			# Wait for the actual authority ground row (or an automatic pickup),
+			# then walk over that physical item if it is still on the ground.
+			if not check(await wait_for(func(): return g.stock(67)==1 or 67 in g.drop_kinds.values(),5.0),"wolf hide delivered as stock or synchronized ground item"): return
+			if g.stock(67)==0:
+				var hide_id:=-1
+				for drop_id:int in g.drop_kinds:
+					if int(g.drop_kinds[drop_id])==67:
+						hide_id=drop_id
+						break
+				if not check(hide_id>=0 and g.apple_drops.has(hide_id) and g.drop_amount(hide_id)==1,"one physical wolf hide on ground"):return
+				await move(g,Vector3(g.apple_drops[hide_id]))
+				print("MOBS PICKUP WALK: synchronized wolf hide")
+			if not check(await wait_for(func(): return g.stock(67)==1 and 67 not in g.drop_kinds.values(),5.0),"one wolf hide ground loot collected before disconnect"): return
 			if not check(g.stock(14)==1,"animals do not create extra club loot"): return
-	print("MOBS PROBE guest pre-leave observer=",observer," resume=",resume," stocks=",[g.stock(14),g.stock(20),g.stock(66),g.stock(67)]," club=",g.club_durability," axe=",g.equipment_items(20)," slots=",g.slot_items," amounts=",g.slot_amounts)
 	l.begin_leave()
 	if not check(await wait_for(func(): return l.leave_finished,8.0) and l.leave_ok,"leave save acknowledged"): return
 	print("MOBS GUEST OK: "+("resume" if resume else ("observer" if observer else "AI damage, LOS, exact hits and loot")))
