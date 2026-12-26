@@ -112,6 +112,9 @@ func run() -> void:
 				break
 		if grass!=Vector3i.ZERO: break
 	host.changes[grass]=1
+	# Dedicated agricultural tests cover the hoe and tuft acquisition. The network
+	# transport fixture starts with prepared farmland for its three crop species.
+	for soil in [Vector3i(4,-1,1),Vector3i(3,-1,1),Vector3i(3,-1,0)]:host.changes[soil]=75
 	var client:=FakeWorld.new()
 	client.name="TestClient"
 	root.add_child(client)
@@ -172,7 +175,11 @@ func run() -> void:
 	client_lan.request_block(false,grass,1)
 	await create_timer(.25).timeout
 	await collect_near(client_lan,grass)
-	if not check(int(client.inventory.get(44,0))==1,"grass gives network seed"): return
+	if not check(int(client.inventory.get(44,0))==0 and int(client.inventory.get(2,0))==1,"grass block yields dirt, no free network seed"): return
+	var farmer_id: int=client_lan.multiplayer.get_unique_id()
+	if not check(host_lan._stock_add(farmer_id,44,1),"grant starting crop seed on host"):return
+	host_lan._send_stock(farmer_id)
+	await create_timer(.25).timeout
 	var crop:=Vector3i(4,0,1)
 	client_lan.request_crop(true,crop)
 	await create_timer(.25).timeout
@@ -183,7 +190,6 @@ func run() -> void:
 	client_lan.request_crop(false,crop)
 	await create_timer(.25).timeout
 	if not check(not host.crop_growth.has(crop) and not client.crop_growth.has(crop) and int(client.inventory.get(44,0))==2 and int(client.inventory.get(45,0))==1,"shared harvest and stock"): return
-	var farmer_id: int=client_lan.multiplayer.get_unique_id()
 	# Fixture grants initial seeds on the authority, never via client messages.
 	if not check(host_lan._stock_add(farmer_id,58,2) and host_lan._stock_add(farmer_id,60,2),"crop seed fixture"): return
 	host_lan._send_stock(farmer_id)

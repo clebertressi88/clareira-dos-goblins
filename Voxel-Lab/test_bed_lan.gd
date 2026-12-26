@@ -55,6 +55,7 @@ func run()->void:
 		if not check(await until(func(): return lan.ready_for_play and (lan.participants.size()==2 if host else lan.avatars.has(1))),"reconnected saved world"): quit(1); return
 		var expected:=base if host else second
 		check(game.bed_respawn==expected and game.bed_base_for(expected)==expected,"individual spawn restored on fresh process")
+		check(game.block_at(second)==77 and game.block_at(second+STORE.bed_direction(int(lan.orientations.get(second,2))))==78,"leather pair restored")
 		check(game.day_clock<1200 and not game.lan_sleeping,"saved dawn and no persisted sleep vote")
 		if host:
 			var id:int=lan.participants.keys().filter(func(k): return k!=1)[0]
@@ -90,22 +91,26 @@ func run()->void:
 						lan._commit_structure_rows([[cell,3 if y==-1 else 0,-1]],1,0,0)
 		game.player.position=Vector3(base)+Vector3(.5,0,-1.5)
 		lan._capture_host()
-		lan._stock_add(1,59,81)
+		lan._stock_add(1,59,54)
+		lan._stock_add(1,66,3)
 		lan._stock_add(1,10,9)
 		lan._send_stock(1)
-		lan.request_craft([59,59,59,59,59,59,59,59,59],9)
+		lan.request_craft([59,59,59,59,59,59,59,59,59],6)
 		await delay()
-		check(game.stock(65)==9 and game.stock(59)==0,"nine wheat per hay")
-		lan.request_craft([65,65,65,10,10,10,0,0,0],3)
+		check(game.stock(65)==6 and game.stock(59)==0,"nine wheat per hay")
+		lan.request_craft([65,65,65,10,10,10,0,0,0],2)
 		await delay()
-		check(game.stock(37)==3 and game.stock(65)==0,"three hay and three planks per bed")
+		check(game.stock(37)==2 and game.stock(65)==0,"three hay and three planks per bed")
+		lan.request_craft([66,66,66,10,10,10,0,0,0],1)
+		await delay()
+		check(game.stock(77)==1 and game.stock(66)==0,"rabbit hide bed recipe distinct")
 		for p in [base,second,third]:
 			game.player.position=Vector3(p)+Vector3(.5,0,-1.5)
 			game.player.rotation.y=0
 			lan._capture_host()
-			lan.request_block(true,p,37)
+			lan.request_block(true,p,77 if p==second else 37)
 			await delay()
-			check(game.bed_base_for(p)==p,"paired bed placed")
+			check(game.bed_base_for(p)==p and game.block_at(p)==(77 if p==second else 37),"paired bed placed correct variety")
 		game.player.position=Vector3(base)+Vector3(.5,0,-1.5)
 		lan._capture_host()
 		game.day_clock=1300
@@ -154,6 +159,7 @@ func run()->void:
 		var label:=OS.get_environment("BED_GUEST")
 		var p:=second if label=="a" else third
 		if not check(await until(func(): return lan.ready_for_play and seen("beds") and game.bed_base_for(p)==p),"synced bed"): quit(1); return
+		check(game.block_at(p)==(77 if label=="a" else 37),"guest sees correct bed variety")
 		game.player.position=Vector3(p)+Vector3(.5,0,-1.5)
 		await delay()
 		mark(label)

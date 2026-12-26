@@ -299,9 +299,12 @@ func run() -> void:
 	first.request_chest_transfer(chest,5,true,6)
 	await create_timer(.25).timeout
 	if not check(int(first.game.inventory.get(5,0))==0 and host_lan.shared_chests[chest][5]==70 and STORE.chest_occupied_slots(host_lan.shared_chests[chest])==2,"chest two physical stacks"): return
+	var saved_ground:int=host_lan.ground_item_total
+	host_lan.ground_item_total=STORE.MAX_GROUND_ITEMS
 	first.request_block(false,chest,30)
 	await create_timer(.25).timeout
-	if not check(host.changes.get(chest)==30,"cannot break nonempty chest"): return
+	if not check(host.changes.get(chest)==30 and host_lan.shared_chests[chest][5]==70,"cannot spill nonempty chest when ground is full"): return
+	host_lan.ground_item_total=saved_ground
 	guests[1].request_chest_transfer(chest,5,false,64)
 	guests[2].request_chest_transfer(chest,5,false,64)
 	await create_timer(.4).timeout

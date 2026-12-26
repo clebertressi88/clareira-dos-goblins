@@ -234,8 +234,8 @@ func _run() -> void:
 	await check_recipe("Bloco de palha",[59,59,59,59,59,59,59,59,59],65,1)
 	game.call("change_stock",65,2)
 	await check_recipe("Cama de palha",[65,65,65,10,10,10,0,0,0],37,1)
-	await check_recipe("Cama de couro superior",[66,66,66,10,10,10,0,0,0],37,1)
-	await check_recipe("Cama de couro inferior",[0,0,0,66,66,66,10,10,10],37,1)
+	await check_recipe("Cama de couro superior",[66,66,66,10,10,10,0,0,0],77,1)
+	await check_recipe("Cama de couro inferior",[0,0,0,66,66,66,10,10,10],77,1)
 	for mat: int in [10,3]:
 		var suffix: String="madeira" if mat==10 else "pedra"
 		var pick:=17 if mat==10 else 18
