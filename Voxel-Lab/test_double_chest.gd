@@ -35,8 +35,10 @@ func run()->void:
 			game.player.position=Vector3(p)+Vector3(.5,0,-1.5)
 			check(game.place_block(p,30,12 if p==c else 4),"solo chest placement")
 		check(game.chest_pair_for(a)==b and game.chest_pair_for(b)==a and game.chest_pair_for(c)==c,"solo pair + Shift independent")
-		game.change_stock(5,3585)
-		for i in range(56): check(game.chest_transfer(a,5,true,64)==64,"fill 56×64")
+		for i in range(56):
+			game.change_stock(5,64)
+			check(game.chest_transfer(a,5,true,64)==64,"fill 56×64 with real backpack batches")
+		game.change_stock(5,1)
 		check(total()==3584 and game.chest_transfer(b,5,true,1)==0,"exact 56 stack cap")
 		game.open_storage(b,30)
 		await process_frame
@@ -79,8 +81,6 @@ func run()->void:
 	if host:
 		var guest_id:int=lan.participants.keys().filter(func(id):return id!=1)[0]
 		lan._stock_add(1,30,4)
-		lan._stock_add(1,5,3585,true)
-		lan._send_stock(1)
 		for p in [a,b,c]:
 			game.player.position=Vector3(p)+Vector3(.5,0,-1.5)
 			lan._capture_host()
@@ -98,8 +98,11 @@ func run()->void:
 		await create_timer(.2).timeout
 		check(game.chest_item_buttons.size()==56 and game.open_chest_cells.has(a) and game.open_chest_cells.has(b),"LAN 56 / both lids")
 		for i in range(56):
+			check(lan._stock_add(1,5,64),"legal backpack stock batch")
+			lan._send_stock(1)
 			lan.request_chest_transfer(b,5,true,64)
 			await create_timer(.10).timeout
+		lan._stock_add(1,5,1);lan._send_stock(1)
 		check(total()==3584,"LAN 56×64")
 		lan.request_chest_transfer(a,5,true,1)
 		await create_timer(.15).timeout
@@ -118,7 +121,8 @@ func run()->void:
 			if peer!=1:
 				lan._chest_sync.rpc_id(peer,a,[])
 				lan._chest_sync.rpc_id(peer,b,[])
-		lan._stock_add(1,5,71-game.stock(5));lan._send_stock(1)
+		lan._stock_add(1,5,-game.stock(5));lan._send_stock(1)
+		lan._stock_add(1,5,71);lan._send_stock(1)
 		await create_timer(.14).timeout
 		lan.request_chest_transfer(b,5,true,64)
 		await create_timer(.14).timeout

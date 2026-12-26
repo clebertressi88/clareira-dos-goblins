@@ -837,6 +837,10 @@ jobs:
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          $chestPhysical = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_slots_physical.gd' (Join-Path $testRoot 'chest-physical')
+          if ($chestPhysical -notmatch 'CHEST PHYSICAL errors=0') { throw 'Slots fisicos, durabilidade, migracao e sincronizacao do bau falharam.' }
+          $chestVisual = Run-Godot '--headless --path Voxel-Lab --script res://test_double_chest_visual.gd' (Join-Path $testRoot 'double-chest-visual')
+          if ($chestVisual -notmatch 'CHEST VISUAL TEST ERRORS 0') { throw 'Visual unificado, tampa e sincronizacao do bau duplo falharam.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
