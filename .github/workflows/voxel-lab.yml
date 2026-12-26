@@ -454,6 +454,30 @@ jobs:
           if ($lan -notmatch 'LAN OK' -or $lan -notmatch 'LAN TOOLS OK') { throw 'Teste LAN nao passou.' }
           $lanCapacity = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_capacity.gd' (Join-Path $testRoot 'lan-capacity')
           if ($lanCapacity -notmatch 'LAN TOOLS CAPACITY OK' -or $lanCapacity -notmatch 'LAN SIGN OK' -or $lanCapacity -notmatch 'LAN ROOF SLAB OK' -or $lanCapacity -notmatch 'LAN GLASS OK' -or $lanCapacity -notmatch 'LAN FURNACE ORE OK' -or $lanCapacity -notmatch 'LAN CHEST OK' -or $lanCapacity -notmatch 'LAN DOOR GATE OK' -or $lanCapacity -notmatch 'LAN CONSTRUCTION OK' -or $lanCapacity -notmatch 'LAN CAPACITY OK') { throw 'Capacidade de oito jogadores falhou.' }
+          $menuProfile = Join-Path $testRoot 'main-menu-solo'
+          $menuSolo = Run-Godot '--headless --path Voxel-Lab --script res://test_main_menu_flow.gd' $menuProfile
+          if ($menuSolo -notmatch 'MAIN MENU SOLO errors=0') { throw 'Menu inicial, retorno e save solo falharam.' }
+          $menuReopen = Run-Godot '--headless --path Voxel-Lab --script res://test_main_menu_flow.gd -- reopen-case' $menuProfile
+          if ($menuReopen -notmatch 'MAIN MENU REOPEN errors=0') { throw 'Reabertura e renomeacao no menu falharam.' }
+          foreach ($marker in @('main-menu-ready-1','main-menu-ready-2','main-menu-guest-rejoined')) {
+            Remove-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "Voxel-Lab/.godot/$marker") -Force -ErrorAction SilentlyContinue
+          }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_main_menu_flow.gd -- host-case' (Join-Path $testRoot 'main-menu-host')
+          try {
+            $menuReady = Join-Path $env:GITHUB_WORKSPACE 'Voxel-Lab/.godot/main-menu-ready-1'
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not (Test-Path -LiteralPath $menuReady)) {
+              if ($hostJob.Proc.HasExited) { $null = Wait-Godot $hostJob; throw 'Host menu encerrou antes de abrir.' }
+              if ((Get-Date) -ge $deadline) { throw 'Host menu nao abriu a tempo.' }
+              Start-Sleep -Milliseconds 250
+            }
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_main_menu_flow.gd -- guest-case' (Join-Path $testRoot 'main-menu-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'MAIN MENU HOST errors=0' -or $g -notmatch 'MAIN MENU GUEST errors=0') { throw 'Menu LAN, retorno, reentrada e salvamento falharam.' }
+            } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
+          } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
           $lanMenu = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_menu.gd' (Join-Path $testRoot 'lan-menu')
           if ($lanMenu -notmatch 'LAN MENU OK') { throw 'Menu e busca de LAN falharam.' }
           $creatures = Run-Godot '--headless --path Voxel-Lab --script res://test_creature_behavior.gd' (Join-Path $testRoot 'creatures')
