@@ -2,7 +2,7 @@ extends RefCounted
 # Profile 5 is immutable once released. Numeric seed identifies a new world;
 # old profiles retain original paths, descriptors and generation entirely.
 const PROFILE:=5
-const NEW_PROFILE:=7
+const NEW_PROFILE:=8
 const MAX_SEED:=2147483647
 const SOLO_PREFIX:="voxel_world_seed_"
 const LAN_PREFIX:="voxel_lan_seed_"
@@ -10,6 +10,8 @@ const SOLO_V2_PREFIX:="voxel_world_seed_v2_"
 const LAN_V2_PREFIX:="voxel_lan_seed_v2_"
 const SOLO_V3_PREFIX:="voxel_world_seed_v3_"
 const LAN_V3_PREFIX:="voxel_lan_seed_v3_"
+const SOLO_V4_PREFIX:="voxel_world_seed_v4_"
+const LAN_V4_PREFIX:="voxel_lan_seed_v4_"
 
 static func valid(seed:Variant)->bool:
 	return (seed is int or seed is float) and is_finite(float(seed)) and float(seed)>=1.0 and float(seed)<=float(MAX_SEED) and floorf(float(seed))==float(seed)
@@ -21,11 +23,12 @@ static func parse(raw:String)->int:
 	return result if valid(result) else 0
 
 static func prefix_for(lan:bool,profile:int)->String:
+	if profile==8:return LAN_V4_PREFIX if lan else SOLO_V4_PREFIX
 	if profile==7:return LAN_V3_PREFIX if lan else SOLO_V3_PREFIX
 	if profile==6:return LAN_V2_PREFIX if lan else SOLO_V2_PREFIX
 	return LAN_PREFIX if lan else SOLO_PREFIX
 static func path_for(seed:int,lan:bool,profile:int=5)->String:
-	if not valid(seed) or profile not in [5,6,7]:return ""
+	if not valid(seed) or profile not in [5,6,7,8]:return ""
 	return "user://"+prefix_for(lan,profile)+str(seed)+".json"
 
 static func exists(path:String)->bool:
@@ -69,18 +72,18 @@ static func random_unused(lan:bool,profile:int=5)->int:
 
 # Explicit immutable profile routing; old seeds retain their original paths.
 static func world_tag(profile:int)->String:
-	return "unified-v3" if profile==7 else ("unified-v2" if profile==6 else "unified-v1")
+	return "unified-v4" if profile==8 else ("unified-v3" if profile==7 else ("unified-v2" if profile==6 else "unified-v1"))
 
 static func solo_arg(profile:int)->String:
-	return "--world-seed-v3" if profile==7 else ("--world-seed-v2" if profile==6 else "--world-seed")
+	return "--world-seed-v4" if profile==8 else ("--world-seed-v3" if profile==7 else ("--world-seed-v2" if profile==6 else "--world-seed"))
 
 static func host_arg(profile:int)->String:
-	return "--lan-host-seed-v3" if profile==7 else ("--lan-host-seed-v2" if profile==6 else "--lan-host-seed")
+	return "--lan-host-seed-v4" if profile==8 else ("--lan-host-seed-v3" if profile==7 else ("--lan-host-seed-v2" if profile==6 else "--lan-host-seed"))
 
 static func host_action(profile:int)->String:
-	return "host-seed-v3" if profile==7 else ("host-seed-v2" if profile==6 else "host-seed-legacy")
+	return "host-seed-v4" if profile==8 else ("host-seed-v3" if profile==7 else ("host-seed-v2" if profile==6 else "host-seed-legacy"))
 
 static func existing_profile(seed:int,lan:bool)->int:
-	for p:int in [7,6,5]:
+	for p:int in [8,7,6,5]:
 		if exists(path_for(seed,lan,p)):return p
 	return NEW_PROFILE
