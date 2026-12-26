@@ -137,11 +137,11 @@ jobs:
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
           if ($test -notmatch 'SIGN VISUAL OK' -or $test -notmatch 'ROOF VISUAL OK' -or $test -notmatch 'GLASS VISUAL OK' -or $test -notmatch 'BUILD VISUAL OK' -or $test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
-          if ($craftAudit -notmatch 'CRAFT AUDIT: 62 recipe cases, 65 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
+          if ($craftAudit -notmatch 'CRAFT AUDIT: 63 recipe cases, 66 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $inventoryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_tools.gd' (Join-Path $testRoot 'inventory-ui')
           if ($inventoryAudit -notmatch 'INVENTORY AUDIT:.*0 errors') { throw 'Auditoria de inventario falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
-          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 65 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
+          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 66 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_clothing.gd' (Join-Path $testRoot 'test_wolf_clothing')
           if ($extra -notmatch 'WOLF TEST ERRORS 0') { throw 'Falhou: test_wolf_clothing.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_iron_pickaxe.gd' (Join-Path $testRoot 'test_iron_pickaxe')
@@ -810,6 +810,12 @@ jobs:
           if ($migration -notmatch 'INVENTORY LEGACY MIGRATION errors=0') { throw 'Migracao de inventario legado falhou.' }
           $crop = Run-Godot '--headless --path Voxel-Lab --script res://test_crop_support_drop.gd' (Join-Path $testRoot 'crop-support-drop')
           if ($crop -notmatch 'CROP SUPPORT OK') { throw 'Colheita por suporte e drops falharam.' }
+          $tufts = Run-Godot '--headless --path Voxel-Lab --script res://test_grass_tufts.gd' (Join-Path $testRoot 'grass-tufts')
+          if ($tufts -notmatch 'GRASS TUFTS OK') { throw 'Capim e sementes falharam.' }
+          $farm = Run-Godot '--headless --path Voxel-Lab --script res://test_farmland.gd' (Join-Path $testRoot 'farmland')
+          if ($farm -notmatch 'FARM TEST ERRORS 0') { throw 'Enxada e terra arada falharam.' }
+          $decay = Run-Godot '--headless --path Voxel-Lab --script res://test_parallel_leaf_decay.gd' (Join-Path $testRoot 'parallel-leaf-decay')
+          if ($decay -notmatch 'DECAY TEST ERRORS 0') { throw 'Cadencia independente das folhas falhou.' }
           $rabbit = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_lure.gd' (Join-Path $testRoot 'rabbit-lure')
           if ($rabbit -notmatch 'LURE TEST ERRORS 0') { throw 'Atracao do coelho falhou.' }
           $river = Run-Godot '--headless --path Voxel-Lab --script res://test_river_valley_geometry.gd' (Join-Path $testRoot 'river-geometry')

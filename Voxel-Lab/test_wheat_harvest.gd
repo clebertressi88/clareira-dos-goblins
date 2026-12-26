@@ -48,7 +48,7 @@ func run() -> void:
 	root.add_child(solo)
 	solo.set_physics_process(false)
 	var cell:=Vector3i(1,int(solo.height_at(1,1))+1,1)
-	solo.changes[cell+Vector3i.DOWN]=solo.DIRT
+	solo.changes[cell+Vector3i.DOWN]=solo.FARMLAND
 	solo.changes[cell]=solo.AIR
 	solo.change_stock(58,1)
 	seed(20261224)
@@ -72,8 +72,8 @@ func run() -> void:
 	var id:int=guest.multiplayer.get_unique_id()
 	var identity:String=host.participants[id]
 	cell=Vector3i(1,int(host.game.height_at(1,1))+1,1)
-	host._apply_block(cell+Vector3i.DOWN,2,0,0,0)
-	host._commit_block.rpc_id(id,cell+Vector3i.DOWN,2,0,0,0)
+	host._apply_block(cell+Vector3i.DOWN,75,0,0,0)
+	host._commit_block.rpc_id(id,cell+Vector3i.DOWN,75,0,0,0)
 	host._apply_block(cell,0,0,0,0)
 	host._commit_block.rpc_id(id,cell,0,0,0,0)
 	guest.game.player.position=Vector3(cell)+Vector3(2.0,0,.5)

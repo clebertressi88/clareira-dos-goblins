@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 24
+const PROTOCOL := 25
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -171,6 +171,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			profiles=data["profiles"].duplicate(true)
 			host_recovered=String(recovered.get("source",""))!=""
 			if game.has_method("lan_load_tree_sapling_rows"): game.lan_load_tree_sapling_rows(data.get("sapling_sites",[]))
+			if game.has_method("load_grass_tuft_rows"):game.load_grass_tuft_rows(data.get("removed_grass_tufts",[]))
 			if game.has_method("lan_apply_planted_rows"): game.lan_apply_planted_rows(data.get("planted",[]),data.get("plantings",[]))
 			for row in data["edits"]:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
@@ -313,6 +314,7 @@ func save_now() -> bool:
 	var next_generation:=generation+1
 	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows()}
 	if game.has_method("lan_tree_sapling_rows"): data["sapling_sites"]=game.lan_tree_sapling_rows()
+	if game.has_method("grass_tuft_rows"):data["removed_grass_tufts"]=game.grass_tuft_rows()
 	if game.has_method("lan_sapling_rows"):
 		var trees:Array=game.lan_sapling_rows()
 		data["plantings"]=trees[0]
@@ -485,6 +487,10 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	var crops: Array=[]
 	for cell: Vector3i in game.crop_growth: crops.append([cell,float(game.crop_growth[cell]),int(game.crop_kinds.get(cell,44))])
 	_snapshot_crops.rpc_id(id,crops)
+	if game.has_method("grass_tuft_rows"):
+		var tufts:Array=game.grass_tuft_rows()
+		for start in range(0,tufts.size(),256):
+			_grass_tuft_snapshot.rpc_id(id,tufts.slice(start,start+256))
 	if game.has_method("lan_water_rows"):
 		var water: Array=game.lan_water_rows()
 		_water_sync.rpc_id(id,water[0],water[1])
@@ -703,17 +709,18 @@ func _mob_snapshot(gob: Array,animals: Array) -> void:
 	if game.has_method("lan_sync_mob_rows"): game.lan_sync_mob_rows(gob,animals)
 
 func _advance_leaf_decay(dt: float) -> void:
-	if not hosting or save_failed or game.changes.size()>=MAX_EDITS or not game.has_method("lan_next_leaf_decay"): return
-	# Do not pop the decay queue while the host cannot safely spawn its possible rewards.
-	if not _can_spawn_ground(2): return
-	var cell: Variant=game.lan_next_leaf_decay(dt)
-	if not cell is Vector3i or not STORE.valid_cell(cell.x,cell.y,cell.z) or game.block_at(cell)!=6: return
-	var materials:Array[int]=game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell)
-	if game.has_method("remember_tree_sapling_sites"): game.remember_tree_sapling_sites(cell)
-	_apply_block(cell,0,0,0,0)
-	for peer: int in participants:
-		if peer!=1: _commit_block.rpc_id(peer,cell,0,0,0,0)
-	if not materials.is_empty(): _spawn_ground_materials(cell,materials)
+	if not hosting or save_failed or not game.has_method("lan_next_leaf_decay"):return
+	# Each tree has its own cadence, but global work and drop capacity stay bounded.
+	for i in range(3):
+		if game.changes.size()>=MAX_EDITS or not _can_spawn_ground(2):return
+		var cell:Variant=game.lan_next_leaf_decay(dt if i==0 else 0.0)
+		if not cell is Vector3i or not STORE.valid_cell(cell.x,cell.y,cell.z) or game.block_at(cell)!=6:continue
+		var materials:Array[int]=game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell)
+		if game.has_method("remember_tree_sapling_sites"):game.remember_tree_sapling_sites(cell)
+		_apply_block(cell,0,0,0,0)
+		for peer:int in participants:
+			if peer!=1:_commit_block.rpc_id(peer,cell,0,0,0,0)
+		if not materials.is_empty():_spawn_ground_materials(cell,materials)
 
 func _advance_grass(dt: float) -> void:
 	if not hosting or save_failed or not game.has_method("lan_next_grass_change"): return
@@ -945,7 +952,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,74) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,76) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
@@ -1291,7 +1298,7 @@ static func mining_duration(kind: int,tool: int) -> float:
 		return 5.1
 	if kind in [5,10,15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
 	if kind==5: return 3.0 # trunk: hands/wrong tools take three times longer; timber still drops
-	if kind in [1,2] and tool in [21,22]: return base*(.56 if tool==21 else .32) # 0.28s/0.16s: more control on dirt/grass only
+	if kind in [1,2,75] and tool in [21,22]: return base*(.56 if tool==21 else .32) # 0.28s/0.16s: more control on dirt/grass only
 	return base
 
 func mining_feedback_for(serial:int) -> Dictionary:
@@ -1764,7 +1771,6 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		for p: Vector3i in _chest_cells(cell):
 			if shared_chests.has(p): return
 	if not placing and old==31 and FURNACE_QUEUE.has_contents(shared_furnaces.get(cell,{})): return
-	var natural_grass: bool=old==1 and not game.changes.has(cell)
 	var next:=0
 	var stock_kind:=old
 	var delta:=0
@@ -1775,20 +1781,16 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	var detached_sapling:bool=not placing and game.has_method("lan_has_sapling") and game.lan_has_sapling(above)
 	var crop_max:=((3 if float(game.crop_growth[above])>=40.0 else 1) if detached_crop else 0)
 	if placing:
-		if kind not in BLOCKS or old not in [0,7] or game.crop_growth.has(cell): return
+		if kind==75 or kind not in BLOCKS or old not in [0,7] or game.crop_growth.has(cell): return
 		if _occupied(cell,id): return
 		next=kind
 		stock_kind=kind
 		delta=-1
 		if not _stock_add(id,stock_kind,delta): return
 	else:
-		if old not in BLOCKS or old not in ITEMS: return
-		if mining_yields(old,mining_tool): materials.append(old)
+		if old not in BLOCKS or (old not in ITEMS and old!=75): return
+		if mining_yields(old,mining_tool): materials.append(2 if old in [1,75] else old)
 		if old==6 and not game.changes.has(cell): materials.append_array(game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell))
-		if old==1 and absi(hash(cell))%5==0: materials.append(44)
-		if natural_grass:
-			if absi(hash(cell+Vector3i(89,3,19)))%7==0: materials.append(58)
-			if absi(hash(cell+Vector3i(-57,7,41)))%9==0: materials.append(60)
 		for normal: Vector3i in STORE.TORCH_NORMALS:
 			var adjacent:=cell+normal
 			var turn:=int(orientations.get(adjacent,0))
@@ -2616,6 +2618,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
 	if n==9:
+		if cells in [[10,10,0,0,11,0,0,11,0],[0,10,10,0,11,0,0,11,0]]:return Vector2i(76,1)
 		for k:int in WOLF.ITEMS:
 			if cells==WOLF.PATTERNS[k]:return Vector2i(k,1)
 	var cols:=2 if n==4 else 3
@@ -2626,7 +2629,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,74): return Vector2i.ZERO
+		if not STORE.whole(kind,0,76): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2726,7 +2729,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in WOLF.ITEMS:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in WOLF.ITEMS or recipe.x==76:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -2843,6 +2846,64 @@ func _advance_saplings(dt:float) -> void:
 		_send_sapling(p,-2.0,shape)
 		grown+=1
 
+func request_grass_tuft(cell:Vector3i)->void:
+	if not ready_for_play:return
+	if hosting:_apply_grass_tuft(1,cell)
+	else:_grass_tuft_request.rpc_id(1,cell)
+
+@rpc("any_peer","call_remote","reliable")
+func _grass_tuft_request(cell:Vector3i)->void:
+	if multiplayer.is_server():_apply_grass_tuft(multiplayer.get_remote_sender_id(),cell)
+
+func _apply_grass_tuft(id:int,cell:Vector3i)->void:
+	if not _within_reach(id,cell) or not _rate_limit(id) or not game.has_method("grass_tuft_available"):return
+	game.ensure_dynamic_tree(game.sector_at(cell))
+	if game.removed_grass_tufts.size()>=STORE.TUFTS.MAX_REMOVED or not game.grass_tuft_available(cell):return
+	# Reserve room before rolling; no retry can reroll a successfully cut tuft.
+	if not _can_spawn_ground(1):return
+	game.mark_grass_tuft_removed(cell)
+	for peer:int in participants:
+		if peer!=1:_grass_tuft_removed.rpc_id(peer,cell)
+	var seed:=STORE.TUFTS.roll_seed()
+	if seed!=0:_spawn_ground_materials(cell,[seed])
+
+@rpc("authority","call_remote","reliable")
+func _grass_tuft_removed(cell:Vector3i)->void:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or not STORE.valid_cell(cell.x,cell.y,cell.z):return
+	if game.has_method("mark_grass_tuft_removed"):game.mark_grass_tuft_removed(cell)
+
+@rpc("authority","call_remote","reliable")
+func _grass_tuft_snapshot(rows:Array)->void:
+	if hosting or ready_for_play or not terrain_descriptor_received or terrain_descriptor_rejected or not STORE.TUFTS.valid_rows(rows):return
+	if not game.has_method("mark_grass_tuft_removed"):return
+	for row in rows:
+		game.mark_grass_tuft_removed(Vector3i(int(row[0]),int(row[1]),int(row[2])),false)
+
+func request_till(cell:Vector3i)->void:
+	if not ready_for_play:return
+	if hosting:_apply_till(1,cell)
+	else:_till_request.rpc_id(1,cell)
+
+@rpc("any_peer","call_remote","reliable")
+func _till_request(cell:Vector3i)->void:
+	if multiplayer.is_server():_apply_till(multiplayer.get_remote_sender_id(),cell)
+
+func _apply_till(id:int,cell:Vector3i)->bool:
+	if not hosting or not ready_for_play or not participants.has(id) or not _within_reach(id,cell) or not _room_for_edits([cell]):return false
+	var held:=int(game.selected_material()) if id==1 else _held_item_kind(id)
+	if held!=76 or int(inventories[id].get(76,0))<1:return false
+	var uses:=STORE.tools_from_rows(profiles[participants[id]].get("tools",[]))
+	if uses.get(76,[]).is_empty() or not game.can_till(cell):return false
+	var pos:Vector3=game.player.position if id==1 else positions[id]
+	var end:=Vector3(cell)+Vector3(.5,1.02,.5)
+	if (pos+Vector3.UP*1.5).distance_to(end)>5.2 or not game.lan_mob_clear_path(pos+Vector3.UP*1.5,end):return false
+	if not _rate_limit(id):return false
+	_apply_block(cell,75,0,0,0)
+	for peer:int in participants:
+		if peer!=1:_commit_block.rpc_id(peer,cell,75,0,0,0)
+	_wear_authoritative_tool(id,76)
+	return true
+
 func request_crop(planting: bool,cell: Vector3i,seed: int=44) -> void:
 	if not ready_for_play: return
 	if hosting: _apply_crop(1,planting,cell,seed)
@@ -2855,7 +2916,7 @@ func _crop_request(planting: bool,cell: Vector3i,seed: int) -> void:
 func _apply_crop(id: int,planting: bool,cell: Vector3i,seed: int=44) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id): return
 	if planting:
-		if game.crop_growth.size()>=STORE.MAX_CROPS or game.crop_growth.has(cell) or game.block_at(cell)!=0 or game.solid_at(cell+Vector3i.DOWN) not in [1,2]: return
+		if game.crop_growth.size()>=STORE.MAX_CROPS or game.crop_growth.has(cell) or game.block_at(cell)!=0 or game.solid_at(cell+Vector3i.DOWN)!=75: return
 		if game.has_method("lan_has_sapling") and game.lan_has_sapling(cell): return
 		if seed not in STORE.CROP_SEEDS or not _stock_add(id,seed,-1,false,false,_selected_source(id,seed)): return
 		_send_crop(cell,0.0,seed)
@@ -2890,6 +2951,7 @@ func _crop_update(cell: Vector3i,growth: float,seed: int) -> void:
 		game.crop_growth.erase(cell)
 		game.crop_kinds.erase(cell)
 	else:
+		if game.has_method("cover_grass_tuft") and not game.crop_growth.has(cell):game.cover_grass_tuft(cell)
 		game.crop_growth[cell]=clampf(growth,0.0,40.0)
 		game.crop_kinds[cell]=seed
 	game.lan_render_crops()
@@ -2908,7 +2970,7 @@ func _drop_detached_crop(cell:Vector3i)->bool:
 func _advance_crops(dt: float) -> void:
 	var rows: Array=[]
 	for cell: Vector3i in game.crop_growth.keys():
-		if game.block_at(cell)!=0 or game.solid_at(cell+Vector3i.DOWN) not in [1,2]:
+		if game.block_at(cell)!=0 or game.solid_at(cell+Vector3i.DOWN) not in [1,2,75]:
 			_drop_detached_crop(cell)
 			continue
 		var before:=float(game.crop_growth[cell])

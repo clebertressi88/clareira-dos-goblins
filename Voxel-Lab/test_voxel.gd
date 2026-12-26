@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.91" or game.get_window().title!="Reino Goblin 0.1.91" or menu_title.text!="Reino Goblin 0.1.91" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.91") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.92" or game.get_window().title!="Reino Goblin 0.1.92" or menu_title.text!="Reino Goblin 0.1.92" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.92") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -292,8 +292,9 @@ func _run() -> void:
 		quit(1)
 		return
 	for body in chunks.values():
-		if body.get_child_count()!=2:
-			printerr("VOXEL FAIL: individual blocks as nodes")
+		var tuft_body:StaticBody3D=body.get_node_or_null("GrassTufts")
+		if body.get_child_count()!=(3 if tuft_body!=null else 2) or (tuft_body!=null and (tuft_body.get_child_count()!=2 or tuft_body.collision_layer!=4 or tuft_body.collision_mask!=0)):
+			printerr("VOXEL FAIL: individual blocks as nodes or tufts not batched")
 			quit(1)
 			return
 	var top: int = game.call("height_at",0,0)
@@ -750,8 +751,10 @@ func _run() -> void:
 	var live_leaf: Vector3i=planted_record["leaves"][0]
 	game.get("decay_queue").clear()
 	game.get("decay_marked").clear()
-	game.get("decay_queue").append(live_leaf)
-	game.get("decay_marked")[live_leaf]=true
+	game.get("decay_groups").clear()
+	game.get("decay_order").clear()
+	game.set("decay_cursor",0)
+	game.call("_queue_decay_cell",Vector2i(12,12),live_leaf)
 	game.call("advance_decay",1.4)
 	if game.call("block_at",live_leaf)!=6 or not game.call("tree_has_live_trunk",Vector2i(12,12)):
 		printerr("VOXEL FAIL: stale leaf queue damaged living planted tree")
@@ -1137,7 +1140,7 @@ func _run() -> void:
 	game.slot_items.fill(game.AIR)
 	game.slot_amounts.fill(0)
 	var crop_cell:=Vector3i(2,20,2)
-	edits[crop_cell+Vector3i.DOWN]=2
+	edits[crop_cell+Vector3i.DOWN]=75
 	game.set("seed_count",1)
 	game.set("carrot_count",0)
 	if not game.call("plant_seed",crop_cell) or int(game.get("seed_count"))!=0 or game.call("plant_seed",crop_cell):
@@ -1159,8 +1162,8 @@ func _run() -> void:
 	game.get("farm_stock").clear()
 	var wheat_cell:=crop_cell+Vector3i.LEFT
 	var potato_cell:=crop_cell+Vector3i.RIGHT
-	edits[wheat_cell+Vector3i.DOWN]=2
-	edits[potato_cell+Vector3i.DOWN]=2
+	edits[wheat_cell+Vector3i.DOWN]=75
+	edits[potato_cell+Vector3i.DOWN]=75
 	game.call("change_stock",58,1)
 	game.call("change_stock",60,1)
 	if not game.call("plant_seed",wheat_cell,58) or not game.call("plant_seed",potato_cell,60) or game.call("plant_seed",wheat_cell,58):
@@ -1219,12 +1222,8 @@ func _run() -> void:
 					break
 			if candidate.x!=-99999: break
 		var before_seed:=int(game.call("stock",seed))
-		if candidate.x==-99999 or int(game.call("dig_block",candidate))!=1 or int(game.call("stock",seed))!=before_seed+1:
-			printerr("VOXEL FAIL: natural grass seed source ",seed)
-			quit(1)
-			return
-		if not game.call("place_block",candidate,1) or int(game.call("dig_block",candidate))!=1 or int(game.call("stock",seed))!=before_seed+1:
-			printerr("VOXEL FAIL: seed duplication from repeatedly placed grass ",seed)
+		if candidate.x==-99999 or int(game.call("dig_block",candidate))!=1 or int(game.call("stock",seed))!=before_seed:
+			printerr("VOXEL FAIL: mining natural grass must not produce seeds ",seed)
 			quit(1)
 			return
 	print("CROP VARIETIES OK: wheat, potato, irrigation, species, bread recipe, nutrition")
@@ -1493,7 +1492,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=65:
+	if visual_kinds.size()!=66:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return

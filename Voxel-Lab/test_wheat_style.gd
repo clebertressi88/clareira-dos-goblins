@@ -27,7 +27,7 @@ func run() -> void:
 		hi=maxf(hi,brightness)
 	if not check(hi-lo>.30,"ripe stalk and kernels retain contrast"): return
 	var cell:=Vector3i(12,12,12)
-	game.changes[cell+Vector3i.DOWN]=game.DIRT
+	game.changes[cell+Vector3i.DOWN]=game.FARMLAND
 	game.player.position=Vector3(cell)+Vector3(.5,0,-3.0)
 	game.ensure_near(game.player.position)
 	game.rebuild_around(cell)

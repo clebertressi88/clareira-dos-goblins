@@ -31,7 +31,10 @@ func run() -> void:
 	game.changes[at]=0
 	game.decay_queue.clear()
 	game.decay_marked.clear()
-	game.decay_timer=0.0
+	game.decay_groups.clear()
+	game.decay_order.clear()
+	game.decay_cursor=0
+	game.decay_clock=0.0
 	game.lan_queue_tree_decay_after_edit(at)
 	if game.lan_next_leaf_decay(.65)!=null:
 		fail("decay too fast"); return
