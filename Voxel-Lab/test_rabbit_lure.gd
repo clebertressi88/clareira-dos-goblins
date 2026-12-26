@@ -100,8 +100,16 @@ func run()->void:
 	var rid:int=r.get_meta("creature_id")
 	await create_timer(.5).timeout
 	var gm:Node=gg.mob_manager
-	check(gm.creatures.has(rid),"remote rabbit replicated")
-	if not gm.creatures.has(rid):quit(1);return
+	var present:bool=gm.creatures.has(rid)
+	print("LURE PROBE at .5s present=",present," host row=",hg.lan_mob_rows()[1]," guest IDs=",gm.creatures.keys()," age=",gg.lan_mob_snapshot_age," ready=",guest.ready_for_play," host pose timer=",host.pose_timer," guest pos=",gg.player.position)
+	check(present,"remote rabbit replicated")
+	if not present:
+		var started:=Time.get_ticks_msec()
+		for i in range(50):
+			if gm.creatures.has(rid):break
+			await create_timer(.1).timeout
+		print("LURE PROBE later present=",gm.creatures.has(rid)," waited_ms=",Time.get_ticks_msec()-started," host row=",hg.lan_mob_rows()[1]," guest IDs=",gm.creatures.keys()," age=",gg.lan_mob_snapshot_age)
+		quit(1);return
 	aim(gg,gm.creatures[rid]["body"].position)
 	await settle()
 	gg.lan_right_click(false)
