@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.98" or game.get_window().title!="Reino Goblin 0.1.98" or menu_title.text!="Reino Goblin 0.1.98" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.98") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.99" or game.get_window().title!="Reino Goblin 0.1.99" or menu_title.text!="Reino Goblin 0.1.99" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.99") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1500,7 +1500,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=67:
+	if visual_kinds.size()!=68:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1516,8 +1516,12 @@ func _run() -> void:
 	for kind: int in visual_kinds:
 		var id: int=visual_ids[kind]
 		var visual: MeshInstance3D=game.get("apple_nodes").get(id)
-		if not is_instance_valid(visual) or visual.mesh==null or visual.mesh.get_surface_count()==0 or visual.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size()<=0 or visual.material_override==null:
+		if not is_instance_valid(visual) or visual.mesh==null or visual.mesh.get_surface_count()==0 or visual.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size()<=0 or (visual.material_override==null and kind!=79):
 			printerr("VOXEL FAIL: missing dropped appearance for item ",kind)
+			quit(1)
+			return
+		if kind==79 and (visual.material_override!=null or visual.mesh.get_surface_count()!=2 or visual.mesh.surface_get_material(0)!=game.material or visual.mesh.surface_get_material(1)!=game.glass_material or visual.mesh.get_aabb().size.y<1.9):
+			printerr("VOXEL FAIL: window door missing opaque frame or transparent pane")
 			quit(1)
 			return
 		var box:=visual.mesh.get_aabb()
