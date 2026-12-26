@@ -31,6 +31,15 @@ const BEDROCK := 4
 const WOOD := 5
 const LEAVES := 6
 const WATER := 7
+const INFERNO_MOBS=preload("res://inferno_mobs.gd")
+const LAVA:=INFERNO_MOBS.LAVA
+var lava_meshes:Dictionary={}
+var lava_surfaces:Dictionary={}
+var lava_lights:Array[OmniLight3D]=[]
+var lava_light_tick:=0.0
+var lava_material:=ShaderMaterial.new()
+var lava_elapsed:=0.0
+var goblin_lava_elapsed:=0.0
 const ITEM_APPLE := 8
 const ITEM_SAPLING := 9
 const PLANKS := 10
@@ -646,6 +655,13 @@ var install_button: Button
 var updater: Node
 @export var startup_front_menu:=false
 var front_menu_only:=false
+var inferno_menu:PanelContainer
+var inferno_entry_button:Button
+var world_menu_inferno:=false
+var lan_menu_inferno:=false
+var world_menu_heading:Label
+var world_menu_info:Label
+var lan_menu_heading:Label
 var scene_switch_pending:=false
 var menu_open := false
 var saved_player_position := Vector3.INF
@@ -670,6 +686,9 @@ const CAVERN_GENERATOR = preload("res://cavern_generator.gd")
 var terrain_generation:=1
 var terrain_seed:=0
 const SEEDS=preload("res://world_seeds.gd")
+const INFERNO=preload("res://inferno_generator.gd")
+var inferno_columns:Dictionary={}
+var inferno_spring_regions:Dictionary={}
 var cavern_mask_cache: Dictionary={}
 var cavern_tile_cache: Dictionary={}
 const CAVERN_CACHE_LIMIT:=40000
@@ -692,6 +711,8 @@ var biome_water_levels:Dictionary={}
 var biome_river_banks:Dictionary={}
 
 func prepare_biome_water() -> void:
+	inferno_columns.clear()
+	inferno_spring_regions.clear()
 	biome_water_beds.clear()
 	biome_water_regions.clear()
 	biome_water_levels.clear()
@@ -761,23 +782,25 @@ var lan: Node
 
 
 func active_save_path() -> String:
-	if terrain_generation in [5,6,7,8,9,10]:return SEEDS.path_for(terrain_seed,false,terrain_generation)
+	if terrain_generation in [5,6,7,8,9,10,11]:return SEEDS.path_for(terrain_seed,false,terrain_generation)
 	if terrain_generation==2: return CAVERN_V2_SAVE_PATH
 	return BIOMES_SAVE_PATH if world_biomes else SAVE_PATH
 
 func variant_seed()->int:
-	return terrain_seed if terrain_generation in [5,6,7,8,9,10] else 0
+	return terrain_seed if terrain_generation in [5,6,7,8,9,10,11] else 0
 
+func accepts_world_category(value:int)->bool:
+	return not (("--inferno-only" in session_boot_args and value!=11) or ("--normal-only" in session_boot_args and value==11))
 func lan_prepare_generation(value: int,seed:int=0) -> bool:
-	if not lan_mode or value not in [1,2,3,4,5,6,7,8,9,10] or (value in [5,6,7,8,9,10] and not SEEDS.valid(seed)): return false
+	if not lan_mode or not accepts_world_category(value) or value not in [1,2,3,4,5,6,7,8,9,10,11] or (value in [5,6,7,8,9,10,11] and not SEEDS.valid(seed)): return false
 	# A host has already selected and generated its explicit map before loading
 	# edits. A guest starts at 0: never change a previously configured world.
-	if terrain_generation==value: return value not in [5,6,7,8,9,10] or terrain_seed==seed
+	if terrain_generation==value: return value not in [5,6,7,8,9,10,11] or terrain_seed==seed
 	if terrain_generation!=0 or not chunks.is_empty() or not changes.is_empty(): return false
 	terrain_generation=value
-	terrain_seed=seed if value in [5,6,7,8,9,10] else 0
+	terrain_seed=seed if value in [5,6,7,8,9,10,11] else 0
 	update_menu_subtitle()
-	world_biomes=value in [3,4,5,6,7,8,9,10]
+	world_biomes=value in [3,4,5,6,7,8,9,10,11]
 	prepare_biome_water()
 	biome_cache.clear()
 	village_region_cache.clear()
@@ -789,7 +812,18 @@ func lan_prepare_generation(value: int,seed:int=0) -> bool:
 	recompute_water({},true)
 	return true
 
+func inferno_column(x:int,z:int)->Vector4i:
+	var pos:=Vector2i(x,z)
+	if not inferno_columns.has(pos):
+		if inferno_columns.size()>=32768:inferno_columns.clear()
+		inferno_columns[pos]=INFERNO.describe_column(x,z,variant_seed())
+	return inferno_columns[pos]
+
+func inferno_lava_cell(p:Vector3i)->bool:
+	return terrain_generation==11 and INFERNO.lava_at(p.y,inferno_column(p.x,p.z))
+
 func biome_at(x: int,z: int) -> int:
+	if terrain_generation==11:return inferno_column(x,z).z
 	# The classic profile always follows the original height, ore and tree generation.
 	if not world_biomes or (terrain_generation not in [4,5,6,7,8,9,10] and absi(x)<32 and absi(z)<32): return 0
 	var pos:=Vector2i(x,z)
@@ -811,6 +845,7 @@ func biome_at(x: int,z: int) -> int:
 	return kind
 
 func biome_name(kind: int) -> String:
+	if terrain_generation==11:return INFERNO.NAMES[clampi(kind,0,3)]
 	if terrain_generation in [3,4,5,6,7,8,9,10]:
 		return ["Planície","Floresta densa","Serra rochosa","Deserto","Campo gelado"][clampi(kind,0,4)]
 	return ["Planície","Floresta","Serra","Campo seco","Campo gelado"][clampi(kind,0,4)]
@@ -819,6 +854,7 @@ func biome_tint(kind: int) -> Color:
 	return [Color.WHITE,Color("#82b47b"),Color("#a4b1a0"),Color("#d4aa67"),Color("#adc5dc")][clampi(kind,0,4)]
 
 func height_at(x: int,z: int) -> int:
+	if terrain_generation==11:return inferno_column(x,z).x
 	var p := Vector2i(x,z)
 	if height_cache.has(p): return int(height_cache[p])
 	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
@@ -867,6 +903,7 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 	var planted := planted_base!=-999
 	if tree_records.has(pos) or (not planted and (suppressed_trees.has(pos) or planted_origins.has(pos))): return
 	var base := planted_base if planted else height_at(pos.x,pos.y)+1
+	if not planted and terrain_generation==11 and not INFERNO.tree_site(pos.x,pos.y,variant_seed(),inferno_column(pos.x,pos.y)):return
 	if not planted and terrain_generation in [7,8,9,10] and not natural_tree_site_v3(pos,base-1):return
 	if not planted:
 		for p: Vector3i in changes:
@@ -969,6 +1006,7 @@ func make_trees() -> void:
 		else:add_tree(pos,int(planted_origins[pos]))
 
 func is_camp_sector(key: Vector2i) -> bool:
+	if terrain_generation==11:return false
 	if terrain_generation in [4,5,6,7,8,9,10]: return false # new world has microvillages, not scattered camps
 	if not world_biomes or (absi(key.x)<3 and absi(key.y)<3) or absi(hash(key+Vector2i(413,719)))%13!=0: return false
 	if terrain_generation==3:
@@ -1046,6 +1084,18 @@ func village_kind_at(p:Vector3i,top:int) -> int:
 	return int(village_sector_blocks(sector_at(p)).get(p,AIR))
 
 func ensure_dynamic_tree(key: Vector2i) -> void:
+	if terrain_generation==11:
+		if dynamic_trees.has(key):return
+		var positions:Array[Vector2i]=[]
+		for dx:int in [3,12]:
+			for dz:int in [3,12]:
+				var origin:=key*SIZE+Vector2i(dx,dz)
+				if INFERNO.tree_site(origin.x,origin.y,variant_seed(),inferno_column(origin.x,origin.y)):
+					positions.append(origin)
+		dynamic_trees[key]=positions
+		for origin:Vector2i in positions:
+			if not planted_origins.has(origin):add_tree(origin)
+		return
 	if key.x>=-2 and key.x<2 and key.y>=-2 and key.y<2: return
 	if dynamic_trees.has(key): return
 	var h := absi(hash(key))
@@ -2719,6 +2769,33 @@ func water_at_overlay(p:Vector3i)->bool:
 	var kind:=block_at(p)
 	return kind==WATER or (kind==RABBIT_RUG and (flooded.has(p) or (terrain_generation==9 and distributed_baseline_water(p))))
 
+func natural_lava_cell(p:Vector3i)->bool:
+	return terrain_generation==INFERNO_MOBS.PROFILE and has_method("inferno_lava_cell") and bool(call("inferno_lava_cell",p))
+
+func lava_at(p:Vector3i)->bool:
+	return natural_lava_cell(p) and solid_at(p)==AIR and int(changes.get(p,AIR))!=RABBIT_RUG
+
+func in_lava(pos:Vector3)->bool:
+	if terrain_generation!=INFERNO_MOBS.PROFILE:return false
+	var p:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+	return lava_at(p) and (lava_at(p+Vector3i.UP) or pos.y-float(p.y)<=.88)
+
+# Test the real body span, not only the camera. A foot or shoulder tapping a
+# lava edge is contact; standing on a solid bridge is not.
+func lava_contact(feet:Vector3)->bool:
+	if terrain_generation!=INFERNO_MOBS.PROFILE or not feet.is_finite():return false
+	for h:float in [.07,.76,1.35]:
+		var center:=feet+Vector3.UP*h
+		for side:Vector3 in [Vector3.ZERO,Vector3(.23,0,0),Vector3(-.23,0,0),Vector3(0,0,.23),Vector3(0,0,-.23)]:
+			if in_lava(center+side):return true
+	return false
+
+func advance_lava_hazard(dt:float)->void:
+	if lan_mode or terrain_generation!=INFERNO_MOBS.PROFILE or not is_instance_valid(player):return
+	var result:=INFERNO_MOBS.burn_step(lava_elapsed,dt,lava_contact(player.position))
+	lava_elapsed=result.x
+	if int(result.y)>0:apply_damage(int(result.y),"Lava")
+
 func in_water(pos: Vector3) -> bool:
 	var p := Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 	return water_at_overlay(p) and (water_at_overlay(p+Vector3i.UP) or pos.y-float(p.y)<=surface_height(p))
@@ -2769,11 +2846,15 @@ func solid_at(p: Vector3i) -> int:
 	if terrain_generation==0: return AIR # no walkable gameplay until host descriptor
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<MIN_Y or p.y>MAX_Y:
 		return AIR
+	if terrain_generation==11 and p.y in [MIN_Y,MAX_Y]:return BEDROCK
 	if changes.has(p):
 		var edited:=int(changes[p])
 		return AIR if edited==RABBIT_RUG else edited
 	if feature_blocks.has(p):
 		return int(feature_blocks[p])
+	if terrain_generation==11:
+		var k:=INFERNO.block_for_column(p.x,p.y,p.z,terrain_seed,inferno_column(p.x,p.z))
+		return AIR if k in [INFERNO.WATER,INFERNO.LAVA] else k
 	if p.y==MIN_Y:
 		return BEDROCK
 	var top := height_at(p.x,p.z)
@@ -2802,7 +2883,9 @@ func block_at(p: Vector3i) -> int:
 	var solid := solid_at(p)
 	if solid==AIR:
 		if int(changes.get(p,AIR))==RABBIT_RUG:return RABBIT_RUG
+		if natural_lava_cell(p):return LAVA
 		if flooded.has(p) or (terrain_generation in [9,10] and distributed_baseline_water(p)):return WATER
+		if terrain_generation==11 and is_natural_water_source(p):return WATER
 	return solid
 
 func surface_height(p: Vector3i) -> float:
@@ -2814,6 +2897,7 @@ func surface_height(p: Vector3i) -> float:
 
 # Geometry predicate remains true when the cell was drained by a bucket.
 func natural_water_source_cell(p: Vector3i) -> bool:
+	if terrain_generation==11:return INFERNO.spring_source(p,variant_seed())
 	if terrain_generation in [9,10] and distributed_water.natural_source(p):return true
 	if terrain_generation in [6,7,8] and biome_water_levels.has(Vector2i(p.x,p.z)):
 		return p.y==int(biome_water_levels[Vector2i(p.x,p.z)]) and height_at(p.x,p.z)<p.y
@@ -2825,6 +2909,11 @@ func is_natural_water_source(p: Vector3i) -> bool:
 
 func water_region(p: Vector3i) -> bool:
 	if p.y<=MIN_Y or p.y>MAX_Y: return false
+	if terrain_generation==11:
+		if inferno_lava_cell(p):return false
+		var c:=inferno_column(p.x,p.z)
+		if c.w==INFERNO.WATER and p.y<=INFERNO.SPRING_Y:return true
+		return p.y<=int(custom_water_columns.get(Vector2i(p.x,p.z),MIN_Y))
 	if p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE: return true
 	if terrain_generation in [9,10] and p.y<=distributed_water.region_level(Vector2i(p.x,p.z)):return true
 	if terrain_generation in [3,4,5,6,7,8,9,10] and biome_water_regions.has(Vector2i(p.x,p.z)):
@@ -2872,11 +2961,13 @@ func refresh_bucket_water() -> void:
 # on the solo player or by the authoritative LAN session after all checks.
 func bucket_water_edit(p: Vector3i,collect: bool) -> bool:
 	if p.y<=MIN_Y or p.y>MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or solid_at(p)!=AIR: return false
+	if inferno_lava_cell(p):return false
 	if collect:
 		if not bucket_available_source(p) or (not lan_mode and not water_at_overlay(p)): return false
 		if custom_water_sources.has(p): custom_water_sources.erase(p)
 		elif is_natural_water_source(p):
 			if terrain_generation in [9,10] and removed_water_sources.size()>=DISTRIBUTED_WATER.REMOVED_LIMIT:return false
+			if terrain_generation==11 and removed_water_sources.size()>=INFERNO.REMOVED_LIMIT:return false
 			removed_water_sources[p]=true
 		elif renewable_water_sources.has(p): return true # original renewable-water rule
 		else: return false
@@ -3081,8 +3172,40 @@ func refresh_distributed_water()->void:
 	for key:Vector2i in chunks:
 		if sector_distance_from(key,stream_center)<=STREAM_RADIUS and old.get(key,{})!=flooded_by_sector.get(key,{}):build_water_sector(key)
 
+func _inferno_add_regions(keys:Dictionary,center:Vector2i,radius:int)->void:
+	var lo:=INFERNO.region_for(center.x-radius,center.y-radius)
+	var hi:=INFERNO.region_for(center.x+radius,center.y+radius)
+	for z:int in range(lo.y,hi.y+1):
+		for x:int in range(lo.x,hi.x+1):keys[Vector2i(x,z)]=true
+
+func _inferno_active_regions()->Dictionary:
+	var keys:Dictionary={}
+	var center:=Vector2i.ZERO
+	if stream_center.x<999000:center=stream_center*SIZE+Vector2i(SIZE/2,SIZE/2)
+	elif is_instance_valid(player):center=Vector2i(floori(player.position.x),floori(player.position.z))
+	_inferno_add_regions(keys,center,(STREAM_RADIUS+1)*SIZE)
+	if lan_mode and is_instance_valid(lan) and bool(lan.get("hosting")):
+		for id:int in lan.positions:
+			if id==1:continue
+			var feet:Vector3=lan.positions[id]
+			_inferno_add_regions(keys,Vector2i(floori(feet.x),floori(feet.z)),8)
+	for source:Vector3i in custom_water_sources:
+		keys[INFERNO.region_for(source.x,source.z)]=true
+	return keys
+
+func refresh_inferno_water()->void:
+	if terrain_generation!=11:return
+	var next:=_inferno_active_regions()
+	if next==inferno_spring_regions:return
+	var old:=flooded_by_sector.duplicate()
+	inferno_spring_regions=next
+	recompute_water({},true)
+	for key:Vector2i in chunks:
+		if old.get(key,{})!=flooded_by_sector.get(key,{}):build_water_sector(key)
+
 func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 	if terrain_generation in [9,10]:distributed_active=_distributed_keys()
+	if terrain_generation==11:inferno_spring_regions=_inferno_active_regions()
 	prepare_water_columns()
 	var next_water: Dictionary = {}
 	var levels: Dictionary = {}
@@ -3111,8 +3234,15 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 					next_water[p]=true
 					levels[p]=0
 					queue.append(p)
+	if terrain_generation==11:
+		for region:Vector2i in inferno_spring_regions:
+			for p:Vector3i in INFERNO.spring_cells(region,terrain_seed):
+				if is_natural_water_source(p) and solid_at(p)==AIR:
+					next_water[p]=true
+					levels[p]=0
+					queue.append(p)
 	for p: Vector3i in custom_water_sources:
-		if solid_at(p)==AIR:
+		if solid_at(p)==AIR and not inferno_lava_cell(p):
 			next_water[p]=true
 			levels[p]=0
 			queue.append(p)
@@ -3752,7 +3882,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 				if kind==255:
 					kind=block_at(p)
 					values[idx]=kind
-				if kind==AIR or kind==WATER or (kind==SAND and sand_visuals.has(p)):
+				if kind in [AIR,WATER,LAVA] or (kind==SAND and sand_visuals.has(p)):
 					continue
 				if kind==GLASS:
 					for face: Array in FACE_DATA:
@@ -3762,7 +3892,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 						if neighbor==255:
 							neighbor=block_at(p+n)
 							values[ni]=neighbor
-						if neighbor==GLASS or (neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND): continue
+						if neighbor==GLASS or (neighbor not in [AIR,WATER,LAVA] and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND): continue
 						var normal:=Vector3(n)
 						var u:Vector3=face[1]
 						var v:Vector3=face[2]
@@ -3793,7 +3923,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					if neighbor==255:
 						neighbor=block_at(p+n)
 						values[ni]=neighbor
-					if neighbor!=AIR and neighbor!=WATER and neighbor!=GLASS and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND:
+					if neighbor not in [AIR,WATER,LAVA,GLASS] and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND:
 						continue
 					var normal := Vector3(n)
 					var u: Vector3 = face[1]
@@ -3802,8 +3932,9 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					var corners: Array[Vector3] = [center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
 					var texture_kind:=voxel_texture_kind(kind,n)
 					var ore_tint:=Color.WHITE
+					if terrain_generation==11:ore_tint=INFERNO.tint(kind,inferno_column(p.x,p.z).z)
 					if world_biomes and kind in [GRASS,LEAVES] and n.y>=0:
-						ore_tint=BIOME_V4.contrast_tint(p.x,p.z,variant_seed()) if terrain_generation in [4,5,6,7,8,9,10] else biome_tint(biome_at(p.x,p.z))
+						if terrain_generation!=11:ore_tint=BIOME_V4.contrast_tint(p.x,p.z,variant_seed()) if terrain_generation in [4,5,6,7,8,9,10] else biome_tint(biome_at(p.x,p.z))
 					st.set_color(Color(variation,variation,variation,1.0)*ore_tint)
 					st.set_normal(normal)
 					var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
@@ -4022,6 +4153,100 @@ func mark_water_mesh_neighbors(dirty:Dictionary,p:Vector3i) -> void:
 	dirty[sector_at(p)]=true
 	for n:Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]: dirty[sector_at(p+n)]=true
 
+func prepare_lava_material()->void:
+	var shader:=Shader.new()
+	shader.code="""
+shader_type spatial;
+render_mode cull_disabled;
+varying vec3 lava_pos;
+void vertex(){ lava_pos=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz; }
+void fragment(){
+	float wave=sin(lava_pos.x*2.2+lava_pos.z*1.4+TIME*.42)+cos(lava_pos.z*2.8-lava_pos.y*1.9-TIME*.31);
+	float hot=smoothstep(-.65,1.25,wave);
+	vec3 color=mix(vec3(.47,.055,.015),vec3(1.,.52,.045),hot);
+	ALBEDO=color;
+	EMISSION=color*(1.1+hot*.6);
+	ROUGHNESS=.65;
+}
+"""
+	lava_material.shader=shader
+
+func build_lava_sector(key:Vector2i)->void:
+	if terrain_generation!=INFERNO_MOBS.PROFILE:return
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var faces:=0
+	var top_surfaces:Array[Vector3]=[]
+	for z in range(key.y*SIZE,(key.y+1)*SIZE):
+		for x in range(key.x*SIZE,(key.x+1)*SIZE):
+			# Generator's natural source maximum is -3, never all 37 levels.
+			for y in range(MIN_Y+1,INFERNO_MOBS.LAVA_LEVEL+1):
+				var p:=Vector3i(x,y,z)
+				if not lava_at(p):continue
+				var height:=1.0 if lava_at(p+Vector3i.UP) else .88
+				for face:Array in FACE_DATA:
+					var n:Vector3i=face[0]
+					var neighbor:=block_at(p+n)
+					if n.y>0 and neighbor!=LAVA:
+						top_surfaces.append(Vector3(p)+Vector3(.5,height,.5))
+					if neighbor not in [AIR,WATER] and not (n.y>0 and height<1.0 and neighbor!=LAVA):continue
+					var normal:=Vector3(n)
+					var u:Vector3=face[1]
+					var v:Vector3=face[2]
+					var center:=Vector3(p)+Vector3.ONE*.5+normal*.5
+					var corners:Array[Vector3]=[center-u*.5-v*.5,center+u*.5-v*.5,center+u*.5+v*.5,center-u*.5+v*.5]
+					for i:int in [0,2,1,0,3,2]:
+						var point:=corners[i]
+						if point.y>float(y)+.99:point.y=float(y)+height
+						st.set_normal(normal)
+						st.add_vertex(point)
+					faces+=1
+	lava_surfaces[key]=top_surfaces
+	if faces==0:
+		if lava_meshes.has(key):lava_meshes[key].queue_free();lava_meshes.erase(key)
+		return
+	var node:MeshInstance3D
+	if lava_meshes.has(key):node=lava_meshes[key]
+	else:
+		node=MeshInstance3D.new()
+		node.name="LavaSetor"
+		node.material_override=lava_material
+		node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(node)
+		lava_meshes[key]=node
+	node.mesh=st.commit()
+	node.visible=sector_visible_locally(key)
+
+# At most five actual warm lights, not a Light per cell or sector.
+func advance_lava_lights(dt:float)->void:
+	if terrain_generation!=INFERNO_MOBS.PROFILE or not is_instance_valid(player):return
+	lava_light_tick+=dt
+	if lava_light_tick<.5:return
+	lava_light_tick=0.0
+	var candidates:Array[Vector3]=[]
+	for key:Vector2i in lava_surfaces:
+		if not chunks.has(key) or not sector_visible_locally(key):continue
+		var nearest:=Vector3.INF
+		var best:=144.0
+		for p:Vector3 in lava_surfaces[key]:
+			var d:=player.position.distance_squared_to(p)
+			if d<best:best=d;nearest=p
+		if nearest.is_finite():candidates.append(nearest)
+	candidates.sort_custom(func(a:Vector3,b:Vector3):return player.position.distance_squared_to(a)<player.position.distance_squared_to(b))
+	if candidates.size()>5:candidates.resize(5)
+	while lava_lights.size()<candidates.size():
+		var light:=OmniLight3D.new()
+		light.name="LuzLava"
+		light.light_color=Color("#ff9b40")
+		light.light_energy=1.45
+		light.omni_range=6.5
+		light.shadow_enabled=false
+		add_child(light)
+		lava_lights.append(light)
+	for i in range(lava_lights.size()):
+		lava_lights[i].visible=i<candidates.size()
+		if i<candidates.size():lava_lights[i].position=candidates[i]+Vector3.UP*.65
+
 func build_water_sector(key: Vector2i) -> void:
 	var wt := SurfaceTool.new()
 	wt.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -4065,8 +4290,11 @@ func build_water_sector(key: Vector2i) -> void:
 	elif water_meshes.has(key):
 		water_meshes[key].mesh=null
 	build_grass_tuft_sector(key)
+	if terrain_generation==INFERNO_MOBS.PROFILE:build_lava_sector(key)
 
 func unload_sector(key: Vector2i) -> void:
+	if lava_meshes.has(key):lava_meshes[key].queue_free();lava_meshes.erase(key)
+	lava_surfaces.erase(key)
 	for p:Vector3i in sand_visuals.keys():
 		if sector_at(p)==key: sand_end_visual(p,false)
 	if chunks.has(key):
@@ -4109,6 +4337,8 @@ func refresh_local_sector_visibility()->void:
 		if is_instance_valid(chunks[key]):chunks[key].visible=sector_visible_locally(key)
 	for key:Vector2i in water_meshes:
 		if is_instance_valid(water_meshes[key]):water_meshes[key].visible=sector_visible_locally(key)
+	for key:Vector2i in lava_meshes:
+		if is_instance_valid(lava_meshes[key]):lava_meshes[key].visible=sector_visible_locally(key)
 
 func apply_local_view_distance()->void:
 	refresh_local_sector_visibility()
@@ -4174,6 +4404,7 @@ func refresh_stream(center: Vector2i) -> void:
 	if terrain_generation==0 or center==stream_center: return
 	stream_center=center
 	if terrain_generation in [9,10]:refresh_distributed_water()
+	if terrain_generation==11:refresh_inferno_water()
 	stream_queue.clear()
 	for key: Vector2i in chunks.keys():
 		if maxi(absi(key.x-center.x),absi(key.y-center.y))>STREAM_RADIUS:
@@ -4852,7 +5083,7 @@ func advance_falling_trees(dt: float) -> void:
 
 func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> int:
 	var kind := block_at(p)
-	if kind in [AIR,BEDROCK,WATER]:
+	if kind in [AIR,BEDROCK,WATER,LAVA]:
 		return AIR
 	if kind in STRUCTURE_BLOCKS: return dig_structure(p,kind,to_ground)
 	var natural_leaf:=kind in SPECIES.LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR)) in SPECIES.LEAVES
@@ -5409,7 +5640,7 @@ func update_target() -> void:
 			target_text=mob_manager.call("target_name",hit.collider)
 			return
 		if hit.collider==goblin:
-			target_text="Goblin %d/100" % goblin_health
+			target_text="%s %d/100" % [goblin_display_name(),goblin_health]
 			return
 		if hit.collider.has_meta("crop_cell"):
 			var crop_cell: Vector3i=hit.collider.get_meta("crop_cell")
@@ -5423,9 +5654,11 @@ func update_target() -> void:
 		target_text=item_name(kind)
 
 func dry_spawn_column(x: int,z: int) -> Vector3:
-	for y in range(MAX_Y,MIN_Y-1,-1):
+	var start:=inferno_column(x,z).y-1 if terrain_generation==11 else MAX_Y
+	for y in range(start,MIN_Y-1,-1):
 		var floor_cell:=Vector3i(x,y,z)
 		var floor_kind:=block_at(floor_cell)
+		if terrain_generation==11 and (inferno_lava_cell(floor_cell) or inferno_lava_cell(floor_cell+Vector3i.UP)):return Vector3.INF
 		if floor_kind in [AIR,WATER]: continue
 		# Thin doors, ladders, beds, gates and other partial structures are not safe floors.
 		if floor_kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,FURNACE,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]+SPECIES.EXTRA_FULL_BLOCKS and block_at(floor_cell+Vector3i.UP)==AIR and block_at(floor_cell+Vector3i.UP*2)==AIR:
@@ -5450,6 +5683,9 @@ func safe_spawn() -> Vector3:
 		for direction: Vector2i in [Vector2i(1,0),Vector2i(-1,0),Vector2i(0,1),Vector2i(0,-1),Vector2i(1,1),Vector2i(-1,-1),Vector2i(1,-1),Vector2i(-1,1)]:
 			var candidate:=dry_spawn_column(direction.x*radius,direction.y*radius)
 			if candidate.is_finite(): return candidate
+	if terrain_generation==11:
+		# Never spawn above the sealed ceiling, even after extreme edits.
+		return Vector3(.5,float(height_at(0,0))+1.05,.5)
 	return Vector3(.5,float(MAX_Y)+1.05,.5)
 
 func fall_damage(distance: float) -> int:
@@ -5487,6 +5723,7 @@ func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	update_health()
 
 func reset_survival() -> void:
+	lava_elapsed=0.0
 	cancel_food_eating()
 	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	suffocation_timer=0.0
@@ -5719,6 +5956,7 @@ func make_front_menu()->void:
 	resume_menu_button=menu_button(grid,"Jogar sozinho","world",show_world_menu)
 	menu_button(grid,"Hospedar LAN","host",show_lan_menu.bind(true))
 	menu_button(grid,"Entrar LAN","join",show_lan_menu.bind(false))
+	inferno_entry_button=menu_button(grid,"Inferno","flame",show_inferno_menu)
 	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
 	performance_logger.ensure_identity()
@@ -5758,9 +5996,50 @@ func make_front_menu()->void:
 	menu_button(box,"Fechar jogo","exit",_save_and_quit)
 	make_world_menu(root)
 	make_lan_menu(root)
+	make_inferno_menu(root)
 	get_viewport().size_changed.connect(fit_game_menus)
 	fit_game_menus.call_deferred()
 	resume_menu_button.grab_focus()
+
+# A separate family of saves and parties; nothing opens until a play button.
+func make_inferno_menu(root:Control)->void:
+	inferno_menu=PanelContainer.new()
+	root.add_child(inferno_menu)
+	MENU_STYLE.panel(inferno_menu)
+	var box:=VBoxContainer.new()
+	box.add_theme_constant_override("separation",10)
+	inferno_menu.add_child(box)
+	var heading:=Label.new()
+	heading.text="Inferno"
+	heading.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	MENU_STYLE.label(heading,true)
+	box.add_child(heading)
+	var hint:=Label.new()
+	hint.text="Um reino separado. Seus mundos normais permanecem intactos."
+	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	hint.custom_minimum_size.x=410
+	MENU_STYLE.label(hint)
+	box.add_child(hint)
+	menu_button(box,"Jogar sozinho no Inferno","play",show_world_menu.bind(true))
+	menu_button(box,"Hospedar Inferno LAN","host",show_lan_menu.bind(true,true))
+	menu_button(box,"Entrar no Inferno LAN","join",show_lan_menu.bind(false,true))
+	menu_button(box,"Voltar ao menu principal","back",close_inferno_menu)
+	inferno_menu.hide()
+
+func show_inferno_menu()->void:
+	if not front_menu_only or not is_instance_valid(inferno_menu):return
+	pause_panel.hide()
+	inferno_menu.show()
+	fit_game_menus.call_deferred()
+	var controls:=inferno_menu.find_children("*","Button",true,false)
+	if not controls.is_empty():controls[0].grab_focus()
+
+func close_inferno_menu()->void:
+	if not is_instance_valid(inferno_menu):return
+	inferno_menu.hide()
+	pause_panel.show()
+	inferno_entry_button.grab_focus()
 
 func start_front_menu()->void:
 	front_menu_only=true
@@ -5805,7 +6084,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.111"
+	title.text="Reino Goblin 0.1.112"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5833,9 +6112,9 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_child(grid)
 	resume_menu_button=menu_button(grid,"Continuar","play",func():set_menu(false))
 	if not lan_mode:
-		menu_button(grid,"Meus mundos","world",show_world_menu)
-		menu_button(grid,"Criar LAN","host",show_lan_menu.bind(true))
-		menu_button(grid,"Entrar LAN","join",show_lan_menu.bind(false))
+		menu_button(grid,"Meus mundos","world",show_world_menu.bind(terrain_generation==SEEDS.INFERNO_PROFILE))
+		menu_button(grid,"Criar LAN","host",show_lan_menu.bind(true,terrain_generation==SEEDS.INFERNO_PROFILE))
+		menu_button(grid,"Entrar LAN","join",show_lan_menu.bind(false,terrain_generation==SEEDS.INFERNO_PROFILE))
 	else:
 		lan_rules_button=menu_button(grid,"Regras da partida","gear",show_lan_rules)
 		lan_rules_button.hide()
@@ -5975,7 +6254,7 @@ func lan_rules_changed(pvp_enabled:bool,may_mine:bool)->void:
 
 func update_menu_subtitle()->void:
 	if not is_instance_valid(menu_subtitle):return
-	var fallback:="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7,8,9,10] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	var fallback:="INFERNO · SEMENTE "+str(terrain_seed) if terrain_generation==SEEDS.INFERNO_PROFILE else ("SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7,8,9,10] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO"))
 	# Guest sees only the normal seed/label, never a locally named host map.
 	var path: String=active_save_path() if not lan_mode else (str(lan.world_path) if is_instance_valid(lan) and lan.hosting else "")
 	var title:=WORLD_NAMES.read_name(path)
@@ -5997,6 +6276,7 @@ func fit_game_menus()->void:
 	fit_menu_panel(world_menu,Vector2(600,470))
 	fit_menu_panel(lan_menu,Vector2(600,460))
 	fit_menu_panel(lan_rules_panel,Vector2(584,460))
+	fit_menu_panel(inferno_menu,Vector2(480,350))
 
 func menu_button(box:Container,text:String,icon_name:String,action:Callable)->Button:
 	var result:=Button.new()
@@ -6030,13 +6310,14 @@ func world_title_field(box:Container,placeholder:String)->LineEdit:
 func world_choice_path(data:Dictionary,hosting:bool)->String:
 	var profile:=int(data.get("profile",0))
 	var seed:=int(data.get("seed",0))
-	if profile in [5,6,7,8,9,10]:return SEEDS.path_for(seed,hosting,profile)
+	if profile in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE]:return SEEDS.path_for(seed,hosting,profile)
 	if hosting:return [LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else ""
 	return {1:SAVE_PATH,-1:BIOMES_SAVE_PATH,2:CAVERN_V2_SAVE_PATH}.get(profile,"")
 
 func world_choice_default_label(data:Dictionary,hosting:bool)->String:
 	var profile:=int(data.get("profile",0))
 	var seed:=int(data.get("seed",0))
+	if profile==SEEDS.INFERNO_PROFILE:return "Criar novo Inferno" if seed==0 else "Inferno · semente "+str(seed)
 	if profile in [5,6,7,8,9,10]:
 		if seed==0:return "Criar novo mundo (biomas + cavernas)"
 		if profile==5:return "Antigo · semente "+str(seed)
@@ -6052,6 +6333,7 @@ func world_choice_label(data:Dictionary,hosting:bool,fallback:String="")->String
 	var profile:=int(data["profile"])
 	var seed:=int(data["seed"])
 	var legacy:=fallback.trim_prefix("Antigo · ")
+	if profile==SEEDS.INFERNO_PROFILE:return title+" · Inferno · semente "+str(seed)
 	return title+" · semente "+str(seed)+" (v"+str(profile-4)+")" if profile in [5,6,7,8,9,10] else title+" · "+legacy
 
 func refresh_world_title_selection(hosting:bool)->void:
@@ -6116,11 +6398,13 @@ func make_world_menu(root:Control)->void:
 	box.add_theme_constant_override("separation",10)
 	world_menu.add_child(box)
 	var heading:=Label.new()
+	world_menu_heading=heading
 	heading.text="Meus mundos"
 	heading.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(heading,true)
 	box.add_child(heading)
 	var info:=Label.new()
+	world_menu_info=info
 	info.text="Biomas, cavernas e vilas no mesmo mundo."
 	info.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(info)
@@ -6134,13 +6418,14 @@ func make_world_menu(root:Control)->void:
 	var row:=HBoxContainer.new()
 	box.add_child(row)
 	world_seed_input=seed_field(row)
-	menu_button(row,"Sortear","dice",func():world_seed_input.text=str(SEEDS.random_unused(false,SEEDS.NEW_PROFILE)))
+	menu_button(row,"Sortear","dice",func():world_seed_input.text=str(SEEDS.random_unused(false,SEEDS.INFERNO_PROFILE if world_menu_inferno else SEEDS.NEW_PROFILE)))
 	menu_button(box,"Jogar · criar novo mundo" if front_menu_only else "Criar novo mundo","new",func():
 		var raw:=world_seed_input.text.strip_edges()
-		var seed:=SEEDS.random_unused(false,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
+		var profile:=SEEDS.INFERNO_PROFILE if world_menu_inferno else SEEDS.NEW_PROFILE
+		var seed:=SEEDS.random_unused(false,profile) if raw.is_empty() else SEEDS.parse(raw)
 		var new_title:=world_new_title.text
-		if front_menu_only and WORLD_NAMES.clean(new_title).is_empty():new_title="Mundo "+str(seed)
-		world_status.text=open_seeded_world(seed,false,SEEDS.NEW_PROFILE,new_title))
+		if front_menu_only and WORLD_NAMES.clean(new_title).is_empty():new_title=("Inferno " if world_menu_inferno else "Mundo ")+str(seed)
+		world_status.text=open_seeded_world(seed,false,profile,new_title))
 	var sep:=HSeparator.new()
 	box.add_child(sep)
 	var saved_label:=Label.new()
@@ -6174,22 +6459,29 @@ func append_world_choice(list:OptionButton,label:String,profile:int,seed:int=0,i
 	list.set_item_metadata(list.item_count-1,data)
 	list.set_item_tooltip(list.item_count-1,visible_name)
 
-func show_world_menu()->void:
+func show_world_menu(inferno:bool=false)->void:
 	if not is_instance_valid(world_menu) or lan_mode:return
+	world_menu_inferno=inferno
+	world_menu_heading.text="Meus mundos · Inferno" if inferno else "Meus mundos"
+	world_menu_info.text="Mundos do Inferno, separados dos mundos normais." if inferno else "Biomas, cavernas e vilas no mesmo mundo."
+	if is_instance_valid(inferno_menu):inferno_menu.hide()
 	pause_panel.hide()
 	world_menu.show()
 	world_list.clear()
 	world_seed_input.text=""
 	world_new_title.text=""
 	world_status.text=""
-	for seed:int in SEEDS.existing(false,10):append_world_choice(world_list,"Mundo · semente "+str(seed),10,seed)
-	for seed:int in SEEDS.existing(false,9):append_world_choice(world_list,"Mundo · semente "+str(seed),9,seed)
-	for seed:int in SEEDS.existing(false,8):append_world_choice(world_list,"Mundo · semente "+str(seed),8,seed)
-	for seed:int in SEEDS.existing(false,7):append_world_choice(world_list,"Anterior · semente "+str(seed),7,seed)
-	for seed:int in SEEDS.existing(false,6):append_world_choice(world_list,"Anterior · semente "+str(seed),6,seed)
-	for seed:int in SEEDS.existing(false,5):append_world_choice(world_list,"Antigo · semente "+str(seed),5,seed)
-	for old:Array in [[1,SAVE_PATH,"Antigo · clássico"],[-1,BIOMES_SAVE_PATH,"Antigo · biomas"],[2,CAVERN_V2_SAVE_PATH,"Antigo · cavernas"]]:
-		if SEEDS.exists(old[1]):append_world_choice(world_list,old[2],old[0])
+	if inferno:
+		for seed:int in SEEDS.existing(false,SEEDS.INFERNO_PROFILE):append_world_choice(world_list,"Inferno · semente "+str(seed),SEEDS.INFERNO_PROFILE,seed)
+	else:
+		for seed:int in SEEDS.existing(false,10):append_world_choice(world_list,"Mundo · semente "+str(seed),10,seed)
+		for seed:int in SEEDS.existing(false,9):append_world_choice(world_list,"Mundo · semente "+str(seed),9,seed)
+		for seed:int in SEEDS.existing(false,8):append_world_choice(world_list,"Mundo · semente "+str(seed),8,seed)
+		for seed:int in SEEDS.existing(false,7):append_world_choice(world_list,"Anterior · semente "+str(seed),7,seed)
+		for seed:int in SEEDS.existing(false,6):append_world_choice(world_list,"Anterior · semente "+str(seed),6,seed)
+		for seed:int in SEEDS.existing(false,5):append_world_choice(world_list,"Antigo · semente "+str(seed),5,seed)
+		for old:Array in [[1,SAVE_PATH,"Antigo · clássico"],[-1,BIOMES_SAVE_PATH,"Antigo · biomas"],[2,CAVERN_V2_SAVE_PATH,"Antigo · cavernas"]]:
+			if SEEDS.exists(old[1]):append_world_choice(world_list,old[2],old[0])
 	world_continue_button.disabled=world_list.item_count==0
 	if world_list.item_count>0:world_list.select(0)
 	refresh_world_title_selection(false)
@@ -6199,6 +6491,9 @@ func show_world_menu()->void:
 func close_world_menu()->void:
 	if not is_instance_valid(world_menu):return
 	world_menu.hide()
+	if front_menu_only and world_menu_inferno:
+		show_inferno_menu()
+		return
 	if menu_open:
 		pause_panel.show()
 		resume_menu_button.grab_focus()
@@ -6207,11 +6502,11 @@ func continue_selected_world()->void:
 	if world_list.selected<0:return
 	var data:Dictionary=world_list.get_item_metadata(world_list.selected)
 	var profile:=int(data["profile"])
-	if profile in [5,6,7,8,9,10]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
+	if profile in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
 	else:world_status.text=world_command(PackedStringArray(["/mundo","biomas" if profile==-1 else ("cavernas" if profile==2 else "classico")]))
 
 func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE,new_world_title:String="")->String:
-	if profile not in [5,6,7,8,9,10]:return "Perfil de terreno inválido."
+	if profile not in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE]:return "Perfil de terreno inválido."
 	if not SEEDS.valid(seed):return "Digite uma semente de 1 a 2147483647 ou use Sortear."
 	if not front_menu_only and terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
 	var found:=SEEDS.exists(SEEDS.path_for(seed,false,profile))
@@ -6247,7 +6542,7 @@ func update_in_progress()->bool:
 	return is_instance_valid(updater) and str(updater.get_state().get("phase","")) in ["checking","downloading","verified","installing"]
 
 func current_solo_boot_args()->PackedStringArray:
-	if terrain_generation in [5,6,7,8,9,10]:return PackedStringArray([SEEDS.solo_arg(terrain_generation),str(terrain_seed)])
+	if terrain_generation in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE]:return PackedStringArray([SEEDS.solo_arg(terrain_generation),str(terrain_seed)])
 	if terrain_generation==2:return PackedStringArray(["--cavernas-v2"])
 	if world_biomes:return PackedStringArray(["--biomas"])
 	return PackedStringArray(["--classico"])
@@ -6268,6 +6563,7 @@ func make_lan_menu(root: Control) -> void:
 	box.add_theme_constant_override("separation",8)
 	lan_menu.add_child(box)
 	var heading:=Label.new()
+	lan_menu_heading=heading
 	heading.text="Jogar junto · até 8 jogadores"
 	MENU_STYLE.label(heading,true)
 	heading.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
@@ -6297,7 +6593,7 @@ func make_lan_menu(root: Control) -> void:
 	lan_seed_row=HBoxContainer.new()
 	lan_host_options.add_child(lan_seed_row)
 	lan_seed_input=seed_field(lan_seed_row)
-	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true,SEEDS.NEW_PROFILE)))
+	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true,SEEDS.INFERNO_PROFILE if lan_menu_inferno else SEEDS.NEW_PROFILE)))
 	lan_world_choice.item_selected.connect(func(_index:int):
 		refresh_world_title_selection(true)
 		refresh_lan_pvp_choice())
@@ -6357,8 +6653,11 @@ func make_lan_menu(root: Control) -> void:
 	box.add_child(back)
 	lan_menu.hide()
 
-func show_lan_menu(hosting: bool) -> void:
+func show_lan_menu(hosting: bool,inferno:bool=false) -> void:
 	if (lan_mode and (not lan_disconnected or hosting)) or not is_instance_valid(lan_menu): return
+	lan_menu_inferno=inferno
+	lan_menu_heading.text="Inferno LAN · até 8 jogadores" if inferno else "Jogar junto · até 8 jogadores"
+	if is_instance_valid(inferno_menu):inferno_menu.hide()
 	lan_discovery.call("stop_listening")
 	pause_panel.hide()
 	lan_menu.show()
@@ -6387,6 +6686,9 @@ func close_lan_menu() -> void:
 	if lan_disconnected or not is_instance_valid(lan_menu): return
 	lan_menu.hide()
 	lan_discovery.call("stop_listening")
+	if front_menu_only and lan_menu_inferno:
+		show_inferno_menu()
+		return
 	if menu_open:
 		pause_panel.show()
 		resume_menu_button.grab_focus()
@@ -6399,26 +6701,31 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 	for host: Dictionary in hosts:
 		var address: String=host["address"]
 		var profile:=int(host.get("terrain_generation",1))
-		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios","Mundo unificado · rios e vegetação","Mundo unificado · vilas com telhados","Mundo unificado · lagos e rios distantes","Mundo unificado · espécies de árvores"][clampi(profile,1,10)-1]
+		if (profile==SEEDS.INFERNO_PROFILE)!=lan_menu_inferno:continue
+		var terrain_label: String="Inferno" if profile==SEEDS.INFERNO_PROFILE else ["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios","Mundo unificado · rios e vegetação","Mundo unificado · vilas com telhados","Mundo unificado · lagos e rios distantes","Mundo unificado · espécies de árvores"][clampi(profile,1,10)-1]
 		var host_name:=LAN_SESSION.STORE.clean_name(str(host.get("host_name","")))
 		lan_host_list.add_item("Reino Goblin · %s · %s · %s · %d/%d · PvP %s" % [host_name if not host_name.is_empty() else "Anfitrião",address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
-	lan_join_button.disabled=hosts.is_empty()
+	lan_join_button.disabled=lan_host_list.item_count==0
 	if lan_menu.visible and lan_join_options.visible:
-		lan_menu_status.text="Procurando partidas... ou use o IP manual." if hosts.is_empty() else "%d partida(s) encontrada(s)." % hosts.size()
+		lan_menu_status.text="Procurando partidas... ou use o IP manual." if lan_host_list.item_count==0 else "%d partida(s) encontrada(s)." % lan_host_list.item_count
 
 func refresh_lan_world_choices()->void:
 	lan_world_choice.clear()
-	append_world_choice(lan_world_choice,"Criar novo mundo (biomas + cavernas)",SEEDS.NEW_PROFILE,0)
-	for seed:int in SEEDS.existing(true,10):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),10,seed)
-	for seed:int in SEEDS.existing(true,9):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),9,seed)
-	for seed:int in SEEDS.existing(true,8):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),8,seed)
-	for seed:int in SEEDS.existing(true,7):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed)+" (terreno anterior)",7,seed)
-	for seed:int in SEEDS.existing(true,6):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed)+" (terreno anterior)",6,seed)
-	for seed:int in SEEDS.existing(true,5):append_world_choice(lan_world_choice,"Antigo · semente "+str(seed),5,seed)
-	for old:Array in [[1,LAN_SESSION.HOST_SAVE,"Antigo · clássico"],[2,LAN_SESSION.HOST_CAVERN_SAVE,"Antigo · cavernas"],[3,LAN_SESSION.HOST_BIOMES_SAVE,"Antigo · biomas"],[4,LAN_SESSION.HOST_VILLAGES_SAVE,"Antigo · biomas e vilas"]]:
-		if SEEDS.exists(old[1]):append_world_choice(lan_world_choice,old[2],old[0])
+	if lan_menu_inferno:
+		append_world_choice(lan_world_choice,"Criar novo Inferno",SEEDS.INFERNO_PROFILE,0)
+		for seed:int in SEEDS.existing(true,SEEDS.INFERNO_PROFILE):append_world_choice(lan_world_choice,"Inferno · semente "+str(seed),SEEDS.INFERNO_PROFILE,seed)
+	else:
+		append_world_choice(lan_world_choice,"Criar novo mundo (biomas + cavernas)",SEEDS.NEW_PROFILE,0)
+		for seed:int in SEEDS.existing(true,10):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),10,seed)
+		for seed:int in SEEDS.existing(true,9):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),9,seed)
+		for seed:int in SEEDS.existing(true,8):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),8,seed)
+		for seed:int in SEEDS.existing(true,7):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed)+" (terreno anterior)",7,seed)
+		for seed:int in SEEDS.existing(true,6):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed)+" (terreno anterior)",6,seed)
+		for seed:int in SEEDS.existing(true,5):append_world_choice(lan_world_choice,"Antigo · semente "+str(seed),5,seed)
+		for old:Array in [[1,LAN_SESSION.HOST_SAVE,"Antigo · clássico"],[2,LAN_SESSION.HOST_CAVERN_SAVE,"Antigo · cavernas"],[3,LAN_SESSION.HOST_BIOMES_SAVE,"Antigo · biomas"],[4,LAN_SESSION.HOST_VILLAGES_SAVE,"Antigo · biomas e vilas"]]:
+			if SEEDS.exists(old[1]):append_world_choice(lan_world_choice,old[2],old[0])
 	lan_world_choice.select(0)
 	refresh_world_title_selection(true)
 	refresh_lan_pvp_choice()
@@ -6428,7 +6735,7 @@ func refresh_lan_pvp_choice()->void:
 	var info:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
 	var profile:=int(info["profile"])
 	var seed:=int(info["seed"])
-	var path: String=SEEDS.path_for(seed,true,profile) if profile in [5,6,7,8,9,10] and seed>0 else ([LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else "")
+	var path: String=SEEDS.path_for(seed,true,profile) if profile in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE] and seed>0 else ([LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else "")
 	var recovered:=LAN_SESSION.STORE.load_recovery(path,false,profile,seed) if not path.is_empty() else {}
 	lan_pvp_option.button_pressed=bool(recovered.get("data",{}).get("pvp",false))
 
@@ -6440,15 +6747,15 @@ func start_lan_from_menu() -> void:
 	var seed:=int(data["seed"])
 	var args:=PackedStringArray(["/lan"])
 	var new_name:Variant=null
-	if profile in [5,6,7,8,9,10]:
+	if profile in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE]:
 		if seed==0:
 			new_name=lan_new_world_title.text
 			var raw:=lan_seed_input.text.strip_edges()
-			seed=SEEDS.random_unused(true,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
+			seed=SEEDS.random_unused(true,profile) if raw.is_empty() else SEEDS.parse(raw)
 			if not SEEDS.valid(seed):
 				lan_menu_status.text="Digite uma semente de 1 a 2147483647 ou use Sortear."
 				return
-			if front_menu_only and WORLD_NAMES.clean(str(new_name)).is_empty():new_name="Mundo LAN "+str(seed)
+			if front_menu_only and WORLD_NAMES.clean(str(new_name)).is_empty():new_name=("Inferno LAN " if profile==SEEDS.INFERNO_PROFILE else "Mundo LAN ")+str(seed)
 			if SEEDS.exists(SEEDS.path_for(seed,true,profile)):
 				lan_menu_status.text="Já existe um mundo com essa semente. Escolha Continuar."
 				return
@@ -6467,7 +6774,7 @@ func join_lan_from_menu(address: String) -> void:
 			lan_menu_status.text="Não foi possível guardar seu nome."
 			return
 		if not clean.is_empty():args.append(clean)
-	var result:=lan_command(args)
+	var result:=lan_command(args,null,SEEDS.INFERNO_PROFILE if lan_menu_inferno else 1)
 	if not result.is_empty(): lan_menu_status.text=result
 
 func join_discovered_lan() -> void:
@@ -6475,6 +6782,7 @@ func join_discovered_lan() -> void:
 	join_lan_from_menu(str(lan_host_list.get_item_metadata(lan_host_list.selected)))
 
 func item_name(kind: int) -> String:
+	if kind==LAVA:return "Lava"
 	var wood_name:=SPECIES.wood_name(kind)
 	if not wood_name.is_empty():return wood_name
 	if kind in TORCH_RULES.WINDOW_DOOR_PARTS:return "Porta com janela aberta" if kind in TORCH_RULES.DOOR_OPEN_PARTS else "Porta de madeira com janela"
@@ -9781,6 +10089,7 @@ func nearest_camp(pos: Vector3) -> Vector3i:
 	return closest
 
 func mission_status() -> String:
+	if terrain_generation==11:return "Missões do mundo normal não se aplicam ao Inferno."
 	if not world_biomes or lan_mode or terrain_generation in [5,6,7,8,9,10]: return "Missões disponíveis no mundo separado com biomas (/mundo biomas)."
 	if mission_index>=BIOME_MISSIONS.size(): return "Você concluiu as três missões de acampamento!"
 	var quest: Dictionary=BIOME_MISSIONS[mission_index]
@@ -9792,6 +10101,7 @@ func mission_status() -> String:
 	return text+" Use /missao entregar perto da bancada do local."
 
 func mission_command(parts: PackedStringArray) -> String:
+	if terrain_generation==11:return mission_status()
 	if not world_biomes or lan_mode or terrain_generation in [5,6,7,8,9,10] or parts.size()==1: return mission_status()
 	if parts.size()!=2 or parts[1].to_lower()!="entregar": return "Use /missao ou /missao entregar."
 	if mission_index>=BIOME_MISSIONS.size(): return mission_status()
@@ -9811,15 +10121,16 @@ func world_command(parts:PackedStringArray)->String:
 	if lan_mode:return "Saia da LAN antes de trocar o mundo solo."
 	if parts.size()>=2 and parts[1].to_lower() in ["novo","continuar"]:
 		if parts.size()>3 or (parts[1].to_lower()=="continuar" and parts.size()!=3):return "Use /mundo novo [semente] ou /mundo continuar semente."
-		var seed:=SEEDS.parse(parts[2]) if parts.size()==3 else SEEDS.random_unused(false,SEEDS.NEW_PROFILE)
+		var inferno:=terrain_generation==SEEDS.INFERNO_PROFILE
+		var seed:=SEEDS.parse(parts[2]) if parts.size()==3 else SEEDS.random_unused(false,SEEDS.INFERNO_PROFILE if inferno else SEEDS.NEW_PROFILE)
 		var continuing:=parts[1].to_lower()=="continuar"
-		var profile:=SEEDS.existing_profile(seed,false) if continuing else SEEDS.NEW_PROFILE
+		var profile:=SEEDS.INFERNO_PROFILE if inferno else (SEEDS.existing_profile(seed,false) if continuing else SEEDS.NEW_PROFILE)
 		return open_seeded_world(seed,continuing,profile)
 	if parts.size()!=2 or parts[1].to_lower() not in ["biomas","classico","cavernas"]:return "Use Meus mundos para criar/continuar; /mundo novo [semente]."
 	var choice:=parts[1].to_lower()
 	var want_biomes:=choice=="biomas"
 	var want_cavernas:=choice=="cavernas"
-	if not front_menu_only and terrain_generation not in [5,6,7,8,9,10] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
+	if not front_menu_only and terrain_generation not in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
 	# Legacy commands remain for existing save compatibility; no new separate worlds.
 	var target:=BIOMES_SAVE_PATH if want_biomes else (CAVERN_V2_SAVE_PATH if want_cavernas else SAVE_PATH)
 	if not SEEDS.exists(target):return "Não há um mundo antigo salvo nessa modalidade."
@@ -9904,7 +10215,7 @@ func execute_command(raw: String) -> String:
 	edge_anchor=false
 	return ""
 
-func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
+func lan_command(parts:PackedStringArray,new_world_title:Variant=null,expected_family:int=0)->String:
 	var help: String="LAN: mundo salvo no anfitrião. Use Criar LAN ou Entrar LAN. /lan host-seed IP semente [pvp], /lan join IP [nome], /lan sair. IPs: "+", ".join(LAN_SESSION.local_addresses())
 	if parts.size()<2:return help
 	var action:=parts[1].to_lower()
@@ -9914,15 +10225,15 @@ func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 		call_deferred("leave_lan_session",true,true)
 		return ""
 	if lan_mode and (not lan_disconnected or action!="join"):return "Use /lan sair antes de abrir outra sessão."
-	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy","join"] or parts.size()<3 or parts.size()>(5 if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy"] else 4):return help
+	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-inferno","host-seed-legacy","join"] or parts.size()<3 or parts.size()>(5 if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-inferno","host-seed-legacy"] else 4):return help
 	if not LAN_SESSION.private_address(parts[2]):return "Digite um IPv4 privado válido."
 	var hosting:=action!="join"
 	if hosting and parts[2] not in LAN_SESSION.local_addresses() and parts[2]!="127.0.0.1":return help
 	var args:=PackedStringArray(["--lan-"+action,parts[2]])
-	if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy"]:
+	if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-inferno","host-seed-legacy"]:
 		var seed:=SEEDS.parse(parts[3]) if parts.size()>=4 else 0
 		if not SEEDS.valid(seed):return "Semente inválida."
-		var profile:=5 if action=="host-seed-legacy" else (6 if action=="host-seed-v2" else (7 if action=="host-seed-v3" else (8 if action=="host-seed-v4" else (9 if action=="host-seed-v5" else (10 if action=="host-seed-v6" else SEEDS.existing_profile(seed,true))))))
+		var profile:=SEEDS.INFERNO_PROFILE if action=="host-inferno" else (5 if action=="host-seed-legacy" else (6 if action=="host-seed-v2" else (7 if action=="host-seed-v3" else (8 if action=="host-seed-v4" else (9 if action=="host-seed-v5" else (10 if action=="host-seed-v6" else SEEDS.existing_profile(seed,true)))))))
 		args[0]=SEEDS.host_arg(profile)
 		if not bool(LAN_SESSION.STORE.load_recovery(SEEDS.path_for(seed,true,profile),false,profile,seed).get("ok",false)):return "Save LAN inválido; os arquivos foram preservados."
 		args.append(str(seed))
@@ -9934,11 +10245,12 @@ func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 			if parts[3].to_lower()!="pvp":return help
 			args.append("pvp")
 		else:args.append("nome="+parts[3])
+	if not hosting and expected_family!=0:args.append("--inferno-only" if expected_family==SEEDS.INFERNO_PROFILE else "--normal-only")
 	if not lan_mode and not front_menu_only:
 		if not save_lab():return "Não foi possível salvar o mundo solo."
 		get_tree().root.set_meta(RETURN_SOLO_META,current_solo_boot_args())
-	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]:
-		var name_profile:=10 if args[0]=="--lan-host-seed-v6" else (9 if args[0]=="--lan-host-seed-v5" else (8 if args[0]=="--lan-host-seed-v4" else (7 if args[0]=="--lan-host-seed-v3" else (6 if args[0]=="--lan-host-seed-v2" else 5))))
+	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-host-inferno"]:
+		var name_profile:=SEEDS.INFERNO_PROFILE if args[0]=="--lan-host-inferno" else (10 if args[0]=="--lan-host-seed-v6" else (9 if args[0]=="--lan-host-seed-v5" else (8 if args[0]=="--lan-host-seed-v4" else (7 if args[0]=="--lan-host-seed-v3" else (6 if args[0]=="--lan-host-seed-v2" else 5)))))
 		var name_path:=SEEDS.path_for(SEEDS.parse(args[2]),true,name_profile)
 		if not SEEDS.exists(name_path) and not WORLD_NAMES.write_name(name_path,new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(args)
@@ -10071,7 +10383,7 @@ func lan_connection_lost(reason:String) -> void:
 	root.add_child(backdrop)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	make_lan_menu(root)
-	show_lan_menu(false)
+	show_lan_menu(false,terrain_generation==SEEDS.INFERNO_PROFILE or "--inferno-only" in session_boot_args)
 	lan_disconnect_banner.text=reason+"\nEntre novamente para continuar com o perfil salvo no anfitrião."
 	lan_disconnect_banner.show()
 	var args:=session_boot_args
@@ -10489,6 +10801,7 @@ func lan_clear_blocked_placement(cell:Vector3i) -> void:
 
 func position_is_clear(pos: Vector3) -> bool:
 	if not pos.is_finite() or pos.x<MIN_X+.3 or pos.x>MAX_X-.3 or pos.z<MIN_Z+.3 or pos.z>MAX_Z-.3 or pos.y<=MIN_Y or pos.y>MAX_Y+8: return false
+	if terrain_generation==11 and pos.y+1.6>=MAX_Y:return false
 	for x in range(floori(pos.x-.29),floori(pos.x+.29)+1):
 		for z in range(floori(pos.z-.29),floori(pos.z+.29)+1):
 			for y in range(floori(pos.y+.06),floori(pos.y+1.60)+1):
@@ -10574,8 +10887,8 @@ func _perf_save_lab() -> bool:
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
-	if terrain_generation in [2,5,6,7,8,9,10]: payload["terrain_generation"]=terrain_generation
-	if terrain_generation in [5,6,7,8,9,10]:
+	if terrain_generation in [2,5,6,7,8,9,10,11]: payload["terrain_generation"]=terrain_generation
+	if terrain_generation in [5,6,7,8,9,10,11]:
 		payload["terrain_seed"]=terrain_seed
 		payload["world_profile"]=SEEDS.world_tag(terrain_generation)
 	var saved:=SOLO_STORE.write_atomic(active_save_path(),payload,world_biomes,terrain_generation,variant_seed())
@@ -10599,7 +10912,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if is_instance_valid(mob_manager):mob_manager.load_family(pending_rabbit_rows)
 	if recovery.get("source","")!=active_save_path(): solo_save_notice="Mundo recuperado de uma cópia de segurança."
 	if world_biomes:
-		if data.get("world_profile","")!=(SEEDS.world_tag(terrain_generation) if terrain_generation in [5,6,7,8,9,10] else "biomes-v1"):
+		if data.get("world_profile","")!=(SEEDS.world_tag(terrain_generation) if terrain_generation in [5,6,7,8,9,10,11] else "biomes-v1"):
 			biome_save_compatible=false
 			return
 		mission_index=clampi(int(data.get("mission_index",0)),0,BIOME_MISSIONS.size())
@@ -10701,7 +11014,7 @@ func load_lab(force_headless: bool=false) -> void:
 	for row in data.get("removed_water_sources",[]):
 		if row is Array and row.size()==3:
 			var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-			if (natural_water_source_cell(p) if terrain_generation in [6,7,8,9,10] else (p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8)):removed_water_sources[p]=true
+			if (natural_water_source_cell(p) if terrain_generation in [6,7,8,9,10,11] else (p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8)):removed_water_sources[p]=true
 	var excluded: Variant = data.get("suppressed_trees",[])
 	if excluded is Array:
 		for row in excluded:
@@ -10813,15 +11126,15 @@ func _ready() -> void:
 		if performance_logger.start():get_tree().root.set_meta("reino_perf_enabled",true)
 	var explicit_world:=false
 	for arg:String in lan_args:
-		if arg.begins_with("--world-seed") or arg.begins_with("--lan-") or arg in ["--classico","--biomas","--biomes","--cavernas-v2"]:explicit_world=true
+		if arg=="--world-inferno" or arg.begins_with("--world-seed") or arg.begins_with("--lan-") or arg in ["--classico","--biomas","--biomes","--cavernas-v2"]:explicit_world=true
 	if "--main-menu" in lan_args or (startup_front_menu and not explicit_world):
 		start_front_menu()
 		return
-	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-join"]
+	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-host-inferno","--lan-join"]
 	var pending_guest: bool=lan_mode and lan_args[0]=="--lan-join"
-	var seeded_host:=lan_mode and lan_args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]
-	var seeded_solo:=not lan_mode and ("--world-seed" in lan_args or "--world-seed-v2" in lan_args or "--world-seed-v3" in lan_args or "--world-seed-v4" in lan_args or "--world-seed-v5" in lan_args or "--world-seed-v6" in lan_args)
-	var seed_profile:=10 if "--world-seed-v6" in lan_args or "--lan-host-seed-v6" in lan_args else (9 if "--world-seed-v5" in lan_args or "--lan-host-seed-v5" in lan_args else (8 if "--world-seed-v4" in lan_args or "--lan-host-seed-v4" in lan_args else (7 if "--world-seed-v3" in lan_args or "--lan-host-seed-v3" in lan_args else (6 if "--world-seed-v2" in lan_args or "--lan-host-seed-v2" in lan_args else 5))))
+	var seeded_host:=lan_mode and lan_args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-host-inferno"]
+	var seeded_solo:=not lan_mode and ("--world-seed" in lan_args or "--world-seed-v2" in lan_args or "--world-seed-v3" in lan_args or "--world-seed-v4" in lan_args or "--world-seed-v5" in lan_args or "--world-seed-v6" in lan_args or "--world-inferno" in lan_args)
+	var seed_profile:=SEEDS.INFERNO_PROFILE if "--world-inferno" in lan_args or "--lan-host-inferno" in lan_args else (10 if "--world-seed-v6" in lan_args or "--lan-host-seed-v6" in lan_args else (9 if "--world-seed-v5" in lan_args or "--lan-host-seed-v5" in lan_args else (8 if "--world-seed-v4" in lan_args or "--lan-host-seed-v4" in lan_args else (7 if "--world-seed-v3" in lan_args or "--lan-host-seed-v3" in lan_args else (6 if "--world-seed-v2" in lan_args or "--lan-host-seed-v2" in lan_args else 5)))))
 	terrain_generation=0 if pending_guest else (seed_profile if seeded_host or seeded_solo else (4 if lan_mode and lan_args[0]=="--lan-host-vilas" else (3 if lan_mode and lan_args[0]=="--lan-host-biomas" else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1))))
 	terrain_seed=0
 	if seeded_host or seeded_solo:
@@ -10832,9 +11145,9 @@ func _ready() -> void:
 			get_tree().quit(2)
 			return
 	get_tree().auto_accept_quit=false
-	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
+	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10,SEEDS.INFERNO_PROFILE] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.111"
+	get_window().title = "Reino Goblin 0.1.112"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -10884,6 +11197,7 @@ void fragment() {
 }
 """
 	water_material.shader=water_shader
+	prepare_lava_material()
 	material.roughness=1.0
 	var environment := Environment.new()
 	day_environment=environment
@@ -11022,9 +11336,9 @@ void fragment() {
 		add_child(lan)
 		var lan_name: String=load_player_name()
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
-		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]
-		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7,8,9,10] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
-		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6,7,8,9,10] else 0)
+		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-host-inferno"]
+		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
+		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6,7,8,9,10,SEEDS.INFERNO_PROFILE] else 0)
 		if not started and not hosting: lan.call("_mark_guest_disconnected",str(lan.get("status")).trim_prefix("LAN: "))
 		if started and hosting:
 			update_menu_subtitle()
@@ -11195,8 +11509,9 @@ func goblin_spawn_candidate(cell:Vector3i,players:Array[Vector3],safety:Dictiona
 	# Only natural surface, clear sky, no cave, roof, placed floor or water.
 	if changes.has(cell) or solid_at(cell) not in [GRASS,DIRT,STONE,SAND] or not goblin_ground(cell):return false
 	if not position_is_clear(pos):return false
-	for y in range(cell.y+1,MAX_Y+1):
-		if block_at(Vector3i(cell.x,y,cell.z))!=AIR:return false
+	if not inferno_active():
+		for y in range(cell.y+1,MAX_Y+1):
+			if block_at(Vector3i(cell.x,y,cell.z))!=AIR:return false
 	if goblin_spawn_near_torch(pos,safety["torches"]) or goblin_spawn_near_build(cell,safety["built"]):return false
 	for d:Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.FORWARD,Vector3i.BACK]:
 		var near:=cell+d
@@ -11231,6 +11546,7 @@ func goblin_spawn() -> Vector3:
 	return Vector3.INF # never spawn close to a player or inside a base
 
 func goblin_respawn_delay() -> float:
+	if inferno_active():return 72.0
 	# Choose once, at death/retirement; sunrise, sunset or /dia /noite
 	# never changes a pending cooldown or instantly creates a new actor.
 	var cycle:=fposmod(day_clock,DAY_SECONDS+NIGHT_SECONDS)
@@ -11249,9 +11565,15 @@ func goblin_wait_for_spawn(seconds:float) -> void:
 	goblin_prey_id=-1
 	reset_goblin_route_memory()
 
+func inferno_active()->bool:
+	return terrain_generation==INFERNO_MOBS.PROFILE
+
+func goblin_display_name()->String:
+	return "Goblin esqueleto" if inferno_active() else "Goblin"
+
 func setup_goblin() -> void:
 	goblin=CharacterBody3D.new()
-	goblin.name="GoblinTeste"
+	goblin.name="GoblinEsqueleto" if inferno_active() else "GoblinTeste"
 	goblin.set_meta("lan_mob_id",0)
 	goblin.collision_layer=2
 	goblin.collision_mask=1
@@ -11262,7 +11584,7 @@ func setup_goblin() -> void:
 	collider.shape=capsule
 	collider.position.y=.81
 	goblin.add_child(collider)
-	var model: Node3D=GOBLIN_MODEL.instantiate()
+	var model: Node3D=INFERNO_MOBS.skeleton() if inferno_active() else GOBLIN_MODEL.instantiate()
 	goblin_model=model
 	goblin.add_child(model)
 	var palette:=StandardMaterial3D.new()
@@ -11340,6 +11662,7 @@ func goblin_reset(target:Vector3=Vector3.INF) -> bool:
 	goblin_rethink=0.0
 	reset_goblin_route_memory()
 	goblin_health=100
+	goblin_lava_elapsed=0.0
 	goblin_prey_id=-1
 	goblin_swimming=false
 	goblin_entry_timer=0.0
@@ -11358,6 +11681,13 @@ func goblin_reset(target:Vector3=Vector3.INF) -> bool:
 		goblin_model.rotation=Vector3.ZERO
 		goblin_model.position=Vector3.ZERO
 	goblin.visible=true
+	return true
+
+func drop_ember_charcoal(pos:Vector3)->bool:
+	if not inferno_active() or not pos.is_finite():return false
+	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
+	if lan_mode:return is_instance_valid(lan) and lan.hosting and lan.spawn_ember_charcoal(cell)
+	drop_mined(cell,ITEM_CHARCOAL)
 	return true
 
 func drop_rabbit_hide(pos: Vector3) -> bool:
@@ -11418,7 +11748,7 @@ func player_attack_goblin() -> bool:
 		return true
 	return damage_goblin(20)
 
-func damage_goblin(amount: int,source: Vector3=Vector3.INF) -> bool:
+func damage_goblin(amount: int,source: Vector3=Vector3.INF,heat:bool=false) -> bool:
 	if goblin_health<=0 or goblin_waiting_spawn or amount<=0:return false
 	goblin_health=maxi(0,goblin_health-amount)
 	goblin_hurt_timer=.22
@@ -11426,33 +11756,33 @@ func damage_goblin(amount: int,source: Vector3=Vector3.INF) -> bool:
 	goblin_attack_flash=0.0
 	var away:=goblin.position-(source if source.is_finite() else player.position)
 	away.y=0.0
-	goblin_knockback=away.normalized()*2.8 if away.length_squared()>.001 else -goblin.basis.z*2.8
+	goblin_knockback=Vector3.ZERO if heat else (away.normalized()*2.8 if away.length_squared()>.001 else -goblin.basis.z*2.8)
 	if is_instance_valid(goblin_palette):
 		goblin_palette.emission_enabled=true
 		goblin_palette.emission=Color("#e2352f")
 		goblin_palette.emission_energy_multiplier=.7
-	hit_text="Goblin: %d/100" % goblin_health
+	hit_text="%s: %d/100" % [goblin_display_name(),goblin_health]
 	if goblin_health==0:
 		goblin.visible=true
 		goblin.collision_layer=0
 		goblin.velocity=Vector3.ZERO
 		goblin_death_cooldown=goblin_respawn_delay()
 		goblin_respawn_timer=goblin_death_cooldown
-		drop_goblin_club(randf())
-		hit_text="Goblin derrotado!"
+		if not heat:drop_goblin_club(randf())
+		hit_text=goblin_display_name()+" derrotado!"
 	return true
 
 func goblin_attack_player() -> void:
-	var damage:=10
+	var damage:=12 if inferno_active() else 10
 	if lan_mode:
-		lan_mob_damage_player(lan_goblin_target_id,damage,goblin.position,"Ataque do goblin")
+		lan_mob_damage_player(lan_goblin_target_id,damage,goblin.position,"Ataque do goblin esqueleto" if inferno_active() else "Ataque do goblin")
 		return
 	if health>damage:
 		var away:=player.position-goblin.position
 		away.y=0.0
 		player_knockback=away.normalized()*3.1 if away.length_squared()>.001 else goblin.basis.z*3.1
 		player_knockback_timer=.22
-	apply_combat_damage(damage,goblin.position,"Ataque do goblin")
+	apply_combat_damage(damage,goblin.position,"Ataque do goblin esqueleto" if inferno_active() else "Ataque do goblin")
 
 func goblin_target_position() -> Vector3:
 	return lan_goblin_target_pos if lan_mode and lan_goblin_target_pos.is_finite() else player.position
@@ -11475,6 +11805,9 @@ func goblin_pursuit_position()->Vector3:
 	return goblin_target_position()
 
 func goblin_update_prey(player_distance:float)->void:
+	if inferno_active():
+		goblin_prey_id=-1
+		return
 	var chosen:=-1
 	if player_distance>=GOBLIN_PLAYER_PRIORITY_RANGE and not goblin_is_wet() and not goblin_swimming and is_instance_valid(mob_manager):
 		var best:=GOBLIN_PREY_RADIUS
@@ -11568,7 +11901,7 @@ func lan_mob_info(id: int) -> Dictionary:
 		return {"pos":goblin.position,"height":.9,"hp":goblin_health}
 	if not is_instance_valid(mob_manager) or not mob_manager.creatures.has(id): return {}
 	var e: Dictionary=mob_manager.creatures[id]
-	return {"pos":e["body"].position,"height":.45 if e["species"]=="rabbit" else .7,"hp":int(e["hp"])}
+	return {"pos":e["body"].position,"height":.38 if e["species"]==INFERNO_MOBS.EMBER_SPECIES else (.45 if e["species"]=="rabbit" else .7),"hp":int(e["hp"])}
 
 func lan_mob_hit(id: int,amount: int,source: Vector3) -> bool:
 	if not lan_mode or not is_instance_valid(lan) or not lan.hosting: return false
@@ -11649,7 +11982,7 @@ func lan_advance_mob_visuals(dt: float) -> void:
 		if flash>0.0 and is_instance_valid(goblin_arms[1]): goblin_arms[1].rotation.x=-1.30*sin(PI*(1.0-flash/GOBLIN_SWING_TIME))
 
 func lan_mob_knockback(source: Vector3,reason: String) -> void:
-	if reason!="Ataque do goblin" or not source.is_finite(): return # wolf has no knockback in solo
+	if reason not in ["Ataque do goblin","Ataque do goblin esqueleto"] or not source.is_finite(): return # wolf has no knockback in solo
 	var away:=player.position-source
 	away.y=0.0
 	player_knockback=away.normalized()*3.1 if away.length_squared()>.001 else Vector3.BACK*3.1
@@ -12048,7 +12381,7 @@ func pose_goblin_defeat(fall: float) -> void:
 func advance_goblin_attack_motion() -> void:
 	# Start a readable wind-up; the damage lands once at the strike, not at animation start.
 	if goblin_attack_timer<=0.0:
-		goblin_attack_timer=1.4
+		goblin_attack_timer=1.2 if inferno_active() else 1.4
 		goblin_attack_flash=GOBLIN_SWING_TIME
 		goblin_attack_pending=true
 	elif goblin_attack_pending and goblin_attack_flash<=.18:
@@ -12079,6 +12412,10 @@ func _perf_advance_goblin(dt: float) -> void:
 	if goblin_health>0 and (not chunks.has(sector_at(goblin_step_cell(goblin.position))) or goblin.position.y<MIN_Y-8):
 		goblin_wait_for_spawn(goblin_respawn_delay())
 		return
+	if inferno_active() and goblin_health>0:
+		var burn:=INFERNO_MOBS.burn_step(goblin_lava_elapsed,dt,in_lava(goblin.position+Vector3.UP*.12))
+		goblin_lava_elapsed=burn.x
+		if int(burn.y)>0:damage_goblin(int(burn.y),goblin.position,true)
 	goblin_nav_clock+=dt
 	goblin_player_hit_timer=maxf(0.0,goblin_player_hit_timer-dt)
 	goblin_attack_timer=maxf(0.0,goblin_attack_timer-dt)
@@ -12167,7 +12504,7 @@ func _perf_advance_goblin(dt: float) -> void:
 	delta.y=0.0
 	var moving:=delta.length()>.12
 	var dir:=delta.normalized() if moving else Vector3.ZERO
-	var speed:=.85 if goblin_entry_timer>0.0 else (1.75 if goblin_chasing else 1.2)
+	var speed:=.85 if goblin_entry_timer>0.0 else ((2.15 if inferno_active() else 1.75) if goblin_chasing else 1.2)
 	goblin.velocity.x=dir.x*speed
 	goblin.velocity.z=dir.z*speed
 	if moving and target_height>.45 and goblin.is_on_floor():
@@ -12194,6 +12531,7 @@ func _perf_advance_goblin(dt: float) -> void:
 	animate_goblin(dt,moving and goblin.get_real_velocity().length()>.15)
 
 func daylight_factor(t: float) -> float:
+	if terrain_generation==11:return .05
 	t=fposmod(t,DAY_SECONDS+NIGHT_SECONDS)
 	if t<DAY_SECONDS-90.0: return 1.0
 	if t<DAY_SECONDS: return lerpf(1.0,.05,smoothstep(DAY_SECONDS-90.0,DAY_SECONDS,t))
@@ -12212,11 +12550,13 @@ func cave_light_passes(kind: int) -> bool:
 	return kind in [AIR,WATER,LEAVES,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN,WINDOW_DOOR_TOP]+SPECIES.EXTRA_LEAVES+SPECIES.EXTRA_DOOR_OPEN
 
 func cave_column_sees_sky(cell: Vector3i) -> bool:
+	if terrain_generation==11:return false
 	for y in range(maxi(MIN_Y,cell.y+1),MAX_Y+1):
 		if not cave_light_passes(solid_at(Vector3i(cell.x,y,cell.z))): return false
 	return true
 
 func cave_skylight(at: Vector3) -> float:
+	if terrain_generation==11:return 0.0
 	if not at.is_finite(): return 1.0
 	var origin:=Vector3i(floori(at.x),floori(at.y),floori(at.z))
 	if cave_column_sees_sky(origin): return 1.0
@@ -12246,6 +12586,7 @@ func cave_skylight(at: Vector3) -> float:
 	return 0.0
 
 func camera_sky_exposure() -> float:
+	if terrain_generation==11:return 0.0
 	if not is_instance_valid(camera): return 1.0
 	var at: Vector3=camera.global_position
 	var cell:=Vector3i(floori(at.x),floori(at.y),floori(at.z))
@@ -12261,6 +12602,7 @@ func camera_sky_exposure() -> float:
 # Hide distant underground geometry with cave fog, but keep the visible
 # horizon/day sky outside an above-ground building matching the actual time.
 func sky_fog_exposure(exposure: float) -> float:
+	if terrain_generation==11:return 0.0
 	if not is_instance_valid(camera): return 1.0
 	var p: Vector3=camera.global_position
 	return exposure if floori(p.y)<=height_at(floori(p.x),floori(p.z)) else 1.0
@@ -12275,6 +12617,13 @@ func apply_daylight() -> void:
 
 func _render_daylight(exposure: float) -> void:
 	if not is_instance_valid(day_environment) or not is_instance_valid(day_sun): return
+	if terrain_generation==INFERNO_MOBS.PROFILE:
+		day_environment.background_color=Color("#261011")
+		day_environment.fog_light_color=Color("#321824")
+		day_environment.ambient_light_color=Color("#b66a4f")
+		day_environment.ambient_light_energy=.16
+		day_sun.light_energy=0.0
+		return
 	var light:=daylight_factor(day_clock)
 	var sky:=Color("#14243d").lerp(Color("#9bbcc5"),light)
 	day_environment.background_color=sky
@@ -12312,6 +12661,7 @@ func advance_cave_light(dt: float) -> void:
 		_render_daylight(next)
 
 func day_label() -> String:
+	if terrain_generation==11:return "Inferno · Sem céu"
 	var minutes:=0
 	var label:="Dia"
 	if day_clock<DAY_SECONDS:
@@ -12602,8 +12952,9 @@ func _perf__physics_process(dt: float) -> void:
 	if grounded: airborne_support_placed=false
 	var jumping := not grounded or jump_pressed
 	swimming=in_water(player.position+Vector3(.0,.15,.0))
-	var cautious := not swimming and grounded and sneak_pressed and not jump_pressed
-	var speed := 2.7 if swimming else (AIR_SPEED if jumping else (2.0 if cautious else movement_speed(run_pressed)))
+	var lava_motion:=in_lava(player.position+Vector3.UP*.15)
+	var cautious := not swimming and not lava_motion and grounded and sneak_pressed and not jump_pressed
+	var speed := 1.25 if lava_motion else (2.7 if swimming else (AIR_SPEED if jumping else (2.0 if cautious else movement_speed(run_pressed))))
 	var direction := player.basis*move.normalized()
 	player.velocity.x=direction.x*speed
 	player.velocity.z=direction.z*speed
@@ -12616,7 +12967,10 @@ func _perf__physics_process(dt: float) -> void:
 	var shore_lip:float=-INF
 	if jump_pressed and not sneak_pressed and (swimming or not grounded) and player_knockback_timer<=0.0 and move.length_squared()>.01:
 		shore_lip=swim_shore_lip(player.position,direction)
-	if swimming and grounded and jump_pressed and not sneak_pressed and player_knockback_timer<=0.0 and shallow_water_jump(player.position):
+	if lava_motion:
+		var target_y:=2.4 if jump_pressed else (-1.1 if sneak_pressed else -.35)
+		player.velocity.y=move_toward(clampf(player.velocity.y,-4.,3.),target_y,dt*4.0)
+	elif swimming and grounded and jump_pressed and not sneak_pressed and player_knockback_timer<=0.0 and shallow_water_jump(player.position):
 		# Standing on the bed of a shallow stream is a normal ground jump.
 		player.velocity.y=5.4
 	elif is_finite(shore_lip):
@@ -12631,7 +12985,7 @@ func _perf__physics_process(dt: float) -> void:
 		player.velocity.y=5.4
 	else:
 		player.velocity.y=-.05
-	if not swimming and player_on_ladder():
+	if not swimming and not lava_motion and player_on_ladder():
 		if move_forward or jump_pressed: player.velocity.y=2.8
 		elif move_back or sneak_pressed: player.velocity.y=-2.4
 		else: player.velocity.y=0.0
@@ -12644,7 +12998,7 @@ func _perf__physics_process(dt: float) -> void:
 	# Keep crouched ledge anchoring, swim controls, and combat knockback
 	# separate from ordinary grounded step assistance.
 	var collision_loading:=protect_local_stream_motion(dt)
-	move_player_with_step(dt,not collision_loading and grounded and not jumping and not swimming and not cautious and player_knockback_timer<=0.0 and not player_on_ladder() and move.length_squared()>.001 and lan_contact_velocity.length_squared()<.01)
+	move_player_with_step(dt,not collision_loading and grounded and not jumping and not swimming and not lava_motion and not cautious and player_knockback_timer<=0.0 and not player_on_ladder() and move.length_squared()>.001 and lan_contact_velocity.length_squared()<.01)
 	if cautious:
 		var anchor_y:=float(floori(previous_y-.08))+1.015
 		if absf(anchor_y-previous_y)>.35: anchor_y=previous_y
@@ -12673,7 +13027,7 @@ func _perf__physics_process(dt: float) -> void:
 		lean=player.basis.inverse()*edge_lean_for(player.position,preferred)
 	var camera_target := Vector3(lean.x,1.35 if cautious else 1.52,lean.z)
 	camera.position=camera.position.lerp(camera_target,minf(1.0,dt*14.0))
-	if in_water(player.position+Vector3(0,.15,0)) or crossed_water(previous_pos,player.position):
+	if in_water(player.position+Vector3(0,.15,0)) or crossed_water(previous_pos,player.position) or in_lava(player.position+Vector3.UP*.15):
 		fall_tracking=false
 	elif player.is_on_floor() or edge_anchor:
 		if fall_tracking:
@@ -12689,8 +13043,9 @@ func _perf__physics_process(dt: float) -> void:
 		var embedded:=head_embedded_in_solid(survival_head_center(player.position,lan_crouching))
 		advance_suffocation(dt,embedded)
 		advance_survival(dt,head_under,move.length_squared()>.001,run_pressed,embedded)
+		advance_lava_hazard(dt)
 	if is_instance_valid(water_overlay):
-		water_overlay.color=Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0)
+		water_overlay.color=Color(.74,.12,.01,.46) if in_lava(camera.global_position) else (Color(.05,.27,.45,.22) if head_under else Color(.05,.27,.45,0))
 	var red_target := clampf((float(MIN_Y)-player.position.y)/14.0,0.0,1.0)*.7
 	void_red=move_toward(void_red,red_target,dt*1.2)
 	hit_flash=move_toward(hit_flash,0.0,dt*.8)
@@ -12717,6 +13072,7 @@ func _perf__physics_process(dt: float) -> void:
 	if not lan_mode: advance_bow(dt)
 	else:advance_lan_bow_visuals(dt)
 	advance_torches(dt)
+	advance_lava_lights(dt)
 	advance_signs(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
 		if lan_mode and is_instance_valid(lan) and not lan.hosting:
@@ -13105,7 +13461,7 @@ func mining_seconds(kind: int,tool: int) -> float:
 func mining_target_allowed(p: Vector3i,kind: int) -> bool:
 	if lan_mode and is_instance_valid(lan) and not lan.hosting and not lan.local_mining_allowed:return false
 	if selected_material() in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]: return false
-	if kind in [AIR,BEDROCK,WATER]: return false
+	if kind in [AIR,BEDROCK,WATER,LAVA]: return false
 	if lan_mode and kind not in LAN_SESSION.BLOCKS: return false
 	if kind==CHEST and chest_break_plan(p).is_empty():return false
 	if kind==FURNACE and FURNACE_QUEUE.has_contents(furnace_states.get(p,{})): return false
@@ -13598,6 +13954,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 			if lan_menu.visible:close_lan_menu()
 			elif world_menu.visible:close_world_menu()
+			elif is_instance_valid(inferno_menu) and inferno_menu.visible:close_inferno_menu()
 			get_viewport().set_input_as_handled()
 		return
 	if lan_disconnected: return
@@ -13803,7 +14160,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.111 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.112 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -13811,11 +14168,11 @@ func _perf_hud_update() -> void:
 		if terrain_generation==0: hud.text+="\nAguardando geração e mapa do anfitrião."
 		elif terrain_generation==2: hud.text+="\nCavernas naturais v2 · mundo LAN separado."
 		elif terrain_generation==3: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Mundo LAN com biomas"
-		elif terrain_generation in [5,6,7,8,9,10]: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
+		elif terrain_generation in [5,6,7,8,9,10,11]: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
 		elif terrain_generation==4: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Biomas e vilas naturais (mapa LAN separado)"
 	else:
 		hud.text+="\nCavernas naturais v2 · mundo solo separado" if terrain_generation==2 else "\nT: /lan para ver opções de jogo local"
-		if terrain_generation in [5,6,7,8,9,10]:
+		if terrain_generation in [5,6,7,8,9,10,11]:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
 		elif world_biomes:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())
