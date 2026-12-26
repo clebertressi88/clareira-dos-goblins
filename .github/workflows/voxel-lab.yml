@@ -855,6 +855,8 @@ jobs:
           if ($bedVariants -notmatch 'BED VARIANTS errors=0') { throw 'Camas feno e couro falhou.' }
           $perfLog = Run-Godot '--headless --path Voxel-Lab --script res://test_performance_log.gd' (Join-Path $testRoot 'test-performance-log')
           if ($perfLog -notmatch 'PERFORMANCE LOG TEST errors=0') { throw 'Diagnostico de desempenho opt-in falhou.' }
+          $meshCache = Run-Godot '--headless --path Voxel-Lab --script res://test_mesh_slice_cache.gd -- --world-seed-v2 324553' (Join-Path $testRoot 'mesh-slice-cache')
+          if ($meshCache -notmatch 'MESH CACHE TEST ERRORS 0') { throw 'Cache de malha, edicoes, fronteiras e paridade de fatias falharam.' }
           $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
           if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')

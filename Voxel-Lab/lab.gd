@@ -3360,17 +3360,35 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 	var faces := 0
 	var glass_faces:=0
 	var torch_faces:=0
+	# A mesh slice repeatedly visits the same six neighbors. Cache its exact
+	# current block_at results in a bounded padded slab; discarded at the end
+	# of this synchronous slice so edits and streamed trees never go stale.
+	var y_stride:=MAX_Y-MIN_Y+3
+	var z_stride:=(SIZE+2)*y_stride
+	var x_origin:=key.x*SIZE-1
+	var z_origin:=z_start-1
+	var values:=PackedByteArray()
+	values.resize((z_end-z_start+2)*z_stride)
+	values.fill(255)
 	for z in range(z_start,z_end):
 		for x in range(key.x*SIZE,(key.x+1)*SIZE):
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
-				var kind := block_at(p)
+				var idx:=(z-z_origin)*z_stride+(x-x_origin)*y_stride+y-MIN_Y+1
+				var kind:=int(values[idx])
+				if kind==255:
+					kind=block_at(p)
+					values[idx]=kind
 				if kind==AIR or kind==WATER or (kind==SAND and sand_visuals.has(p)):
 					continue
 				if kind==GLASS:
 					for face: Array in FACE_DATA:
 						var n:Vector3i=face[0]
-						var neighbor:=block_at(p+n)
+						var ni:=idx+n.x*y_stride+n.y+n.z*z_stride
+						var neighbor:=int(values[ni])
+						if neighbor==255:
+							neighbor=block_at(p+n)
+							values[ni]=neighbor
 						if neighbor==GLASS or (neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND): continue
 						var normal:=Vector3(n)
 						var u:Vector3=face[1]
@@ -3396,7 +3414,11 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 				var variation := 0.91+float(absi(hash(p))%19)*.01
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
-					var neighbor:=block_at(p+n)
+					var ni:=idx+n.x*y_stride+n.y+n.z*z_stride
+					var neighbor:=int(values[ni])
+					if neighbor==255:
+						neighbor=block_at(p+n)
+						values[ni]=neighbor
 					if neighbor!=AIR and neighbor!=WATER and neighbor!=GLASS and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND:
 						continue
 					var normal := Vector3(n)
