@@ -190,13 +190,16 @@ func run()->void:
 	for i in range(SPECIES.EXTRA_FULL_BLOCKS.size()):
 		var kind:int=SPECIES.EXTRA_FULL_BLOCKS[i];var cell:Vector3i=typed_cells[i]
 		var before:int=gg.stock(kind)
-		grant(host,gid,kind,1)
-		await wait_for(func():return gg.stock(kind)==before+1)
-		gg.assign_slot(3,kind)
-		await wait_for(func():return host._selected_source(gid,kind)==3)
+		var granted:=grant(host,gid,kind,1)
+		var stock_ack:=await wait_for(func():return gg.stock(kind)==before+1)
+		var assigned:bool=gg.assign_slot(3,kind)
+		var slot_ack:=await wait_for(func():return host._selected_source(gid,kind)==3)
 		await create_timer(.2).timeout
+		print("WOOD PROBE before ",kind," cell=",cell," blocks=", [hg.block_at(cell),gg.block_at(cell),og.block_at(cell)]," stock=", [before,gg.stock(kind),host.inventories[gid].get(kind,0)]," grant/stock/assign/slot=", [granted,stock_ack,assigned,slot_ack]," occupied/mob/local/reach=", [host._occupied(cell,gid),hg.lan_mob_occupies(cell),LAN.placement_overlaps_player(cell,gg.player.position),host._within_reach(gid,cell)]," positions=",host.positions," click=",gg.player.position," selected=",host.profiles[host.participants[gid]].get("selected")," slots=",host.profiles[host.participants[gid]].get("slots")," stockslot=",host.profiles[host.participants[gid]].get("hotbar_amounts")," last_action_age=",Time.get_ticks_msec()-int(host.last_actions.get(gid,0))," crop=",hg.crop_growth.has(cell))
 		guest.request_block(true,cell,kind)
-		check(await wait_for(func():return hg.block_at(cell)==kind and og.block_at(cell)==kind and gg.stock(kind)==before),"LAN placed full typed block "+str(kind))
+		var placed:=await wait_for(func():return hg.block_at(cell)==kind and og.block_at(cell)==kind and gg.stock(kind)==before)
+		print("WOOD PROBE after ",kind," blocks=", [hg.block_at(cell),gg.block_at(cell),og.block_at(cell)]," stock=", [before,gg.stock(kind),host.inventories[gid].get(kind,0)]," occupied/mob=", [host._occupied(cell,gid),hg.lan_mob_occupies(cell)]," changes=",hg.changes.get(cell,-999)," positions=",host.positions)
+		check(placed,"LAN placed full typed block "+str(kind))
 		await create_timer(.2).timeout
 		if kind==85:
 			grant(host,gid,32,1);await wait_for(func():return gg.stock(32)>0)
