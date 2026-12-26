@@ -1050,3 +1050,85 @@ static func write_atomic(path: String,data: Dictionary,identity: bool=false,terr
 		if FileAccess.file_exists(path+".bak"): DirAccess.copy_absolute(backup,final_path)
 		return false
 	return true
+
+# Pure equip transaction used by both the solo avatar and LAN authority.  An
+# explicit drag is bound to a real slot plus the observed durability token;
+# stale, mismatched, forged and full-bag requests return no mutation.
+static func armor_token_index(kind:int,slots:Array,bag:Array,hot:int,cell:int)->int:
+	var index:=0
+	for i in range(slots.size()):
+		if i==hot:return index
+		if int(slots[i])==kind:index+=1
+	for i in range(bag.size()):
+		if i==cell:return index
+		if int(bag[i][0])==kind:index+=1
+	return -1
+
+static func armor_transaction(inventory:Dictionary,layout:Dictionary,tools:Dictionary,worn_rows:Array,kind:int,equip:bool,preferred_hot:int=0,source_bag:int=-1,source_hot:int=0,expected_uses:int=-1)->Dictionary:
+	if kind not in EQUIP.ITEMS or not EQUIP.valid(worn_rows) or source_bag< -1 or source_hot<0 or source_hot>HOTBAR_SLOTS or expected_uses< -1:return {}
+	if (source_bag>=0 or source_hot>0) and (expected_uses<1 or expected_uses>tool_max(kind)):return {}
+	var armor:=EQUIP.as_dict(worn_rows)
+	var inv:Dictionary=inventory.duplicate()
+	var slots:Array=layout["slots"].duplicate()
+	var amounts:Array=layout["amounts"].duplicate()
+	var bag:Array=layout["bag_rows"].duplicate(true)
+	var items:=tools.duplicate(true)
+	var hot:=-1
+	var cell:=-1
+	var returned_kind:=0
+	var returned_uses:=0
+	if equip:
+		var uses:Array=items.get(kind,[])
+		if armor.has(kind) or int(inv.get(kind,0))<1 or uses.size()!=int(inv.get(kind,0)):return {}
+		if source_bag>=0:
+			if source_hot!=0 or source_bag>=bag.size() or int(bag[source_bag][0])!=kind or int(bag[source_bag][1])!=1:return {}
+			cell=source_bag
+		elif source_hot>0:
+			if source_hot>HOTBAR_SLOTS or int(slots[source_hot-1])!=kind or int(amounts[source_hot-1])!=1:return {}
+			hot=source_hot-1
+		else:
+			hot=preferred_hot-1 if preferred_hot>0 and preferred_hot<=HOTBAR_SLOTS and int(slots[preferred_hot-1])==kind else slots.find(kind)
+			if hot<0:
+				for i in range(bag.size()):
+					if int(bag[i][0])==kind:cell=i;break
+				if cell<0:return {}
+		var index:=armor_token_index(kind,slots,bag,hot,cell)
+		if index<0 or index>=uses.size() or (expected_uses>=0 and int(uses[index])!=expected_uses):return {}
+		armor[kind]=int(uses.pop_at(index))
+		if uses.is_empty():inv.erase(kind);items.erase(kind)
+		else:inv[kind]=uses.size();items[kind]=uses
+		if hot>=0:slots[hot]=0;amounts[hot]=0
+		else:bag[cell]=BAG.EMPTY.duplicate()
+		# Swap the other material into the vacated physical cell so even a
+		# full inventory can replace equipment, preserving its exact wear.
+		var other:=EQUIP.alternate(kind)
+		if armor.has(other):
+			returned_kind=other
+			returned_uses=int(armor[other])
+			armor.erase(other)
+	else:
+		if source_bag!=-1 or source_hot!=0 or expected_uses!=-1 or not armor.has(kind) or inventory_room(inv,kind,slots,amounts,bag)<1:return {}
+		returned_kind=kind
+		returned_uses=int(armor[kind])
+		armor.erase(kind)
+		# Prefer an actual backpack cell; otherwise a free hotbar cell.
+		for i in range(mini(bag.size(),INVENTORY_SLOTS)):
+			if int(bag[i][0])==0:cell=i;break
+		if cell<0:
+			hot=slots.find(0)
+			if hot<0:return {}
+	if returned_kind>0:
+		var returned:Array=items.get(returned_kind,[])
+		if returned.size()!=int(inv.get(returned_kind,0)) or returned.size()>=MAX_TOOL_STACK:return {}
+		var index:=armor_token_index(returned_kind,slots,bag,hot,cell)
+		if index<0 or index>returned.size():return {}
+		returned.insert(index,returned_uses)
+		items[returned_kind]=returned
+		inv[returned_kind]=returned.size()
+		if hot>=0:slots[hot]=returned_kind;amounts[hot]=1
+		else:bag[cell]=[returned_kind,1]
+	bag=BAG.trim(bag)
+	var armor_rows:=EQUIP.as_rows(armor)
+	var tool_rows:=tool_rows(items)
+	if not EQUIP.valid(armor_rows) or not valid_tools(tool_rows,inv) or not hotbar_counts_valid(inv,slots,amounts) or not BAG.matches(bag,hotbar_backpack(inv,slots,amounts)):return {}
+	return {"inventory":inv,"tools":items,"slots":slots,"amounts":amounts,"bag_rows":bag,"armor":armor,"armor_rows":armor_rows,"tool_rows":tool_rows}

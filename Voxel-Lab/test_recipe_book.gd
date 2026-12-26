@@ -29,6 +29,9 @@ func click(control: Control) -> void:
 		button.pressed=down
 		Input.parse_input_event(button)
 		await process_frame
+	# The separate book animates neither geometry nor stock, but the
+	# Container minimum and centered bounds settle via deferred layout.
+	for i in range(4):await process_frame
 
 func stock(kind: int) -> int: return int(game.call("stock",kind))
 func snapshot() -> Dictionary:
@@ -56,7 +59,7 @@ func _run() -> void:
 	check(not book.visible and row.visible,"closed by default")
 	var before:=snapshot()
 	await click(button)
-	check(book.visible and button.button_pressed and not row.visible,"actual click opens image book")
+	check(book.visible and button.button_pressed and row.visible and not row.get_global_rect().intersects(book.get_global_rect()),"actual click opens image book beside visible crafting")
 	var entries: Array=game.get("recipe_patterns")
 	check(grid.get_child_count()==entries.size() and entries.size()>30,"visual gallery includes full catalog")
 	for i in range(entries.size()):
@@ -84,17 +87,17 @@ func _run() -> void:
 		book.ensure_control_visible(hoe)
 		await process_frame;await process_frame
 		await click(hoe)
-		check(not book.visible and row.visible and game.recipe_preview_index==hoe_index+1 and game.call("craft_grid_result")==Vector2i.ZERO and game.craft_result_button.disabled and snapshot()==before,"missing hoe renders ghost without consuming or creating stock")
-		await click(button)
+		check(book.visible and row.visible and game.recipe_preview_index==hoe_index+1 and game.call("craft_grid_result")==Vector2i.ZERO and game.craft_result_button.disabled and snapshot()==before,"missing hoe renders ghost without consuming or creating stock")
 	var plank:Control=grid.get_child(plank_index)
 	book.ensure_control_visible(plank)
 	await process_frame;await process_frame
 	await click(plank)
-	check(not book.visible and row.visible,"selecting item returns to crafting")
+	check(book.visible and row.visible,"selecting item previews in adjacent crafting")
 	check(game.call("craft_grid_result")==Vector2i(10,4) and snapshot()==before,"image selection previews without spending")
 	await click(game.get("craft_result_button"))
 	check(stock(5)==int(before[5])-1 and stock(10)==int(before[10])+4,"recipe crafted with existing transaction")
 
+	await click(button)
 	# Smaller viewport: scale about center, and verify the icon book remains usable.
 	root.size=Vector2i(800,600)
 	await process_frame
