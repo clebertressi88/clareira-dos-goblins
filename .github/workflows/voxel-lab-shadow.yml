@@ -1,0 +1,270 @@
+name: Reino Goblin parallel gate shadow (no publication)
+on:
+  push:
+    branches: [lab/reino-goblin-112-parallel-shadow]
+    paths: ['.github/workflows/voxel-lab-shadow.yml']
+permissions:
+  contents: read
+concurrency:
+  group: reino-goblin-112-parallel-shadow
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        shard: [core, systems, network, persistence, world, physical, inferno]
+    runs-on: windows-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Executar bloco completo de testes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . '.github/scripts/voxel-lab/common.ps1'
+          . '.github/scripts/voxel-lab/${{ matrix.shard }}.ps1'
+          Write-Host "ALL GATES PASS shard=${{ matrix.shard }} commit=$env:GITHUB_SHA"
+  export:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Testar identidade e exportar EXE Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . '.github/scripts/voxel-lab/common.ps1'
+          . '.github/scripts/voxel-lab/export.ps1'
+      - name: Guardar somente artefato exato deste commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: reino-goblin-${{ github.sha }}-${{ github.run_id }}
+          path: |
+            Clareira-Voxel-Lab-Windows.zip
+            release-artifact-manifest.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+  verify:
+    needs: [test, export]
+    if: needs.test.result == 'success' && needs.export.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: reino-goblin-${{ github.sha }}-${{ github.run_id }}
+          path: release-artifact
+      - name: Verificar identidade e integridade do pacote
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Checkout divergente do commit aprovado.' }
+          $meta = Get-Content -LiteralPath 'release-artifact/release-artifact-manifest.json' -Raw | ConvertFrom-Json
+          $zip = Get-Item -LiteralPath 'release-artifact/Clareira-Voxel-Lab-Windows.zip'
+          $versionLine = Get-Content -LiteralPath 'Voxel-Lab/project.godot' | Where-Object { $_ -match '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$' } | Select-Object -First 1
+          if (-not $versionLine -or $versionLine -notmatch '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$') { throw 'Versao do projeto nao localizada.' }
+          $version = $Matches[1]
+          if ($meta.commit -cne $env:GITHUB_SHA -or [string]$meta.run_id -cne $env:GITHUB_RUN_ID -or $meta.version -cne $version) { throw 'Artefato de outro commit, run ou versao.' }
+          if ($zip.Length -ne [long]$meta.zip_bytes -or (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $meta.zip_sha256) { throw 'Digest ou tamanho do pacote divergiu.' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            foreach ($entry in $archive.Entries) {
+              if ([IO.Path]::IsPathRooted($entry.FullName) -or ($entry.FullName -split '[\\/]') -contains '..') { throw 'Entrada invalida no pacote.' }
+            }
+          } finally { $archive.Dispose() }
+          $verifyDir = Join-Path $env:RUNNER_TEMP ('reino-verify-' + [guid]::NewGuid().ToString('N'))
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $verifyDir
+          $exe = Join-Path $verifyDir 'Clareira-Voxel-Lab.exe'
+          $commit = (Get-Content -LiteralPath (Join-Path $verifyDir 'versao-github.txt') -Raw).Trim()
+          $checksum = (Get-Content -LiteralPath (Join-Path $verifyDir 'SHA256SUMS.txt') -Raw).Trim()
+          $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($commit -cne $env:GITHUB_SHA -or $exeHash -cne $meta.exe_sha256 -or $checksum -cne "$exeHash  Clareira-Voxel-Lab.exe") { throw 'EXE, manifest ou checksum interno divergiu.' }
+          Copy-Item -LiteralPath $zip.FullName -Destination 'Clareira-Voxel-Lab-Windows.zip'
+          Write-Host "ARTIFACT VERIFIED commit=$env:GITHUB_SHA version=$version sha256=$($meta.zip_sha256)"
+      - name: Prova sem publicacao
+        run: Write-Host 'SHADOW ALL 7 SHARDS AND EXPORT VERIFIED (no publication)'
