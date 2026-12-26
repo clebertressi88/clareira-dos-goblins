@@ -14,11 +14,20 @@ var durability_fraction:=PackedFloat32Array([-1,-1,-1,-1,-1,-1])
 var loss := 0
 var loss_until := 0
 var atlas: Texture2D
+var creative_display:=false
 var inventory_icon := false
 var inventory_id := 0
 var inventory_amount := 0
 const NAMES := ["","Grama","Terra","Pedra","Base","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta M.","Picareta P.","Machado M.","Machado P.","Pá M.","Pá P.","Espada P.","Porta","","Cerca","Portão","","Escada","Baú","Fornalha","Tocha","","","Degraus","Carvão"]
 const TILES := [0,0,1,2,3,5,6,0,0,0,7,0,0,0,0,9,0]
+
+func set_creative_display(enabled:bool)->void:
+	if creative_display==enabled:return
+	creative_display=enabled
+	queue_redraw()
+
+func amount_label(amount:int)->String:
+	return "∞" if creative_display else str(amount)
 
 func set_atlas(tex: Texture2D) -> void:
 	atlas=tex
@@ -173,7 +182,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 					draw_colored_polygon(PackedVector2Array([p+Vector2(0,float(row[0])-15),p+Vector2(-float(row[1]),float(row[0])),p+Vector2(float(row[1]),float(row[0]))]),Color("#487760"))
 			else:
 				for offset:Vector2 in [Vector2(-12,3),Vector2(12,3),Vector2(0,-9)]:draw_circle(p+offset,12,Color("#9aaf55"))
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name:draw_string(font,center+Vector2(-38,54),label,HORIZONTAL_ALIGNMENT_CENTER,76,11,Color.WHITE)
 	elif item in [44,45] and amount>0:
 		var p:=center+Vector2(0,-2)
@@ -186,7 +195,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_line(p+Vector2(10,-12),p+Vector2(20,-23),Color("#75ba61"),4,true)
 			draw_line(p+Vector2(10,-12),p+Vector2(4,-24),Color("#9bc96b"),4,true)
 			draw_line(p+Vector2(-4,1),p+Vector2(2,5),Color("#b9672b"),2,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Sem. cenoura" if item==44 else "Cenoura",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item in [67,68,69,70,71] and amount>0:
 		var p:=center+Vector2(0,-3)
@@ -212,7 +221,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 				draw_rect(Rect2(p+Vector2(side*11-8,-15),Vector2(16,26)),fur)
 				draw_rect(Rect2(p+Vector2(side*11-8,-15),Vector2(16,6)),cuff)
 				draw_rect(Rect2(p+Vector2(side*11-10,9),Vector2(20,9)),fur.darkened(.25))
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name:draw_string(font,center+Vector2(-38,54),["Couro lobo","Gorro","Jaqueta","Calça","Botas"][item-67],HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==66 and amount>0:
 		var p:=center+Vector2(0,-3)
@@ -222,13 +231,13 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		for point:Vector2 in outer:inner.append(p+(point-p)*.79)
 		draw_colored_polygon(inner,Color("#c39a6e"))
 		draw_line(p+Vector2(-2,-17),p+Vector2(2,17),Color("#e8cda7"),3,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Couro coelho",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==65 and amount>0:
 		var p:=center+Vector2(0,-2)
 		if atlas!=null: draw_texture_rect_region(atlas,Rect2(p-Vector2(20,20),Vector2(40,40)),Rect2(416,0,32,32))
 		else: draw_rect(Rect2(p-Vector2(20,20),Vector2(40,40)),Color("#c99a35"))
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Palha",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item in [58,59,60,61,62] and amount>0:
 		var p:=center+Vector2(0,-3)
@@ -272,7 +281,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,10),p+Vector2(-20,-5),p+Vector2(-10,-14),p+Vector2(10,-14),p+Vector2(20,-5),p+Vector2(21,10)]),Color("#d9a563"))
 			for x: float in [-10,0,10]: draw_line(p+Vector2(x,-9),p+Vector2(x-4,0),Color("#80542e"),3,true)
 			label="Pão"
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),label,HORIZONTAL_ALIGNMENT_CENTER,76,12,Color.WHITE)
 	elif item in [73,74] and amount>0:
 		var p:=center+Vector2(0,-3)
@@ -287,14 +296,14 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			for off:Vector2 in [Vector2(-10,-10),Vector2(5,-9),Vector2(-2,-5)]:draw_rect(Rect2(p+off,Vector2(5,4)),Color("#f18132"))
 			for off:Vector2 in [Vector2(-2,-10),Vector2(-12,-4),Vector2(9,-5)]:draw_rect(Rect2(p+off,Vector2(6,4)),Color("#f8e1a8"))
 		draw_line(p+Vector2(-13,8),p+Vector2(13,8),Color("#754a2b"),2,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name:draw_string(font,center+Vector2(-38,54),"Gamela" if item==73 else "Ensopado",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==43 and amount>0:
 		var p:=center+Vector2(0,-3)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,6),p+Vector2(-10,-14),p+Vector2(15,-14),p+Vector2(22,6)]),Color("#c5cfd5"))
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,6),p+Vector2(22,6),p+Vector2(16,16),p+Vector2(-14,16)]),Color("#82949e"))
 		draw_line(p+Vector2(-9,-11),p+Vector2(13,-11),Color("#ecf2f5"),2.0,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Lingote",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item in [1,2,3,5,6,10,15,40,41,46] and amount>0:
 		var top: int=12 if item==46 else (10 if item==40 else (11 if item==41 else TILES[item]))
@@ -303,7 +312,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
 		textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
 		textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		var display_name: String=SPECIES.wood_name(item).replace(" de "," ") if item in [5,6,10] else ("Areia" if item==46 else ("Min. carvão" if item==40 else ("Min. ferro" if item==41 else NAMES[item])))
 		if show_name: draw_string(font,center+Vector2(-38,54),display_name,HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 
@@ -314,7 +323,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_rect(rect,Color("#a4dce7"),false,3)
 		draw_line(p+Vector2(-9,7),p+Vector2(8,-10),Color(.92,1,1,.85),2,true)
 		draw_line(p+Vector2(2,11),p+Vector2(11,2),Color(.92,1,1,.65),2,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Vidro",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item in [48,49] and amount>0:
 		var p:=center+Vector2(0,-4)
@@ -328,7 +337,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,15),p+Vector2(1,-20),p+Vector2(21,-8),p+Vector2(-1,24)]),wood)
 			draw_colored_polygon(PackedVector2Array([p+Vector2(-21,15),p+Vector2(-1,24),p+Vector2(-1,27),p+Vector2(-21,18)]),side)
 			draw_line(p+Vector2(-11,0),p+Vector2(9,10),side,2,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Meia laje" if item==48 else "Telhado",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==57 and amount>0:
 		var p:=center+Vector2(0,-3)
@@ -336,7 +345,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_rect(Rect2(p+Vector2(-21,-20),Vector2(42,25)),Color("#c9a672"))
 		draw_rect(Rect2(p+Vector2(-21,-20),Vector2(42,25)),Color("#765431"),false,2)
 		for y in [-13,-6]: draw_line(p+Vector2(-13,y),p+Vector2(12,y),Color("#493623"),2.5,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Placa",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif item==8 and amount>0:
 		var p:=center+Vector2(0,1)
@@ -346,7 +355,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_circle(p+Vector2(-7,-8),4,Color("#ffb19d"))
 		draw_line(p+Vector2(0,-10),p+Vector2(3,-21),Color("#76512a"),3)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(2,-16),p+Vector2(12,-22),p+Vector2(9,-13)]),Color("#8ab65a"))
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item==9 and amount>0:
@@ -367,7 +376,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_colored_polygon(PackedVector2Array([base,middle,tip,c,d]),Color("#a8c66e"))
 			draw_polyline(PackedVector2Array([base,a,b,tip,c,d,base]),Color("#365339"),1.25,true)
 			draw_line(base,tip,Color("#e0d69c"),1.25,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item==11 and amount>0:
@@ -375,7 +384,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(-15,15),p+Vector2(12,-18),Color("#473520"),7,true)
 		draw_line(p+Vector2(-15,15),p+Vector2(12,-18),Color("#bc965f"),4.5,true)
 		draw_line(p+Vector2(-5,17),p+Vector2(19,-9),Color("#795532"),5,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item in [12,13,63,64] and amount>0:
@@ -386,7 +395,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-18,-11),p+Vector2(18,-11),p+Vector2(12,-4),p+Vector2(-12,-4)]),(Color("#52636e") if iron else Color("#5c4229")) if item in [12,63] else Color("#48a7d7"))
 		for x in ([] if iron else [-8,0,8]): draw_line(p+Vector2(x,-2),p+Vector2(x*.7,16),Color("#72512f"),1.5,true)
 		draw_line(p+Vector2(-15,10),p+Vector2(15,10),Color("#e0e8ec") if iron else Color("#d0b18b"),2,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),("Balde F." if iron else "Balde M.") if item in [12,63] else ("Água F." if iron else "Água M."),HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item==14 and amount>0:
@@ -396,7 +405,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_circle(p+Vector2(12,-15),10,Color("#805531"))
 		draw_circle(p+Vector2(10,-17),7,Color("#b1844f"))
 		draw_line(p+Vector2(-17,17),p+Vector2(-9,8),Color("#563a27"),4,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item==76 and amount>0:
@@ -404,7 +413,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(-15,18),p+Vector2(9,-11),Color("#634127"),7,true)
 		draw_line(p+Vector2(-13,15),p+Vector2(9,-11),Color("#ad7c49"),4,true)
 		draw_polyline(PackedVector2Array([p+Vector2(-3,-20),p+Vector2(21,-5),p+Vector2(17,3)]),Color("#c8a572"),7,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name:draw_string(font,center+Vector2(-38,54),"Enxada",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif (item>=17 and item<=22 or item==72) and amount>0:
 		var p:=center+Vector2(0,-1)
@@ -418,7 +427,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			draw_colored_polygon(PackedVector2Array([p+Vector2(1,-6),p+Vector2(3,-20),p+Vector2(20,-15),p+Vector2(24,0),p+Vector2(12,3)]),head)
 		else:
 			draw_colored_polygon(PackedVector2Array([p+Vector2(0,-10),p+Vector2(7,-24),p+Vector2(22,-18),p+Vector2(22,-6),p+Vector2(10,-1)]),head)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Picareta F." if item==72 else NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item in [37,77] and amount>0:
@@ -435,20 +444,20 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_rect(Rect2(p+Vector2(8,-10),Vector2(11,12)),Color("#efdfcb") if leather else Color("#ead6a6"))
 		draw_rect(Rect2(p+Vector2(-19,11),Vector2(5,7)),Color("#69492b"))
 		draw_rect(Rect2(p+Vector2(14,11),Vector2(5,7)),Color("#69492b"))
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Cama couro" if leather else "Cama feno",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==36 and amount>0:
 		var p:=center+Vector2(0,-1)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,8),p+Vector2(-14,-14),p+Vector2(3,-21),p+Vector2(19,-9),p+Vector2(16,15),p+Vector2(-5,20)]),Color("#393633"))
 		draw_line(p+Vector2(-12,-9),p+Vector2(5,-16),Color("#77716a"),3,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Carvão veg.",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==83 and amount>0:
 		var p:=center+Vector2(0,-1)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-25,-10),p+Vector2(11,-23),p+Vector2(25,7),p+Vector2(-11,19)]),Color("#9c795b"))
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-20,-9),p+Vector2(10,-18),p+Vector2(20,6),p+Vector2(-10,14)]),Color("#d9c4ab"))
 		for i:int in range(4):draw_line(p+Vector2(-15+7*i,-9),p+Vector2(-7+7*i,8),Color("#baa38c"),1.3)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name:draw_string(font,center+Vector2(-38,54),"Tapete",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==79 and amount>0:
 		var p:=center+Vector2(0,-1)
@@ -457,7 +466,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_rect(Rect2(p+Vector2(-7,-17),Vector2(14,13)),Color("#b8e7fa"))
 		draw_line(p+Vector2(-5,-7),p+Vector2(4,-15),Color.WHITE,2,true)
 		draw_circle(p+Vector2(8,5),3,Color("#45423d"))
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name:draw_string(font,center+Vector2(-38,54),"P. janela",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item in [24,26,27,29,30,31,32,35] and amount>0:
 		var p:=center+Vector2(0,-1)
@@ -490,7 +499,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 				draw_circle(p+Vector2(4,-17),6,Color("#ffdf77"))
 			35:
 				draw_colored_polygon(PackedVector2Array([p+Vector2(-21,18),p+Vector2(21,18),p+Vector2(21,-20),p+Vector2(1,-20),p+Vector2(1,-1),p+Vector2(-21,-1)]),wood)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item>=50 and item<=56 and amount>0:
@@ -521,7 +530,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 			56:
 				draw_line(p+Vector2(-15,18),p+Vector2(15,-18),timber,4,true)
 				draw_colored_polygon(PackedVector2Array([p+Vector2(8,-17),p+Vector2(20,-24),p+Vector2(16,-12)]),steel)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),["Capacete","Peitoral","Calças","Botas","Escudo","Arco","Flechas"][item-50],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
 	elif item in [16,23] and amount>0:
@@ -529,6 +538,6 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-9,5),p+Vector2(15,-21),p+Vector2(20,-12),p+Vector2(-2,11)]),Color("#a2a7ac") if item==23 else Color("#c8a572"))
 		draw_line(p+Vector2(-13,1),p+Vector2(3,14),Color("#795333"),5,true)
 		draw_line(p+Vector2(-7,9),p+Vector2(-17,21),Color("#654426"),7,true)
-		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		draw_string(font,center+Vector2(-20,27),amount_label(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
