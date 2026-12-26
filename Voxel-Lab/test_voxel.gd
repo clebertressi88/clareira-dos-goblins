@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.96" or game.get_window().title!="Reino Goblin 0.1.96" or menu_title.text!="Reino Goblin 0.1.96" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.96") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.97" or game.get_window().title!="Reino Goblin 0.1.97" or menu_title.text!="Reino Goblin 0.1.97" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.97") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -644,6 +644,14 @@ func _run() -> void:
 	game.set("stone_count",2)
 	player_body.position=Vector3(51.1,20.96,50.5)
 	game.set("airborne_support_placed",false)
+	# Four centimetres into the block is no longer floor contact. The
+	# placement guard must reject it without consuming stock, then permit a
+	# real bridge when the capsule feet are above the top.
+	if game.call("place_block",Vector3i(51,20,50),3) or int(game.get("stone_count"))!=2:
+		printerr("VOXEL FAIL: bridge allowed overlap or consumed stock")
+		quit(1)
+		return
+	player_body.position=Vector3(51.1,21.001,50.5)
 	if not game.call("place_block",Vector3i(51,20,50),3) or game.call("place_block",Vector3i(51,21,50),3):
 		printerr("VOXEL FAIL: bridge placement at feet / body obstruction")
 		quit(1)
