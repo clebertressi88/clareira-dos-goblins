@@ -143,3 +143,25 @@
 
           $rabbitFrontPaw = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_frontpaw.gd -- --classico' (Join-Path $testRoot 'rabbit-frontpaw')
           if ($rabbitFrontPaw -notmatch 'RABBIT FRONT PAW errors=0') { throw 'Conexao das patas do coelho ou pose idle falhou.' }
+
+          $camera=Run-Godot '--headless --path Voxel-Lab --script res://test_local_camera_view.gd' (Join-Path $testRoot 'local-camera')
+          if ($camera -notmatch 'CAMERA ERRORS 0') {throw 'Camera F5 solo/LAN falhou.'}
+          $veg=Run-Godot '--headless --path Voxel-Lab --script res://test_vegetation_light.gd -- --classico' (Join-Path $testRoot 'vegetation-solo')
+          if ($veg -notmatch 'VEGETATION LIGHT errors=0 .*role=solo') {throw 'Iluminacao das plantas solo falhou.'}
+          $vegMarker=Join-Path $env:GITHUB_WORKSPACE 'Voxel-Lab/.godot/vegetation-light-ready'
+          Remove-Item -LiteralPath $vegMarker -Force -ErrorAction SilentlyContinue
+          $hostJob=Start-Godot '--headless --path Voxel-Lab --script res://test_vegetation_light.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'vegetation-host')
+          try {
+            $deadline=(Get-Date).AddSeconds(90)
+            while (-not (Test-Path -LiteralPath $vegMarker)) {
+              if ($hostJob.Proc.HasExited) {$null=Wait-Godot $hostJob;throw 'Host vegetacao encerrou cedo.'}
+              if ((Get-Date) -ge $deadline) {throw 'Host vegetacao nao abriu a tempo.'}
+              Start-Sleep -Milliseconds 250
+            }
+            $guestJob=Start-Godot '--headless --path Voxel-Lab --script res://test_vegetation_light.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'vegetation-guest')
+            try {
+              $h=Wait-Godot $hostJob
+              $g=Wait-Godot $guestJob
+              if ($h -notmatch 'VEGETATION LIGHT errors=0 .*role=host' -or $g -notmatch 'VEGETATION LIGHT errors=0 .*role=guest') {throw 'Iluminacao das plantas LAN falhou.'}
+            } finally {try {if (-not $guestJob.Proc.HasExited) {$guestJob.Proc.Kill()}} catch {}}
+          } finally {try {if (-not $hostJob.Proc.HasExited) {$hostJob.Proc.Kill()}} catch {}}
