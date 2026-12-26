@@ -152,6 +152,8 @@ var bed_respawn := NO_BED_SPAWN
 var lan_sleeping:=false
 # Sleep presentation never overwrites canonical look_pitch or player pose.
 var sleep_overlay:ColorRect
+var sleep_count_label:Label
+var sleep_count_state:=Vector2i(-1,-1)
 var sleep_visual_blend:=0.0
 var sleep_phase:=0 # 0 awake, 1 lie down, 2 hold, 3 fade, 4 black, 5 wake
 var sleep_elapsed:=0.0
@@ -4429,11 +4431,9 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 	var airborne_foot_block:=false
 	if is_instance_valid(player) and kind!=TORCH:
 		var top:=float(p.y)+1.0
-		# Permit a tiny safe standing tolerance, never a block substantially inside the feet.
-		var bridge_at_feet:=top<=player.position.y+.05
-		var bounds:=AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
-		if not bridge_at_feet and bounds.intersects(AABB(Vector3(p),Vector3.ONE)):
-			return false
+		# Same capsule envelope as LAN, with only physics margin at the foot.
+		var bridge_at_feet:=top<=player.position.y+.005
+		if LAN_SESSION.placement_overlaps_player(p,player.position): return false
 		var near_footprint:=absf(player.position.x-float(p.x)-.5)<.82 and absf(player.position.z-float(p.z)-.5)<.82
 		airborne_foot_block=bridge_at_feet and top>=player.position.y-.25 and near_footprint and not player.is_on_floor() and not edge_anchor and not swimming
 		if airborne_foot_block and airborne_support_placed: return false
@@ -4455,8 +4455,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		if is_instance_valid(mob_manager) and mob_manager.call("occupies",top): return false
 		if top.y>MAX_Y or block_at(top) not in [AIR,WATER] or solid_at(p+Vector3i.DOWN)==AIR: return false
 		if is_instance_valid(player):
-			var body_box:=AABB(player.position+Vector3(-.32,0,-.32),Vector3(.64,1.67,.64))
-			if body_box.intersects(AABB(Vector3(top),Vector3.ONE)): return false
+			if LAN_SESSION.placement_overlaps_player(top,player.position): return false
 		if is_instance_valid(goblin) and goblin_health>0:
 			var mob_box:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 			if mob_box.intersects(AABB(Vector3(top),Vector3.ONE)): return false
@@ -5032,7 +5031,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.96"
+	title.text="Reino Goblin 0.1.97"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5058,15 +5057,16 @@ func make_menu(canvas: CanvasLayer) -> void:
 		lan_rules_button.hide()
 	menu_button(grid,"Local seguro","home",recover_player)
 	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
-	install_button=menu_button(grid,"Instalar atualização","download",func():updater.call("download_and_install"))
-	install_button.disabled=true
 	menu_button(grid,"Salvar e sair","exit",_save_and_quit)
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
 	_update_performance_button()
+	install_button=menu_button(box,"Instalar atualização","download",func():updater.call("download_and_install"))
+	install_button.disabled=true
 	update_label=Label.new()
 	update_label.custom_minimum_size.x=380
 	update_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-	update_label.text="Atualizações do Reino Goblin"
+	update_label.text="Instalada: " + str(ProjectSettings.get_setting("application/config/version", ""))
+	update_label.text+="\nAtualizações do Reino Goblin"
 	MENU_STYLE.label(update_label)
 	box.add_child(update_label)
 	if not lan_mode:
@@ -8885,6 +8885,7 @@ func lan_connection_lost(reason:String) -> void:
 	# Do not resume the guest map as an independent world. Close every local
 	# overlay and leave only the LAN join lobby with explicit status visible.
 	lan_disconnected=true
+	lan_set_sleep_count(0,0)
 	set_physics_process(false)
 	cancel_mining()
 	mining_finish_pending.clear()
@@ -8915,7 +8916,8 @@ func lan_connection_lost(reason:String) -> void:
 	hud_update()
 
 func on_update_state(state: Dictionary) -> void:
-	update_label.text=str(state.get("message",""))
+	update_label.text=UPDATER.status_label(state)
+	install_button.text=UPDATER.install_button_label(state)
 	install_button.disabled=str(state.get("phase",""))!="ready"
 	fit_game_menus.call_deferred()
 
@@ -8939,6 +8941,7 @@ func leave_lan_session(return_solo: bool) -> void:
 		return
 	cancel_mining()
 	lan_exit_pending=true
+	if is_instance_valid(sleep_count_label):sleep_count_label.hide()
 	clear_sleep_presentation()
 	if is_instance_valid(lan):
 		lan.call("begin_leave")
@@ -8947,11 +8950,13 @@ func leave_lan_session(return_solo: bool) -> void:
 			await get_tree().create_timer(.1).timeout
 		if (bool(lan.get("hosting")) or bool(lan.get("ready_for_play"))) and (not bool(lan.get("leave_finished")) or not bool(lan.get("leave_ok"))):
 			lan_exit_pending=false
+			if is_instance_valid(sleep_count_label):sleep_count_label.visible=sleep_count_state.x>0 and sleep_count_state.y>0
 			hit_text="LAN: salvamento não confirmado; tente sair novamente."
 			if is_instance_valid(update_label): update_label.text=hit_text
 			return
 		if bool(lan.get("leave_finished")) and not bool(lan.get("leave_ok")):
 			lan_exit_pending=false
+			if is_instance_valid(sleep_count_label):sleep_count_label.visible=sleep_count_state.x>0 and sleep_count_state.y>0
 			hit_text="LAN: não foi possível salvar; tente sair novamente."
 			if is_instance_valid(update_label): update_label.text=hit_text
 			return
@@ -8963,6 +8968,7 @@ func leave_lan_session(return_solo: bool) -> void:
 		var error:=switch_scene_args(args)
 		if not error.is_empty():
 			lan_exit_pending=false
+			if is_instance_valid(sleep_count_label):sleep_count_label.visible=sleep_count_state.x>0 and sleep_count_state.y>0
 			hit_text=error
 		return
 	get_tree().quit()
@@ -9617,7 +9623,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.96"
+	get_window().title = "Reino Goblin 0.1.97"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -9750,6 +9756,24 @@ void fragment() {
 	sleep_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	sleep_overlay.color=Color(0,0,0,0)
 	sleep_overlay.hide()
+	# Separate, noninteractive status just above the hotbar. The sleep fade
+	# (z=100) still covers this label at full black.
+	sleep_count_label=Label.new()
+	sleep_count_label.name="SleepingCount"
+	canvas.add_child(sleep_count_label)
+	sleep_count_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	sleep_count_label.offset_left=-122
+	sleep_count_label.offset_right=122
+	sleep_count_label.offset_top=-213
+	sleep_count_label.offset_bottom=-173
+	sleep_count_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	sleep_count_label.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+	sleep_count_label.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	sleep_count_label.add_theme_font_size_override("font_size",24)
+	sleep_count_label.add_theme_color_override("font_color",Color("#fff3cb"))
+	sleep_count_label.add_theme_color_override("font_outline_color",Color.BLACK)
+	sleep_count_label.add_theme_constant_override("outline_size",7)
+	sleep_count_label.hide()
 	hud=Label.new()
 	hud.position=Vector2(15,12)
 	hud.add_theme_font_size_override("font_size",20)
@@ -9767,6 +9791,7 @@ void fragment() {
 	add_child(updater)
 	updater.connect("status_changed",on_update_state)
 	updater.connect("install_ready",install_update)
+	on_update_state(updater.get_state())
 	if not OS.has_feature("headless"):
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 	hud_update()
@@ -11067,6 +11092,16 @@ func day_label() -> String:
 
 # Presentation runs on rendered frames. The canonical aim and collision body
 # remain unchanged; the entire frame is black before the clock changes.
+# Called only for authoritative LAN counts; changing values updates one
+# label, without reformatting or refreshing the main HUD every network tick.
+func lan_set_sleep_count(sleeping:int,total:int)->void:
+	if not is_instance_valid(sleep_count_label):return
+	var state:=Vector2i(sleeping,total)
+	if sleep_count_state==state:return
+	sleep_count_state=state
+	sleep_count_label.visible=sleeping>0 and total>0 and not lan_disconnected and not lan_exit_pending
+	sleep_count_label.text="Dormindo: %d/%d" % [sleeping,total] if sleeping>0 and total>0 else ""
+
 func set_lan_sleeping(value:bool) -> void:
 	lan_sleeping=value
 	if value:lan_clear_player_contact()
@@ -12331,7 +12366,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.96 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.97 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

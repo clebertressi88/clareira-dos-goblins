@@ -103,7 +103,7 @@ func run()->void:
 	await create_timer(.7).timeout
 	j._mine_finish_request.rpc_id(1,d,0,serial)
 	j._mine_begin_request.rpc_id(1,d,0,serial+1)
-	j._block_request.rpc_id(1,false,d,0,4)
+	j._block_request.rpc_id(1,false,d,0,4,j.game.player.position)
 	await create_timer(.3).timeout
 	check(hg.block_at(d)==2 and not h.mine_tickets.has(jid),"finish, fresh begin, and direct break packets blocked")
 	check(not jg.start_mining(d),"blocked guest local mining UI denied")

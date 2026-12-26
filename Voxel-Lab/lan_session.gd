@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 29
+const PROTOCOL := 30
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -128,6 +128,7 @@ var bucket_serial:=0
 var bucket_pending:=false
 var host_recovered := false
 var sleep_votes: Dictionary={}
+var last_sleep_count:=Vector2i(-1,-1)
 var sleep_round_serial:=0
 var sleep_round_elapsed:=-1.0
 var sleep_round_fading:=false
@@ -266,6 +267,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	multiplayer.multiplayer_peer=peer
 	if host:
 		ready_for_play=true
+		_refresh_host_sleep_count()
 		if game.has_method("sand_resume_edits"): game.sand_resume_edits()
 		_publish_ground_drops(ground_drops.keys(),[],1)
 		status="LAN: mundo %s em %s:%d | 1/%d jogadores | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,MAX_PLAYERS,"ligado" if pvp else "desligado"]
@@ -420,6 +422,7 @@ func _mark_guest_disconnected(reason:String,graceful:bool=false) -> void:
 	if hosting or disconnection_seen: return
 	disconnection_seen=true
 	ready_for_play=false
+	_set_sleep_count(0,0)
 	terrain_descriptor_rejected=true # Ignore any in-flight snapshot/edits.
 	status="LAN: "+reason
 	craft_pending=false
@@ -444,7 +447,21 @@ func _refresh_capacity() -> void:
 	var occupied:=participants.size()+pending_peers.size()
 	discovery.call("set_available",ready_for_play and occupied<MAX_PLAYERS,mini(MAX_PLAYERS,occupied),MAX_PLAYERS)
 
+func _set_sleep_count(sleeping:int,total:int)->void:
+	var state:=Vector2i(sleeping,total)
+	if last_sleep_count==state:return
+	last_sleep_count=state
+	if is_instance_valid(game) and game.has_method("lan_set_sleep_count"):game.lan_set_sleep_count(sleeping,total)
+
+func _refresh_host_sleep_count()->void:
+	if not hosting:return
+	var count:=0
+	for id:int in sleep_votes:
+		if participants.has(id):count+=1
+	_set_sleep_count(count,participants.size())
+
 func _host_count_status() -> void:
+	_refresh_host_sleep_count()
 	if not save_failed:
 		status="LAN: %d/%d jogadores | PvP %s" % [participants.size(),MAX_PLAYERS,"ligado" if pvp else "desligado"]
 	if is_instance_valid(game) and game.has_method("refresh_lan_rules_menu"):game.refresh_lan_rules_menu()
@@ -1114,10 +1131,15 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	# Do not snap its daylight at each 10 Hz network snapshot.
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
+	var eligible:Dictionary={}
+	var asleep:Dictionary={}
 	for row in snapshot:
 		if not row is Array or row.size()!=13 or not STORE.whole(row[11],0,15) or not row[12] is Vector3 or not row[12].is_finite() or absf(row[12].y)>.001 or row[12].length()>PLAYER_CONTACT_MAX+.01 or not row[8] is bool or not STORE.whole(row[9],0,STORE.BED_LEATHER) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
+		if id>0 and row[1] is Vector3:
+			eligible[id]=true
+			if row[10]!=null:asleep[id]=true
 		if id==multiplayer.get_unique_id():
 			local_slot=int(row[3])
 			local_label=_slot_label(local_slot,str(row[4]))
@@ -1131,6 +1153,8 @@ func _render_poses(snapshot: Array,day: float) -> void:
 			_update_avatar(id,row[1],float(row[2]),int(row[3]),str(row[4]),bool(row[8]),int(row[9]),row[10],int(row[11]))
 	for id: int in avatars.keys():
 		if not active.has(id): _remove_avatar(id)
+	if eligible.has(multiplayer.get_unique_id()) and eligible.size()<=MAX_PLAYERS:
+		_set_sleep_count(asleep.size() if game.day_clock>=game.DAY_SECONDS else 0,eligible.size())
 	status="LAN: %d/%d jogadores | PvP %s | Você: %s" % [active.size()+1,MAX_PLAYERS,"ligado" if pvp else "desligado",local_label]
 
 # Each box contributes flat normals and per-vertex colors to one surface.
@@ -1660,11 +1684,33 @@ func _wear_authoritative_tool(id: int,kind: int) -> void:
 func request_block(placing: bool,cell: Vector3i,kind: int,mount: int=4) -> void:
 	if not ready_for_play or (not placing and not hosting and not local_mining_allowed):return
 	if hosting: _apply_request(1,placing,cell,kind,-1,mount)
-	else: _block_request.rpc_id(1,placing,cell,kind,mount)
+	else:
+		# Placement is reliable, but periodic poses are not. Check the exact
+		# clicked pose locally, then include it as an additional server guard.
+		var pos:Vector3=game.player.position
+		if placing and kind!=32 and placement_overlaps_player(cell,pos): return
+		if placing and kind==24 and placement_overlaps_player(cell+Vector3i.UP,pos): return
+		if placing and kind in STORE.BED_ITEMS and placement_overlaps_player(cell+STORE.bed_direction(_local_placement_turn()),pos): return
+		_block_request.rpc_id(1,placing,cell,kind,mount,pos)
+
+func _local_placement_turn()->int:
+	var facing:=Vector3.FORWARD.rotated(Vector3.UP,game.player.rotation.y)
+	return posmod(roundi(atan2(facing.x,facing.z)/(PI*.5)),4)
 
 @rpc("any_peer","call_remote","reliable")
-func _block_request(placing: bool,cell: Vector3i,kind: int,mount: int) -> void:
-	if multiplayer.is_server(): _apply_request(multiplayer.get_remote_sender_id(),placing,cell,kind,-1,mount)
+func _block_request(placing: bool,cell: Vector3i,kind: int,mount: int,click_pos:Vector3) -> void:
+	if not multiplayer.is_server():return
+	var id:=multiplayer.get_remote_sender_id()
+	if placing:
+		# Never move the server pose from placement reports. Reject implausible
+		# clicks and require BOTH the official pose and the clicked body to
+		# clear. This prevents stale reports authorizing self-intersection.
+		if not positions.has(id) or not click_pos.is_finite():return
+		if click_pos.distance_to(positions[id])>3.0:return
+		if kind!=32 and placement_overlaps_player(cell,click_pos):return
+		if kind==24 and placement_overlaps_player(cell+Vector3i.UP,click_pos):return
+		if kind in STORE.BED_ITEMS and placement_overlaps_player(cell+STORE.bed_direction(_turn_for(id)),click_pos):return
+	_apply_request(id,placing,cell,kind,-1,mount)
 
 # Only the authority consumes stock and creates a single physical drop.
 func request_drop(kind: int) -> void:
@@ -2054,26 +2100,35 @@ func _set_turn(cell: Vector3i,turn: int) -> void:
 static func player_body_box(pos:Vector3,pad:float=0.0) -> AABB:
 	return AABB(pos+Vector3(-.30-pad,.025,-.30-pad),Vector3(.60+pad*2.0,1.60,.60+pad*2.0))
 
+# Actual player capsule is .30 radius and 1.65 tall. A conservative
+# envelope covers its full height, less a 5mm floor-contact tolerance.
+# Keep player_body_box for older unrelated navigation/escape callers.
+static func placement_body_box(pos:Vector3,pad:float=0.0)->AABB:
+	return AABB(pos+Vector3(-.30-pad,.005,-.30-pad),Vector3(.60+pad*2.0,1.645,.60+pad*2.0))
+
+static func placement_overlaps_player(cell:Vector3i,pos:Vector3)->bool:
+	return AABB(Vector3(cell),Vector3.ONE).intersects(placement_body_box(pos))
+
 func _occupied(cell: Vector3i,actor:int=-1) -> bool:
 	var bounds:=AABB(Vector3(cell),Vector3.ONE)
 	var now:=Time.get_ticks_msec()
 	for peer:int in positions:
 		# Host physics is available immediately. Never rely on its cached pose.
 		var pos:Vector3=game.player.position if peer==1 else positions[peer]
-		if bounds.intersects(player_body_box(pos)): return true
-		if peer==1 or peer==actor: continue
+		if bounds.intersects(placement_body_box(pos)): return true
+		if peer==1: continue
 		# Remote reports arrive at 10 Hz. Reserve a small lateral margin
 		# and a bounded swept corridor for RECENT movement, never long teleports.
 		var age:=clampf(float(now-int(hunger_pose_ms.get(peer,now)))*.001,0.0,.25)
 		var pad:=.10+minf(.35,age*1.5)
-		var envelope:=player_body_box(pos,pad)
-		if previous_positions.has(peer):
+		var envelope:=placement_body_box(pos,pad)
+		if peer!=actor and previous_positions.has(peer):
 			var prior:Vector3=previous_positions[peer]
-			if prior.distance_to(pos)<=1.5: envelope=envelope.merge(player_body_box(prior,.08))
+			if prior.distance_to(pos)<=1.5: envelope=envelope.merge(placement_body_box(prior,.08))
 		var motion:Vector3=pose_motion.get(peer,Vector3.ZERO)
 		var advance:=Vector3(motion.x,maxf(0.0,motion.y),motion.z)*minf(.20,.09+age)
 		advance=advance.limit_length(.90)
-		envelope=envelope.merge(player_body_box(pos+advance,.08))
+		envelope=envelope.merge(placement_body_box(pos+advance,.08))
 		if bounds.intersects(envelope): return true
 	if game.has_method("lan_mob_occupies") and game.lan_mob_occupies(cell): return true
 	return false
@@ -2240,6 +2295,7 @@ func _apply_bed(id: int,cell: Vector3i) -> void:
 			_bed_message(id,row,"Esta cama está ocupada. Procure outra.",false)
 			return
 		sleep_votes[id]=base
+		_refresh_host_sleep_count()
 		message+=" Aguardando os outros jogadores dormirem. Ande para levantar."
 		_bed_message(id,row,message,true)
 	else:
@@ -2305,6 +2361,7 @@ func _advance_sleep_consensus(dt:float) -> void:
 	game.day_clock=0.0
 	game.apply_daylight()
 	sleep_votes.clear()
+	_refresh_host_sleep_count()
 	_reset_sleep_round()
 	for id: int in participants:
 		if id==1: _sleep_dawn()
@@ -2330,6 +2387,7 @@ func _accept_sleep_black(id:int,token:int)->void:
 
 @rpc("authority","call_remote","reliable")
 func _sleep_dawn()->void:
+	_set_sleep_count(0,maxi(1,last_sleep_count.y))
 	game.day_clock=0.0
 	game.apply_daylight()
 	game.begin_sleep_wake(true)
@@ -2347,6 +2405,7 @@ func _wake_player(id: int) -> void:
 	if not sleep_votes.has(id): return
 	sleep_votes.erase(id)
 	sleep_round_acks.erase(id)
+	_refresh_host_sleep_count()
 	if participants.has(id): _bed_message(id,profiles[participants[id]].get("bed_spawn",[]),"Você levantou da cama.",false)
 	# A fade interrupted by one participant cannot complete for the others.
 	if sleep_round_fading:
