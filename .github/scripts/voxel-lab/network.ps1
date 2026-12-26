@@ -272,3 +272,14 @@
             $g=Wait-Godot $guestJob
             if ($h -notmatch 'CREATIVE LAN host errors=0' -or $g -notmatch 'CREATIVE LAN guest errors=0') {throw 'Criativo autoridade LAN falhou.'}
           } finally {foreach ($task in @($hostJob,$guestJob)) {try {if (-not $task.Proc.HasExited) {$task.Proc.Kill()}} catch {}}}
+
+          $creativeWater=Run-Godot '--headless --path Voxel-Lab --script res://test_creative_water.gd' (Join-Path $testRoot 'creative-water-solo')
+          if ($creativeWater -notmatch 'CREATIVE WATER SOLO errors=0') {throw 'Criativo em agua solo ou save falhou.'}
+          $hostJob=Start-Godot '--headless --path Voxel-Lab --script res://test_creative_water.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'creative-water-host')
+          Start-Sleep -Seconds 6
+          $guestJob=Start-Godot '--headless --path Voxel-Lab --script res://test_creative_water.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'creative-water-guest')
+          try {
+            $h=Wait-Godot $hostJob
+            $g=Wait-Godot $guestJob
+            if ($h -notmatch 'CREATIVE WATER LAN host errors=0' -or $g -notmatch 'CREATIVE WATER LAN guest errors=0') {throw 'Criativo em agua LAN/sincronizacao/save falhou.'}
+          } finally {foreach ($task in @($hostJob,$guestJob)) {try {if (-not $task.Proc.HasExited) {$task.Proc.Kill()}} catch {}}}
