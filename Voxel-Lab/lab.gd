@@ -2957,7 +2957,7 @@ func creative_cell_allowed(cell:Vector3i,placing:bool,kind:int)->bool:
 	ensure_dynamic_tree(sector_at(cell))
 	var old:=block_at(cell)
 	if placing:
-		return kind in creative_blocks() and old==AIR and not crop_growth.has(cell) and not lan_has_sapling(cell) and not bucket_available_source(cell) and not lava_at(cell)
+		return kind in creative_blocks() and old in [AIR,WATER] and not crop_growth.has(cell) and not lan_has_sapling(cell) and not lava_at(cell)
 	if old not in creative_blocks():return false
 	# Do not orphan doors, chests, beds, torches, crops or signs.
 	var above:=cell+Vector3i.UP
@@ -2969,17 +2969,46 @@ func creative_cell_allowed(cell:Vector3i,placing:bool,kind:int)->bool:
 func creative_flight_velocity(direction:Vector3,ascending:bool,descending:bool)->Vector3:
 	return Vector3(direction.x*7.0,6.0*(int(ascending)-int(descending)),direction.z*7.0)
 
+# Water has no solid collider. Sample the actual wet volume on the
+# camera ray, capped by the first solid hit. Skip the player's own
+# body while submerged, but never search through a solid wall.
+func creative_water_target(origin:Vector3,direction:Vector3,max_distance:float)->Variant:
+	if not origin.is_finite() or not direction.is_finite() or direction.length_squared()<.001 or not is_finite(max_distance):return null
+	var dir:=direction.normalized()
+	var limit:=clampf(max_distance,0.0,5.0)
+	for i in range(1,ceili(limit/.05)+1):
+		var pos:=origin+dir*minf(float(i)*.05,limit)
+		var cell:=Vector3i(pos.floor())
+		if solid_at(cell)!=AIR:break
+		if block_at(cell)!=WATER or not in_water(pos):continue
+		if not LAN_SESSION.STORE.valid_cell(cell.x,cell.y,cell.z):continue
+		if is_instance_valid(player):
+			# Guest placement has a small network safety envelope on the host.
+			# Avoid repeatedly targeting a near-body water cell that will be rejected.
+			var pad:=.24 if lan_mode and is_instance_valid(lan) and not lan.hosting else 0.0
+			if AABB(Vector3(cell),Vector3.ONE).intersects(LAN_SESSION.placement_body_box(player.position,pad)):continue
+		if creative_cell_allowed(cell,true,creative_kind):return cell
+	return null
+
 func creative_click(placing:bool)->void:
 	if placing and creative_kind not in creative_blocks():
 		hit_text=creative_item_description(creative_kind)
 		hud_update()
 		return
 	var eye:=camera.global_position
-	var ray:=PhysicsRayQueryParameters3D.create(eye,eye-camera.global_transform.basis.z*5.,1,[player.get_rid()])
+	var direction:Vector3=-camera.global_transform.basis.z
+	var ray:=PhysicsRayQueryParameters3D.create(eye,eye+direction*5.,1,[player.get_rid()])
 	var hit:=get_world_3d().direct_space_state.intersect_ray(ray)
-	if hit.is_empty():return
-	var point:Vector3=hit.position+hit.normal*(.015 if placing else -.015)
-	var cell:=Vector3i(point.floor())
+	var water_cell:Variant=null
+	if placing:
+		var limit:=5.0 if hit.is_empty() else eye.distance_to(hit.position)
+		water_cell=creative_water_target(eye,direction,limit)
+	var cell:Vector3i
+	if water_cell is Vector3i:cell=water_cell
+	elif not hit.is_empty():
+		var point:Vector3=hit.position+hit.normal*(.015 if placing else -.015)
+		cell=Vector3i(point.floor())
+	else:return
 	if lan_mode:lan.request_creative_edit(cell,placing,creative_kind)
 	else:creative_solo_edit(cell,placing,creative_kind)
 
@@ -2988,6 +3017,7 @@ func creative_solo_edit(cell:Vector3i,placing:bool,kind:int)->bool:
 	if (Vector3(cell)+Vector3.ONE*.5).distance_to(player.position+Vector3.UP*.8)>6.:return false
 	if placing and (LAN_SESSION.placement_overlaps_player(cell,player.position) or lan_mob_occupies(cell)):return false
 	var old:=block_at(cell)
+	if placing:lan_displace_water_source(cell) # Same natural/custom source semantics as survival.
 	changes[cell]=kind if placing else AIR
 	if not placing:play_break_sfx(old,cell)
 	rebuild_around(cell)
@@ -6319,7 +6349,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.115"
+	title.text="Reino Goblin 0.1.116"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -11433,7 +11463,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10,SEEDS.INFERNO_PROFILE,SEEDS.INFERNO_NEW_PROFILE] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.115"
+	get_window().title = "Reino Goblin 0.1.116"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -14496,7 +14526,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.115 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | F5: câmera | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.116 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | F5: câmera | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if creative_mode:hud.text+="\nCRIATIVO | "+creative_item_description(creative_kind)+" | "+("VOANDO" if creative_flying else "Espaço 2x: voar")+" | E: catálogo"
 	if lan_mode:
