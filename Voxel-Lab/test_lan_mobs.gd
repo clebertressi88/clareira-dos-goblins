@@ -23,6 +23,18 @@ func move(g:Node,pos:Vector3) -> void:
 	g.player.position=pos
 	g.ensure_near(pos)
 	await create_timer(.4).timeout
+# Reliable mob snapshots interpolate the visual and its collision body. Wait
+# for the real physics ray to hit the synchronized goblin, not one frame.
+func aim_at_goblin(g:Node)->bool:
+	for i in range(50):
+		if is_instance_valid(g.goblin) and g.goblin.visible and g.goblin.collision_layer==2:
+			g.camera.look_at(g.goblin.position+Vector3.UP*.9)
+			await physics_frame
+			var hit:Dictionary=g.mining_ray()
+			if not hit.is_empty() and hit.collider==g.goblin:return true
+		await create_timer(.1).timeout
+	return false
+
 func animal(g:Node,species:String) -> int:
 	for id:int in g.mob_manager.creatures:
 		if g.mob_manager.creatures[id]["species"]==species: return id
@@ -138,10 +150,7 @@ func run() -> void:
 			await create_timer(.4).timeout
 			if not check(g.goblin_health==100 and g.tool_remaining(20)==8,"wall denies attack and wear"): return
 			await move(g,FIGHT)
-			g.camera.look_at(g.goblin.position+Vector3.UP*.9)
-			await physics_frame
-			var hit:Dictionary=g.mining_ray()
-			if not check(not hit.is_empty() and hit.collider==g.goblin,"actual camera targets remote goblin hitbox"): return
+			if not check(await aim_at_goblin(g),"actual camera targets remote goblin hitbox"): return
 			for i in range(4):
 				l.request_mob_attack(0)
 				var hp:=75-i*25

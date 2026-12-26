@@ -166,3 +166,5 @@ jobs:
               if ($failed) { throw "Mob diagnostic failed, complete process output above." }
             }
           }
+
+# Repeat with real ray readiness barrier.
