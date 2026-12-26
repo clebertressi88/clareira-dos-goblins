@@ -104,6 +104,16 @@ func run()->void:
 		return
 	host.set_process(false)
 	var id:int=guest.multiplayer.get_unique_id()
+	# Manual crop/drop advancement must not simulate a dead host. Pump the
+	# production host process at zero game-time, with real pose/heartbeat RPCs.
+	# No automatic crop growth, pickup or save timers advance through this pump.
+	var heartbeat_state:Dictionary={"next":Time.get_ticks_msec()}
+	var heartbeat:=func():
+		if is_instance_valid(host) and is_instance_valid(guest) and guest.ready_for_play and Time.get_ticks_msec()>=int(heartbeat_state["next"]):
+			heartbeat_state["next"]=Time.get_ticks_msec()+250
+			host.pose_timer=.10
+			host._perf__process(0.0)
+	process_frame.connect(heartbeat)
 	host.game.player.position=Vector3(-8,15,-8)
 	for i in range(6):
 		var plant:Vector3i=cells[i]
@@ -116,6 +126,9 @@ func run()->void:
 		host._commit_block.rpc_id(id,soil,75,0,0,0)
 		host._apply_block(plant,0,0,0,0)
 		host._commit_block.rpc_id(id,plant,0,0,0,0)
+		if not check(host.participants.has(id) and guest.ready_for_play,"LAN guest remains connected during manual crop clock"):
+			quit(1)
+			return
 		check(host._stock_add(id,seed,1),"LAN seed stock")
 		host._send_stock(id)
 		guest.game.player.position=Vector3(plant)+Vector3(2.5,0,.5)
@@ -135,6 +148,9 @@ func run()->void:
 		check(lan_count(host,plant,seed)==before,"LAN no duplicate from repeated harvest")
 	host._apply_block(sapling+Vector3i.DOWN,2,0,0,0)
 	host._commit_block.rpc_id(id,sapling+Vector3i.DOWN,2,0,0,0)
+	if not check(host.participants.has(id) and guest.ready_for_play,"LAN guest remains connected for sapling"):
+		quit(1)
+		return
 	check(host._stock_add(id,9,1),"LAN sapling stock")
 	host._send_stock(id)
 	guest.game.player.position=Vector3(sapling)+Vector3(2.5,0,.5)
@@ -146,6 +162,9 @@ func run()->void:
 	check(await wait_for(func():return not host.game.plantings.has(sapling) and not guest.game.plantings.has(sapling)),"LAN sapling detached")
 	host._advance_saplings(1.0)
 	check(lan_count(host,sapling,9)==1,"LAN sapling exactly once")
+	if not check(host.participants.has(id) and guest.ready_for_play,"LAN guest remains connected for actual pickup"):
+		quit(1)
+		return
 	var seed_start:int=host.inventories[id].get(44,0)
 	var food_start:int=host.inventories[id].get(45,0)
 	guest.game.player.position=Vector3(cells[0])+Vector3(.5,0,.5)
@@ -153,6 +172,7 @@ func run()->void:
 	for _i in range(20):host._advance_ground_drops(.10)
 	check(await wait_for(func():return host.inventories[id].get(44,0)==seed_start+2 and host.inventories[id].get(45,0)==food_start+1 and guest.game.stock(44)==seed_start+2 and guest.game.stock(45)==food_start+1),"LAN actual pickup +2 carrot seeds/+1 carrot on host and guest")
 	check(host.save_now(),"LAN world saved")
+	process_frame.disconnect(heartbeat)
 	await close_peer(guest)
 	await close_peer(host)
 	if errors==0:print("CROP SUPPORT OK: solo + LAN actual planting/digging; mature & immature carrot, wheat, potato; sapling; no duplicate; LAN save")
