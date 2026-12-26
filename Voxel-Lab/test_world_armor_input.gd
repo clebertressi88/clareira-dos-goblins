@@ -96,4 +96,4 @@ func run()->void:
 	j.set_process(false);h.set_process(false)
 	if is_instance_valid(h.discovery):h.discovery.stop_advertising()
 	j.multiplayer.multiplayer_peer.close();h.multiplayer.multiplayer_peer.close();b.get_parent().queue_free();a.get_parent().queue_free();await process_frame
-	print("WORLD ARMOR ERRORS ",errors);quit(0 if errors else 1)
+	print("WORLD ARMOR ERRORS ",errors);quit(0 if errors==0 else 1)

@@ -9,7 +9,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 38
+const PROTOCOL := 39
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -39,6 +39,7 @@ var ground_item_total:=0
 var next_ground_drop_id:=1
 var ground_tick:=0.0
 const ITEMS := STORE.ITEMS
+const SLEEP_POSE=preload("res://sleep_pose.gd")
 const DEFAULT_SLOTS := STORE.DEFAULT_SLOTS
 const MAX_EDITS := STORE.MAX_EDITS
 const HOST_SAVE := "user://voxel_lan_host_v1.json"
@@ -847,7 +848,7 @@ func _perf__process(dt: float) -> void:
 		var report: Dictionary=game.lan_capture_profile()
 		report["drown_ack"]=local_drown_serial
 		report["admin_tp_ack"]=local_admin_tp_serial
-		if game.has_method("lan_set_oxygen"): report["eye_offset"]=game.camera.global_position-game.player.global_position
+		if game.has_method("lan_set_oxygen"): report["eye_offset"]=_canonical_eye()-game.player.global_position
 		_submit_pose.rpc_id(1,report)
 
 # Only the host calculates decay. Air commits also persist through the normal
@@ -892,7 +893,7 @@ func _advance_oxygen(dt: float) -> void:
 		if not positions.has(id): continue
 		var record: Dictionary=profiles[participants[id]]
 		var feet: Vector3=game.player.position if id==1 else positions[id]
-		var head: Vector3=game.camera.global_position if id==1 else feet+Vector3(eye_offsets.get(id,Vector3(0,1.52,0)))
+		var head: Vector3=_canonical_eye() if id==1 else feet+Vector3(eye_offsets.get(id,Vector3(0,1.52,0)))
 		var air:=clampf(float(record.get("oxygen",100.0)),0.0,100.0)
 		var timer:=clampf(float(record.get("drown_timer",0.0)),0.0,.999999)
 		if game.in_water(head):
@@ -1397,9 +1398,13 @@ func _held_item_kind(id:int) -> int:
 	var kind:int=int(slots[selected-1])
 	return kind if kind in STORE.ITEMS and int(inventories.get(id,{}).get(kind,0))>0 else 0
 
+func _canonical_eye()->Vector3:
+	return game.canonical_eye_position() if game.has_method("canonical_eye_position") else game.camera.global_position
+
 func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false,held:int=0,sleeping:Variant=null,wolf_mask:int=0) -> void:
 	if id==multiplayer.get_unique_id():return
 	var avatar:StaticBody3D
+	var snapped:=false
 	if not avatars.has(id):
 		avatar=StaticBody3D.new()
 		avatar.collision_layer=2
@@ -1447,6 +1452,7 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 			avatar.set_meta("lan_label",label)
 			avatar.get_node("PlayerLabel").text=label
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
+			snapped=true
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
 			avatar.set_meta("contact_suppress_until",Time.get_ticks_msec()+160)
@@ -1468,25 +1474,72 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 	avatar.set_meta("crouch_target",AVATAR_CROUCH_SCALE if crouching else 1.0)
 	var visual: MeshInstance3D=avatar.get_node("PlayerVisual")
 	var tag: Label3D=avatar.get_node("PlayerLabel")
+	var sleep_state:=int(avatar.get_meta("sleep_visual_state",0))
+	# An authoritative respawn/teleport is not an ordinary rise from bed.
+	# Restore the visual at the new body instead of flying across the map.
+	if snapped and sleeping==null and sleep_state!=0:
+		sleep_state=0
+		avatar.set_meta("sleep_visual_state",0)
+		visual.top_level=false
+		visual.transform=Transform3D(Basis.IDENTITY.scaled(Vector3(1,float(avatar.get_meta("crouch_target",1.0)),1)),Vector3.ZERO)
 	if sleeping is Vector3i and orientations.has(sleeping):
-		if is_instance_valid(item): item.hide()
-		# Keep the validated collision body by the bed, render the sleeper on its mattress.
-		var turn:=int(orientations[sleeping])
-		var direction:=Vector3(STORE.bed_direction(turn))
-		var origin:=Vector3(sleeping)+Vector3(.5,.48,.5)
-		visual.top_level=true
-		visual.global_transform=Transform3D(Basis(Vector3.UP,atan2(direction.x,direction.z))*Basis(Vector3.RIGHT,PI/2.0),origin)
-		tag.top_level=true
-		tag.global_position=origin+direction*.8+Vector3.UP*.65
+		if is_instance_valid(item):item.hide()
+		var target:=SLEEP_POSE.body(sleeping,int(orientations[sleeping]))
+		# Network snapshots repeat at 10 Hz; start the animation only on
+		# state/target change, never reset its clock on repeated reports.
+		if sleep_state not in [1,2] or avatar.get_meta("sleep_visual_goal",Transform3D.IDENTITY)!=target:
+			var from:=visual.global_transform
+			visual.top_level=true
+			visual.global_transform=from
+			tag.top_level=true
+			tag.global_position=from*Vector3(0,1.75,0)+Vector3.UP*.33
+			avatar.set_meta("sleep_visual_from",from)
+			avatar.set_meta("sleep_visual_goal",target)
+			avatar.set_meta("sleep_visual_elapsed",0.0)
+			avatar.set_meta("sleep_visual_state",1)
+	elif sleep_state in [1,2]:
+		if is_instance_valid(item):item.hide()
+		avatar.set_meta("sleep_visual_from",visual.global_transform)
+		avatar.set_meta("sleep_visual_elapsed",0.0)
+		avatar.set_meta("sleep_visual_state",3)
+	elif sleep_state==3:
+		if is_instance_valid(item):item.hide()
 	else:
-		if is_instance_valid(item): item.visible=held!=0 and item.mesh!=null
+		if is_instance_valid(item):item.visible=held!=0 and item.mesh!=null
 		visual.top_level=false
 		visual.position=Vector3.ZERO
 		visual.rotation=Vector3.ZERO
 		tag.top_level=false
-		# Snapshots must preserve the currently interpolated crouch label,
-		# including the frame before _advance_avatars runs again.
+		# Preserve the interpolated crouch label in the awake pose.
 		tag.position=Vector3(0,2.08-(1.0-visual.scale.y)*1.75,0)
+
+# Only sleepers/risers use an extra per-frame transform. The collision body
+# and ordinary standing avatars retain their exact existing interpolation.
+func _advance_sleep_avatar(avatar:StaticBody3D,mesh:MeshInstance3D,dt:float)->bool:
+	var state:=int(avatar.get_meta("sleep_visual_state",0))
+	if state==0:return false
+	if state==2:return true
+	var duration:=SLEEP_POSE.LIE_SECONDS if state==1 else SLEEP_POSE.WAKE_SECONDS
+	var elapsed:=minf(duration,float(avatar.get_meta("sleep_visual_elapsed",0.0))+maxf(0.0,dt))
+	avatar.set_meta("sleep_visual_elapsed",elapsed)
+	var from:Transform3D=avatar.get_meta("sleep_visual_from")
+	var target:Transform3D=avatar.get_meta("sleep_visual_goal") if state==1 else avatar.global_transform*Transform3D(Basis.IDENTITY.scaled(Vector3(1,float(avatar.get_meta("crouch_target",1.0)),1)),Vector3.ZERO)
+	mesh.global_transform=from.interpolate_with(target,smoothstep(0.0,duration,elapsed))
+	var tag:Label3D=avatar.get_node_or_null("PlayerLabel")
+	if is_instance_valid(tag):tag.global_position=mesh.global_transform*Vector3(0,1.75,0)+Vector3.UP*.33
+	if elapsed>=duration:
+		if state==1:
+			avatar.set_meta("sleep_visual_state",2)
+		else:
+			mesh.top_level=false
+			mesh.transform=Transform3D(Basis.IDENTITY.scaled(Vector3(1,float(avatar.get_meta("crouch_target",1.0)),1)),Vector3.ZERO)
+			if is_instance_valid(tag):
+				tag.top_level=false
+				tag.position=Vector3(0,2.08-(1.0-mesh.scale.y)*1.75,0)
+			var item:MeshInstance3D=mesh.get_node_or_null("HeldItem")
+			if is_instance_valid(item):item.visible=int(item.get_meta("held_kind",0))!=0 and item.mesh!=null
+			avatar.set_meta("sleep_visual_state",0)
+	return true
 
 func _advance_avatars(dt: float) -> void:
 	for avatar: StaticBody3D in avatars.values():
@@ -1502,6 +1555,7 @@ func _advance_avatars(dt: float) -> void:
 		# Compress the visual only, matching the existing .17 m camera
 		# drop. Feet stay anchored, the full-height collision is untouched.
 		var mesh:MeshInstance3D=avatar.get_node_or_null("PlayerVisual")
+		if is_instance_valid(mesh) and _advance_sleep_avatar(avatar,mesh,dt):continue
 		if is_instance_valid(mesh) and not mesh.top_level:
 			var scale_y:=move_toward(mesh.scale.y,float(avatar.get_meta("crouch_target",1.0)),(1.0-AVATAR_CROUCH_SCALE)*maxf(dt,0.0)/AVATAR_CROUCH_SECONDS)
 			mesh.scale.y=scale_y
@@ -2789,6 +2843,33 @@ func _apply_chest_transfer(id:int,cell:Vector3i,kind:int,deposit:bool,amount:int
 	for p:Vector3i in changes:_publish_chest_slots(p,changes[p])
 	_send_stock(id)
 
+func request_chest_hotbar_exchange(cell:Vector3i,chest_cell:Vector3i,chest_index:int,hot_slot:int,from_hot:bool,expected_chest:Array,expected_hot:Array)->bool:
+	if not ready_for_play or hotbar_pending:return false
+	if hosting:return _apply_chest_hotbar_exchange(1,cell,chest_cell,chest_index,hot_slot,from_hot,expected_chest,expected_hot)
+	_chest_hotbar_exchange_request.rpc_id(1,cell,chest_cell,chest_index,hot_slot,from_hot,expected_chest,expected_hot)
+	return true
+
+@rpc("any_peer","call_remote","reliable")
+func _chest_hotbar_exchange_request(cell:Vector3i,chest_cell:Vector3i,chest_index:int,hot_slot:int,from_hot:bool,expected_chest:Array,expected_hot:Array)->void:
+	if multiplayer.is_server():_apply_chest_hotbar_exchange(multiplayer.get_remote_sender_id(),cell,chest_cell,chest_index,hot_slot,from_hot,expected_chest,expected_hot)
+
+func _apply_chest_hotbar_exchange(id:int,cell:Vector3i,chest_cell:Vector3i,chest_index:int,hot_slot:int,from_hot:bool,expected_chest:Array,expected_hot:Array)->bool:
+	if not participants.has(id) or not inventories.has(id) or save_failed or session_ending or game.block_at(cell)!=30 or not _chest_reach(id,cell) or not _rate_limit(id):return false
+	if chest_cell not in _chest_cells(cell) or cell in chest_break_invalidated.get(id,[]) or chest_cell in chest_break_invalidated.get(id,[]):return false
+	if expected_chest.size()!=3 or expected_hot.size()!=3:return false
+	var layout:=_profile_hotbar(id,false);var rows:=_chest_slots_at(chest_cell)
+	var record:Dictionary=profiles[participants[id]]
+	var plan:=STORE.chest_hotbar_exchange(inventories[id],layout,STORE.tools_from_rows(record.get("tools",[])),rows,chest_index,hot_slot,from_hot,expected_chest,expected_hot,false)
+	if plan.is_empty():return false
+	if not shared_chests.has(chest_cell) and shared_chests.size()>=STORE.MAX_CHESTS and not CHEST_LAYOUT.counts(plan["rows"]).is_empty():return false
+	# Count-only LAN storage continues rejecting durable tools. Both physical
+	# records commit together, without awaiting any peer or touching the bag.
+	inventories[id]=plan["inventory"]
+	record["inventory"]=STORE.inventory_rows(inventories[id]);record["slots"]=plan["slots"];record["hotbar_amounts"]=plan["amounts"];record["backpack_slots"]=plan["bag_rows"]
+	_publish_chest_slots(chest_cell,plan["rows"])
+	_send_stock(id)
+	return true
+
 func request_chest_bag_swap(cell:Vector3i,chest_cell:Vector3i,chest_index:int,bag_index:int,from_bag:bool,kind:int,amount:int)->void:
 	if not ready_for_play:return
 	if hosting:_apply_chest_bag_swap(1,cell,chest_cell,chest_index,bag_index,from_bag,kind,amount)
@@ -3719,7 +3800,7 @@ func _apply_bow_fire(id:int,yaw:float,pitch:float)->bool:
 	if index<0 or index>=uses.size() or int(uses[index])<=0 or uses.size()!=int(inventories[id].get(55,0)):return false
 	# Reported angles are input only; host derives origin, range, speed and
 	# damage from its own state, never accepts client origin/target or result.
-	var eye:Vector3=game.camera.global_position-game.player.global_position if id==1 else eye_offsets.get(id,Vector3(0,1.52,0))
+	var eye:Vector3=_canonical_eye()-game.player.global_position if id==1 else eye_offsets.get(id,Vector3(0,1.52,0))
 	if not eye.is_finite() or Vector2(eye.x,eye.z).length()>.34 or eye.y<1.30 or eye.y>1.58:eye=Vector3(0,1.52,0)
 	var feet:Vector3=game.player.position if id==1 else positions[id]
 	var dir:=Vector3.FORWARD.rotated(Vector3.RIGHT,pitch).rotated(Vector3.UP,yaw).normalized()

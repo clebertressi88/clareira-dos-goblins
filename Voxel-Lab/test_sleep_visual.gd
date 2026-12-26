@@ -1,4 +1,5 @@
 extends SceneTree
+const SLEEP_POSE=preload("res://sleep_pose.gd")
 var game:Node3D
 var errors:=0
 const BASE:=Vector3i(8,20,8)
@@ -28,20 +29,42 @@ func pose()->void:
 	game.player.rotation.y=YAW
 func animate(n:int)->void:
 	for i in range(n): game._process(.1)
+func same_pose(a:Transform3D,b:Transform3D)->bool:
+	return a.origin.distance_to(b.origin)<.015 and a.basis.x.distance_to(b.basis.x)<.015 and a.basis.y.distance_to(b.basis.y)<.015 and a.basis.z.distance_to(b.basis.z)<.015
 func sleeping_view(label:String)->void:
 	var pose_before:Vector3=game.player.position
+	var start:Transform3D=game.sleep_camera_from
+	var rest:Transform3D=game.player.global_transform*game.sleep_rest_camera
+	var goal:=SLEEP_POSE.eye(game.bed_respawn,int(game.structure_orientation[game.bed_respawn]))
 	animate(1)
 	check(not game.sleep_overlay.visible and game.sleep_overlay.color.a==0.0,label+" clear while lying down")
-	check(game.camera.rotation.x>PITCH and game.camera.rotation.x<1.52,label+" gradual upward view")
+	check(game.camera.global_position.distance_to(start.origin)>.005 and game.camera.global_position.distance_to(goal.origin)>.05,label+" camera travels instead of snapping")
 	animate(5)
-	check(is_equal_approx(game.camera.rotation.x,1.52) and is_zero_approx(game.sleep_overlay.color.a),label+" upward and holding")
+	check(same_pose(game.camera.global_transform,goal) and (-game.camera.global_basis.z).dot(Vector3.UP)>.99 and is_zero_approx(game.sleep_overlay.color.a),label+" eye at oriented pillow looking up")
+	check(game.canonical_eye_position().distance_to(rest.origin)<.015,label+" canonical eye remains at collision body")
 	check(is_equal_approx(game.look_pitch,PITCH) and is_equal_approx(game.player.rotation.y,YAW) and game.player.position==pose_before,label+" canonical aim/body unchanged")
 	check(game.sleep_overlay.mouse_filter==Control.MOUSE_FILTER_IGNORE and game.sleep_overlay.z_index>game.hud.z_index,label+" whole frame black, no UI/input obstruction")
 	check(game.sleep_overlay.get_parent().get_children().filter(func(n):return n.name=="SleepView").size()==1,label+" one overlay")
 func awake_view(label:String)->void:
+	var rest:Transform3D=game.sleep_rest_camera
 	animate(10)
 	check(not game.sleep_overlay.visible and is_zero_approx(game.sleep_overlay.color.a) and is_zero_approx(game.sleep_visual_blend),label+" veil cleared")
-	check(is_equal_approx(game.camera.rotation.x,PITCH) and is_equal_approx(game.player.rotation.y,YAW),label+" original look restored")
+	check(same_pose(game.camera.transform,rest) and is_equal_approx(game.camera.rotation.x,PITCH) and is_equal_approx(game.player.rotation.y,YAW),label+" complete original local transform restored")
+func check_all_orientations()->void:
+	for turn:int in range(4):
+		var d:=SLEEP_POSE.direction(turn)
+		var b:=SLEEP_POSE.body(BASE,turn)
+		var eye:=SLEEP_POSE.eye(BASE,turn)
+		var head:=Vector3(BASE)+d+Vector3(.5,0,.5)
+		var offset:=eye.origin-head
+		check(b.basis.y.dot(d)>.999 and (-b.basis.z).dot(Vector3.UP)>.999,"body aligned headward "+str(turn))
+		check(absf(offset.x)<.5 and absf(offset.z)<.5 and eye.origin.y>float(BASE.y)+.59 and (-eye.basis.z).dot(Vector3.UP)>.99,"eye above pillow "+str(turn))
+func avatar_laid(lan:Node,id:int,base:Vector3i)->bool:
+	if not lan.avatars.has(id):return false
+	var a:StaticBody3D=lan.avatars[id]
+	var visual:MeshInstance3D=a.get_node("PlayerVisual")
+	return int(a.get_meta("sleep_visual_state",0))==2 and visual.top_level and same_pose(visual.global_transform,SLEEP_POSE.body(base,int(game.structure_orientation[base]))) and a.global_position.distance_to(visual.global_position)>.05
+
 func prepare_floor(p:Vector3i)->void:
 	for x in range(-1,2):
 		for z in range(-2,2):
@@ -52,6 +75,8 @@ func prepare_floor(p:Vector3i)->void:
 				game.changes[cell+Vector3i.UP]=0
 				game.changes[cell+Vector3i.UP*2]=0
 func run()->void:
+	Engine.max_fps=60
+	check_all_orientations()
 	game=load("res://lab.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
@@ -80,7 +105,7 @@ func run()->void:
 		animate(1)
 		check(game.day_clock==0.0 and game.sleep_phase==5 and game.sleep_overlay.color.a==1.0,"dawn only while black")
 		animate(3)
-		check(game.camera.rotation.x>PITCH and game.camera.rotation.x<1.52 and game.sleep_overlay.color.a>0.0 and game.sleep_overlay.color.a<1.0,"smooth wake from black")
+		check(not same_pose(game.camera.global_transform,game.sleep_camera_target) and not same_pose(game.camera.transform,game.sleep_rest_camera) and game.sleep_overlay.color.a>0.0 and game.sleep_overlay.color.a<1.0,"smooth positional and rotational wake from black")
 		awake_view("solo recovered")
 		game.day_clock=1300
 		check(game.set_bed_spawn(BASE),"solo rest again")
@@ -146,9 +171,17 @@ func run()->void:
 		mark("beds")
 		if not check(await until(func():return seen("guest-sleep")),"guest waiting view"): quit(1); return
 		check(lan.sleep_votes.size()==1 and lan.sleep_votes.has(id),"guest sleep vote")
+		check(await until(func():return avatar_laid(lan,id,SECOND),3.0),"third person sees guest precisely on mattress")
+		var remote:StaticBody3D=lan.avatars[id]
+		var model:MeshInstance3D=remote.get_node("PlayerVisual")
+		var laid:Transform3D=model.global_transform
 		lan._apply_survival_damage(id,1,"Teste")
+		check(await until(func():return int(remote.get_meta("sleep_visual_state",0))==3,2.0),"third-person wake begins")
+		await create_timer(.2).timeout
+		check(int(remote.get_meta("sleep_visual_state",0))==3 and model.top_level and not same_pose(model.global_transform,laid),"third-person rise interpolates without snap")
 		if not check(await until(func():return seen("guest-damage")),"guest damage wake visual"): quit(1); return
 		check(lan.sleep_votes.is_empty(),"damage removes vote")
+		check(await until(func():return int(remote.get_meta("sleep_visual_state",0))==0 and not model.top_level,2.0),"remote avatar resumes ordinary upright pose")
 		mark("guest-sleep-again")
 		if not check(await until(func():return seen("guest-second-sleep")),"guest waits again"): quit(1);return
 		lan.request_bed(BASE)
@@ -161,6 +194,19 @@ func run()->void:
 		game.day_clock=1300
 		mark("disconnect-night")
 		if not check(await until(func():return seen("guest-third-sleep")),"guest sleeping before transport close"):quit(1);return
+		# The same avatar update entry point must snap an authoritative
+		# respawn/teleport, not play a cross-map stand-up animation.
+		var probe_id:=1000000007
+		while lan.avatars.has(probe_id):probe_id+=1
+		lan._update_avatar(probe_id,Vector3(SECOND)+Vector3(.5,0,-1.5),0.0,3,"SleepProbe",false,0,SECOND)
+		lan._advance_avatars(.6)
+		var probe:StaticBody3D=lan.avatars[probe_id]
+		check(int(probe.get_meta("sleep_visual_state",0))==2,"test avatar laid before authoritative teleport")
+		var destination:=Vector3(100,20,100)
+		lan._update_avatar(probe_id,destination,0.0,3,"SleepProbe")
+		var probe_model:MeshInstance3D=probe.get_node("PlayerVisual")
+		check(int(probe.get_meta("sleep_visual_state",0))==0 and not probe_model.top_level and probe_model.global_position.distance_to(destination)<.015,"teleport restores upright model at destination without flight")
+		lan._remove_avatar(probe_id)
 		mark("disconnect")
 		lan.set_process(false)
 		lan.multiplayer.multiplayer_peer.close()
@@ -182,6 +228,7 @@ func run()->void:
 		check(await until(func():return game.lan_sleeping),"guest second sleep")
 		sleeping_view("guest second wait")
 		mark("guest-second-sleep")
+		check(await until(func():return avatar_laid(lan,1,BASE),4.0),"guest sees host oriented on mattress through real ENet")
 		check(await until(func():return game.sleep_phase==3),"guest fades with host")
 		check(game.day_clock>=1200,"guest fades while night")
 		check(await until(func():return not game.lan_sleeping and game.day_clock<1200),"guest dawn from host consensus")

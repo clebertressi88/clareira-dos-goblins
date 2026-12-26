@@ -169,6 +169,14 @@ const BED_PARTS := [BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD]
 const NO_BED_SPAWN := Vector3i(0,-999,0)
 var bed_respawn := NO_BED_SPAWN
 var lan_sleeping:=false
+const SLEEP_POSE=preload("res://sleep_pose.gd")
+# Presentation transforms are not the canonical aim/body, checkpoint or
+# authoritative eye used for survival and reach.
+var sleep_rest_camera:=Transform3D.IDENTITY
+var sleep_camera_from:=Transform3D.IDENTITY
+var sleep_camera_target:=Transform3D.IDENTITY
+var sleep_camera_wake_from:=Transform3D.IDENTITY
+var sleep_body_origin:=Vector3.ZERO
 # Sleep presentation never overwrites canonical look_pitch or player pose.
 var sleep_overlay:ColorRect
 var sleep_count_label:Label
@@ -181,11 +189,11 @@ var sleep_wake_from:=Vector2.ZERO
 var sleep_round_token:=0
 var sleep_cancel_sent:=false
 var sleep_dawn_committed:=false
-const SLEEP_VIEW_PITCH:=1.52
-const SLEEP_LIE_SECONDS:=.55
+const SLEEP_VIEW_PITCH:=SLEEP_POSE.VIEW_PITCH
+const SLEEP_LIE_SECONDS:=SLEEP_POSE.LIE_SECONDS
 const SLEEP_HOLD_SECONDS:=1.5
 const SLEEP_FADE_SECONDS:=.85
-const SLEEP_WAKE_SECONDS:=.85
+const SLEEP_WAKE_SECONDS:=SLEEP_POSE.WAKE_SECONDS
 
 const ITEM_CHARCOAL := 36
 var charcoal_count:=0
@@ -5566,7 +5574,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.107"
+	title.text="Reino Goblin 0.1.108"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -6438,6 +6446,52 @@ func chest_reposition(cell:Vector3i,source:Vector3i,source_slot:int,target:Vecto
 	refresh_storage_panel()
 	return true
 
+func _chest_hotbar_layout()->Dictionary:
+	return {"slots":slot_items,"amounts":slot_amounts,"bag_rows":backpack_slots}
+
+func _chest_hotbar_row(slot:int)->Array:
+	return LAN_SESSION.STORE.chest_hotbar_row(_chest_hotbar_layout(),_equipment_snapshot(),slot)
+
+# Shared preview and transaction path for the actual two physical GUI slots.
+func _chest_hotbar_plan(chest_cell:Vector3i,chest_index:int,hot_slot:int,from_hot:bool,expected_chest:Array,expected_hot:Array)->Dictionary:
+	if not _hotbar_editable() or active_storage_kind!=CHEST or chest_cell not in chest_group(active_storage_cell) or craft_hotbar_reserved.has(hot_slot):return {}
+	return LAN_SESSION.STORE.chest_hotbar_exchange(inventory_snapshot(),_chest_hotbar_layout(),_equipment_snapshot(),chest_slots_at(chest_cell),chest_index,hot_slot,from_hot,expected_chest,expected_hot,not lan_mode)
+
+func _chest_hotbar_commit(chest_cell:Vector3i,chest_index:int,hot_slot:int,from_hot:bool,expected_chest:Array,expected_hot:Array)->bool:
+	var plan:=_chest_hotbar_plan(chest_cell,chest_index,hot_slot,from_hot,expected_chest,expected_hot)
+	if plan.is_empty():return false
+	if lan_mode:return lan.request_chest_hotbar_exchange(active_storage_cell,chest_cell,chest_index,hot_slot,from_hot,expected_chest,expected_hot)
+	var before:=inventory_snapshot()
+	for kind:int in inventory_kinds():
+		if durable_item(kind):
+			if int(before.get(kind,0))>0 or plan["tools"].has(kind):equipment_items(kind).assign(plan["tools"].get(kind,[]))
+		else:
+			var delta:=int(plan["inventory"].get(kind,0))-int(before.get(kind,0))
+			if delta!=0:change_stock(kind,delta)
+	_apply_hotbar_layout(plan)
+	chest_set_slots(chest_cell,plan["rows"])
+	_queue_recipe_book_availability();hud_update();refresh_storage_panel()
+	return true
+
+func _chest_hotbar_target(data:Dictionary,button:Button)->Dictionary:
+	if not is_instance_valid(button) or not data.has("hotbar_slot") or data.get("cell")!=active_storage_cell or not data.get("hotbar_expected") is Array:return {}
+	var cell:Vector3i=button.get_meta("chest_source",Vector3i(0,-999,0))
+	var index:=int(button.get_meta("chest_slot",-1));var slot:=int(data["hotbar_slot"])
+	if cell not in chest_group(active_storage_cell):return {}
+	var rows:=chest_slots_at(cell)
+	if index<0 or index>=rows.size():return {}
+	var expected:Array=rows[index].duplicate()
+	var wanted:Array=data["hotbar_expected"]
+	if _chest_hotbar_plan(cell,index,slot,true,expected,wanted).is_empty():return {}
+	return {"cell":cell,"index":index,"slot":slot,"chest":expected,"hot":wanted}
+
+func _hotbar_chest_target(data:Dictionary,slot:int)->Dictionary:
+	if data.get("from_inventory",true) or data.get("cell")!=active_storage_cell or not data.get("chest_expected") is Array or not data.get("source") is Vector3i:return {}
+	var cell:Vector3i=data["source"];var index:=int(data.get("source_slot",-1));var expected:Array=data["chest_expected"]
+	var hot:=_chest_hotbar_row(slot)
+	if _chest_hotbar_plan(cell,index,slot,false,expected,hot).is_empty():return {}
+	return {"cell":cell,"index":index,"slot":slot,"chest":expected,"hot":hot}
+
 func chest_bag_swap(cell:Vector3i,chest_cell:Vector3i,chest_index:int,bag_index:int,from_bag:bool,kind:int,amount:int)->bool:
 	if lan_mode or block_at(cell)!=CHEST or chest_cell not in chest_group(cell):return false
 	_reconcile_hotbar()
@@ -6897,6 +6951,10 @@ func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
 	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	button.set_drag_preview(preview)
 	var data:Dictionary={"chest_item":kind,"from_inventory":deposit,"cell":active_storage_cell,"amount":amount,"offset":int(button.get_meta("chest_offset",0)),"source":button.get_meta("chest_source",Vector3i(0,-999,0)),"source_slot":int(button.get_meta("chest_slot",-1)) if not deposit else -1,"bag_source":int(button.get_meta("bag_index",-1)) if deposit else -1}
+	if not deposit:
+		var rows:=chest_slots_at(data["source"])
+		var index:=int(data["source_slot"])
+		if index>=0 and index<rows.size():data["chest_expected"]=rows[index].duplicate()
 	if deposit:
 		data["inventory_item"]=kind
 		data["inventory_amount"]=amount
@@ -6904,6 +6962,7 @@ func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
 	return data
 
 func _chest_can_drop(_pos:Vector2,data:Variant,target_inventory:bool,target_button:Button=null)->bool:
+	if not target_inventory and is_instance_valid(target_button) and data is Dictionary and data.has("hotbar_slot"):return not _chest_hotbar_target(data,target_button).is_empty()
 	if target_inventory and is_instance_valid(target_button) and (data is Dictionary and (data.get("from_inventory",false) or data.has("hotbar_slot"))):return _bag_can_drop(_pos,data,target_button)
 	if target_inventory and _hotbar_return_accept(_pos,data):return true
 	if not data is Dictionary or not data.has("chest_item") or not data.has("from_inventory") or not data.has("cell"):return false
@@ -6930,6 +6989,10 @@ func _chest_can_drop(_pos:Vector2,data:Variant,target_inventory:bool,target_butt
 	return _chest_possible(kind,not target_inventory)
 
 func _chest_drop(pos:Vector2,data:Variant,target_inventory:bool,target_button:Button=null)->void:
+	if not target_inventory and is_instance_valid(target_button) and data is Dictionary and data.has("hotbar_slot"):
+		var move:=_chest_hotbar_target(data,target_button)
+		if not move.is_empty():_chest_hotbar_commit(move["cell"],move["index"],move["slot"],true,move["chest"],move["hot"])
+		return
 	if target_inventory and is_instance_valid(target_button) and data is Dictionary and (data.get("from_inventory",false) or data.has("hotbar_slot")):
 		_bag_drop(pos,data,target_button)
 		return
@@ -7179,7 +7242,7 @@ func _refresh_chest_grid() -> void:
 			if int(rows[j][0])==int(row[0]):offset+=int(rows[j][1])
 		button.set_meta("chest_offset",offset)
 		button.get_child(0).call("set_inventory_icon",int(row[0]),int(row[1]))
-		button.tooltip_text=("%s × %d/64 · arraste/Shift + direito tudo; direito metade" % [item_name(int(row[0])),int(row[1])]) if int(row[0])!=AIR else "Espaço livre · arraste do inventário"
+		button.tooltip_text=("%s × %d/64 · arraste/Shift + direito tudo; direito metade" % [item_name(int(row[0])),int(row[1])]) if int(row[0])!=AIR else "Espaço livre · arraste da mochila ou hotbar"
 		if int(row[2])>0:button.tooltip_text+=" · Durabilidade "+str(int(row[2]))
 		button.accessibility_name=button.tooltip_text
 
@@ -9179,7 +9242,7 @@ func hotbar_slot_at(pos: Vector2) -> int:
 	if center.distance_to(pos)>38.0: return 0
 	return slot+1
 
-# A hotbar slot is an assignment, never a separate stock container.
+# The hotbar contains six physical stacks, counted once in total stock.
 func _hotbar_editable() -> bool:
 	return inventory_open and ((active_storage_kind==AIR and is_instance_valid(inventory_panel) and inventory_panel.is_visible_in_tree()) or (active_storage_kind in [CHEST,FURNACE] and is_instance_valid(storage_panel) and storage_panel.is_visible_in_tree())) and (not lan_mode or (is_instance_valid(lan) and not lan.hotbar_pending))
 
@@ -9247,6 +9310,7 @@ func _hotbar_drag(pos: Vector2) -> Variant:
 	preview.call("set_inventory_icon",kind,slot_amounts[slot-1])
 	hotbar.set_drag_preview(preview)
 	var data:Dictionary={"hotbar_slot":slot,"hotbar_kind":kind,"hotbar_amount":free,"inventory_item":kind,"inventory_amount":free,"furnace_item":kind,"chest_item":kind,"from_inventory":true,"cell":active_storage_cell,"amount":free,"offset":maxi(0,LAN_SESSION.STORE.hotbar_tool_index(slot_items,slot,kind)),"source":Vector3i(0,-999,0)}
+	data["hotbar_expected"]=_chest_hotbar_row(slot)
 	if kind in ALL_ARMOR_ITEMS:
 		var index:=LAN_SESSION.STORE.armor_token_index(kind,slot_items,backpack_slots,slot-1,-1)
 		var uses:=equipment_items(kind)
@@ -9275,12 +9339,17 @@ func _hotbar_clear_input(event: InputEvent) -> bool:
 
 func _hotbar_accept_drop(pos: Vector2,data: Variant) -> bool:
 	if not _hotbar_editable() or not data is Dictionary or hotbar_slot_at(pos)<=0:return false
+	if active_storage_kind==CHEST and data.has("chest_expected"):return not _hotbar_chest_target(data,hotbar_slot_at(pos)).is_empty()
 	if _hotbar_return_accept(pos,data):return hotbar_slot_at(pos)!=int(data["hotbar_slot"])
 	return data.has("inventory_item") and backpack_stock(int(data["inventory_item"]))>0
 
 func _hotbar_receive_drop(pos: Vector2,data: Variant) -> void:
 	if not _hotbar_accept_drop(pos,data):return
 	var slot:=hotbar_slot_at(pos)
+	if active_storage_kind==CHEST and data.has("chest_expected"):
+		var move:=_hotbar_chest_target(data,slot)
+		if not move.is_empty():_chest_hotbar_commit(move["cell"],move["index"],slot,false,move["chest"],move["hot"])
+		return
 	if data.has("hotbar_slot"):
 		_move_hotbar(int(data["hotbar_slot"]),slot,int(data["hotbar_kind"]),int(data["hotbar_amount"]))
 	else:
@@ -10505,7 +10574,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.107"
+	get_window().title = "Reino Goblin 0.1.108"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -12012,7 +12081,25 @@ func set_lan_sleeping(value:bool) -> void:
 		if sleep_phase==0 or sleep_phase==5: begin_sleep_presentation()
 	elif sleep_phase!=0 and sleep_phase!=5: begin_sleep_wake(false)
 
+# The view may move to the bed, but survival/reach still use the nearby
+# canonical player's original eye. Nothing about the saved pose changes.
+func canonical_eye_position()->Vector3:
+	if sleep_phase!=0 and is_instance_valid(player):
+		return player.global_transform*sleep_rest_camera.origin
+	return camera.global_position
+
 func begin_sleep_presentation() -> void:
+	if is_instance_valid(camera) and is_instance_valid(player):
+		if sleep_phase==0:sleep_rest_camera=camera.transform
+		sleep_camera_from=camera.global_transform
+		sleep_body_origin=player.global_position
+		var actual:=bed_base_for(bed_respawn)
+		if actual!=NO_BED_SPAWN:
+			sleep_camera_target=SLEEP_POSE.eye(actual,int(structure_orientation[actual]))
+		else:
+			# A bed removed during the LAN message can never change player
+			# position; the old upward view remains a harmless fallback.
+			sleep_camera_target=Transform3D(Basis(Vector3.UP,player.rotation.y)*Basis(Vector3.RIGHT,SLEEP_VIEW_PITCH),sleep_camera_from.origin)
 	sleep_phase=1
 	sleep_elapsed=0.0
 	sleep_visual_blend=0.0
@@ -12021,6 +12108,7 @@ func begin_sleep_presentation() -> void:
 	sleep_dawn_committed=false
 	sleep_round_token=0
 	cancel_mining()
+	if is_instance_valid(mining_view):mining_view.hide()
 	if is_instance_valid(player): player.velocity=Vector3.ZERO
 
 func begin_sleep_fade(token:int) -> void:
@@ -12035,6 +12123,7 @@ func begin_sleep_wake(dawn:bool) -> void:
 	if sleep_phase==0 or sleep_phase==5: return
 	sleep_dawn_committed=dawn
 	sleep_wake_from=Vector2(sleep_visual_blend,sleep_alpha)
+	if is_instance_valid(camera):sleep_camera_wake_from=camera.global_transform
 	sleep_phase=5
 	sleep_elapsed=0.0
 	lan_sleeping=false
@@ -12057,7 +12146,8 @@ func sleep_input(event:InputEvent)->bool:
 	return true
 
 func clear_sleep_presentation() -> void:
-	if sleep_phase!=0 and is_instance_valid(camera): camera.rotation.x=look_pitch
+	if sleep_phase!=0 and is_instance_valid(camera):
+		camera.transform=sleep_rest_camera
 	sleep_phase=0
 	sleep_elapsed=0.0
 	sleep_alpha=0.0
@@ -12082,6 +12172,12 @@ func _process(dt:float) -> void:
 		if sleep_phase!=0: clear_sleep_presentation()
 		return
 	if sleep_phase==0: return
+	# Death or an authoritative teleport moves the actual player: do not
+	# fly the view across the world from its former mattress.
+	if player.global_position.distance_to(sleep_body_origin)>.5:
+		lan_sleeping=false
+		clear_sleep_presentation()
+		return
 	if sleep_phase in [1,2,3,4] and (menu_open or inventory_open or command_open): cancel_sleep_presentation()
 	sleep_elapsed+=minf(dt,.1)
 	match sleep_phase:
@@ -12120,7 +12216,8 @@ func _process(dt:float) -> void:
 			if sleep_elapsed>=SLEEP_WAKE_SECONDS:
 				clear_sleep_presentation()
 				return
-	camera.rotation.x=lerpf(look_pitch,SLEEP_VIEW_PITCH,sleep_visual_blend)
+			camera.global_transform=sleep_camera_wake_from.interpolate_with(player.global_transform*sleep_rest_camera,t)
+	if sleep_phase!=5:camera.global_transform=SLEEP_POSE.lie_eye(sleep_camera_from,sleep_camera_target,sleep_visual_blend)
 	sleep_overlay.color=Color(0,0,0,sleep_alpha)
 	sleep_overlay.visible=sleep_alpha>0.0
 
@@ -13388,7 +13485,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.107 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.108 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
