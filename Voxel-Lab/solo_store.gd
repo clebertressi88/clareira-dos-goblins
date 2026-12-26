@@ -107,6 +107,28 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			if not entry is Array or entry.size()!=2 or not numeric(entry[0]) or not entry[1] is Array: return false
 			for value in entry[1]:
 				if not numeric(value): return false
+	# New variant parts must be an exact oriented pair. Old 37/38 saves
+	# remain compatible, but a malformed new head cannot mint another bed.
+	var bed_edits:Dictionary={}
+	var bed_turns:Dictionary={}
+	var edit_occurrences:Dictionary={}
+	for row:Array in edits:
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		edit_occurrences[cell]=int(edit_occurrences.get(cell,0))+1
+		if int(row[3]) in [LAN_STORE.BED_LEATHER,LAN_STORE.BED_LEATHER_HEAD]:
+			if bed_edits.has(cell):return false
+			bed_edits[cell]=int(row[3])
+	if not bed_edits.is_empty():
+		for row:Array in data.get("structure_orientation",[]):
+			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if bed_edits.has(cell):
+				if bed_turns.has(cell) or not whole(row[3],0,3):return false
+				bed_turns[cell]=int(row[3])
+		for cell:Vector3i in bed_edits:
+			if not bed_turns.has(cell) or int(edit_occurrences[cell])!=1:return false
+			var foot:=int(bed_edits[cell])==LAN_STORE.BED_LEATHER
+			var other:=cell+LAN_STORE.bed_direction(int(bed_turns[cell]))*(1 if foot else -1)
+			if int(bed_edits.get(other,0))!=(LAN_STORE.BED_LEATHER_HEAD if foot else LAN_STORE.BED_LEATHER) or int(bed_turns.get(other,-1))!=int(bed_turns[cell]):return false
 	# Layout metadata can be absent in old saves. Validate envelope; the
 	# actual aggregate match is checked on restore, falling back without loss.
 	for row in data.get("chest_slot_layouts",[]):

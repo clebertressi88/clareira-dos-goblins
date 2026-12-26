@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 27
+const PROTOCOL := 28
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -22,6 +22,7 @@ const ORIENTED := STORE.ORIENTED
 var orientations: Dictionary={}
 # Cosmetic only: one active chest per admitted participant, never persisted.
 var chest_viewers: Dictionary={}
+var chest_break_invalidated:Dictionary={}
 var chest_view_actions: Dictionary={}
 const CHEST_LAYOUT=preload("res://chest_slots.gd")
 var shared_chest_slots:Dictionary={}
@@ -48,6 +49,7 @@ var game
 var ready_for_play := false
 var pvp := false
 var hosting := false
+var performance_logger:RefCounted
 var status := "LAN: desconectado"
 var avatars: Dictionary = {}
 # One cached mesh per slot: blocky silhouette without extra draw calls.
@@ -55,6 +57,12 @@ var avatar_meshes: Dictionary = {}
 var positions: Dictionary = {}
 var previous_positions: Dictionary={}
 var pose_motion: Dictionary={}
+const PLAYER_BODY_LAYER:=16
+const PLAYER_CONTACT_RANGE:=.68
+const PLAYER_CONTACT_SKIN:=.608
+const PLAYER_CONTACT_MAX:=1.25
+const PLAYER_CONTACT_FRESH_MS:=750
+var contact_forces:Dictionary={}
 var recent_placements: Dictionary={} # Host only; short-lived, never persisted.
 var rotations: Dictionary = {}
 var crouch_states: Dictionary={} # Cosmetic, never persisted.
@@ -140,6 +148,7 @@ static func local_addresses() -> PackedStringArray:
 
 func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host_save: String=HOST_SAVE, device_save: String=DEVICE_SAVE,nickname: String="",map_generation: int=1,map_seed:int=0) -> bool:
 	game=world
+	if game.has_method("performance_diagnostics"):performance_logger=game.performance_diagnostics()
 	hosting=host
 	pvp=allow_pvp if host else false
 	world_path=host_save
@@ -302,6 +311,13 @@ func _capture_host() -> void:
 	if blocked is Vector3i: _try_trapped_rollback(1,blocked,positions[1],positions[1],0.0)
 
 func save_now() -> bool:
+	if performance_logger==null or not performance_logger.enabled:return _perf_save_now()
+	var started:=Time.get_ticks_usec()
+	var result:=_perf_save_now()
+	performance_logger.record_work("lan_save",Time.get_ticks_usec()-started)
+	return result
+
+func _perf_save_now() -> bool:
 	if not hosting or not loaded_ok: return true
 	_capture_host()
 	var edits: Array=[]
@@ -405,6 +421,7 @@ func _mark_guest_disconnected(reason:String,graceful:bool=false) -> void:
 	craft_pending=false
 	bucket_pending=false
 	if is_instance_valid(game) and game.has_method("lan_clear_chest_views"): game.lan_clear_chest_views()
+	if is_instance_valid(game) and game.has_method("lan_clear_player_contact"):game.lan_clear_player_contact()
 	for avatar in avatars.values():
 		if is_instance_valid(avatar): avatar.queue_free()
 	avatars.clear()
@@ -534,6 +551,7 @@ func _peer_left(id: int) -> void:
 	drown_pending.erase(id)
 	furnace_request_seen.erase(id)
 	chest_view_actions.erase(id)
+	chest_break_invalidated.erase(id)
 	var had_profile:=participants.has(id)
 	if had_profile: save_now()
 	pending_peers.erase(id)
@@ -548,6 +566,7 @@ func _peer_left(id: int) -> void:
 	positions.erase(id)
 	previous_positions.erase(id)
 	pose_motion.erase(id)
+	contact_forces.erase(id)
 	rotations.erase(id)
 	last_actions.erase(id)
 	last_hits.erase(id)
@@ -618,6 +637,14 @@ func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 # Only already loaded host collision sectors are eligible, keeping global AI
 # and terrain work bounded even when all eight players spread out.
 func _physics_process(dt: float) -> void:
+	if performance_logger==null or not performance_logger.enabled:
+		_perf__physics_process(dt)
+		return
+	var started:=Time.get_ticks_usec()
+	_perf__physics_process(dt)
+	performance_logger.record_work("lan_mobs",Time.get_ticks_usec()-started)
+
+func _perf__physics_process(dt: float) -> void:
 	if not hosting or not ready_for_play or not is_instance_valid(game) or not game.has_method("lan_advance_mobs"): return
 	var targets: Dictionary={}
 	for id: int in participants:
@@ -627,6 +654,14 @@ func _physics_process(dt: float) -> void:
 	game.lan_advance_mobs(dt,targets)
 
 func _process(dt: float) -> void:
+	if performance_logger==null or not performance_logger.enabled:
+		_perf__process(dt)
+		return
+	var started:=Time.get_ticks_usec()
+	_perf__process(dt)
+	performance_logger.record_work("lan",Time.get_ticks_usec()-started)
+
+func _perf__process(dt: float) -> void:
 	if session_ending or disconnection_seen: return
 	if not hosting and ready_for_play and last_host_activity_ms>0 and Time.get_ticks_msec()-last_host_activity_ms>HOST_HEARTBEAT_TIMEOUT_MS:
 		_failed()
@@ -678,6 +713,7 @@ func _process(dt: float) -> void:
 	pose_timer=0.0
 	if multiplayer.is_server():
 		_capture_host()
+		_advance_player_contacts()
 		for viewer: int in chest_viewers.keys():
 			var cell: Vector3i=chest_viewers[viewer]
 			if not _chest_reach(viewer,cell) or game.block_at(cell)!=30: _set_chest_viewer(viewer,cell,false)
@@ -697,7 +733,7 @@ func _process(dt: float) -> void:
 			var held:=_held_item_kind(id)
 			var sleeping:Variant=sleep_votes.get(id,null)
 			var wolf_mask:=WOLF.mask(profiles[participants[id]].get("wolf_armor",[]))
-			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping,wolf_mask])
+			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping,wolf_mask,contact_forces.get(id,Vector3.ZERO)])
 			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched,held,sleeping,wolf_mask)
 		var mob_rows: Array=game.lan_mob_rows() if game.has_method("lan_mob_rows") else [[],[]]
 		for id: int in participants:
@@ -898,6 +934,70 @@ func pose_valid(pos: Vector3, yaw: float) -> bool:
 func _valid_crouch_report(pos:Vector3,value:Variant) -> bool:
 	return value is bool and value and game.has_method("lan_crouch_pose_valid") and bool(game.lan_crouch_pose_valid(pos))
 
+# The host decides contact forces from its own recent pose table. No
+# guest-supplied impulse or collision RPC exists.
+static func player_pair_push(a:Vector3,b:Vector3,va:Vector3,vb:Vector3,sa:int,sb:int)->Vector3:
+	if not a.is_finite() or not b.is_finite() or absf(a.y-b.y)>1.40:return Vector3.ZERO
+	var delta:=b-a
+	delta.y=0.0
+	var d:=delta.length()
+	if d>PLAYER_CONTACT_RANGE:return Vector3.ZERO
+	# Exact overlap gets a stable slot-based axis, not random per-frame jitter.
+	var direction:=delta/d if d>.001 else (Vector3.RIGHT if sa<sb else Vector3.LEFT)
+	var closing:=maxf(0.0,(va-vb).dot(direction))
+	var depth:=maxf(0.0,PLAYER_CONTACT_SKIN-d)
+	if depth<=0.0 and closing<.25:return Vector3.ZERO
+	var magnitude:=clampf(depth*4.5+minf(closing*.12,.5),.20,PLAYER_CONTACT_MAX)
+	return direction*magnitude
+
+func _contact_peer_active(id:int,now:int)->bool:
+	if not participants.has(id) or not positions.has(id) or sleep_votes.has(id) or bool(drown_pending.get(id,false)):return false
+	if id==1:return not game.lan_sleeping and game.sleep_phase==0 and not game.lan_exit_pending
+	return now-int(hunger_pose_ms.get(id,0))<=PLAYER_CONTACT_FRESH_MS
+
+func _contact_safe_push(pos:Vector3,push:Vector3,crouched:bool)->Vector3:
+	if push.length_squared()<.001:return Vector3.ZERO
+	push=push.limit_length(PLAYER_CONTACT_MAX)
+	var next:=pos+push*.12
+	# Do not keep trying to back somebody through a wall or beyond a crouched
+	# ledge. Swept local movement additionally checks actual shape collision.
+	if not game.position_is_clear(next):return Vector3.ZERO
+	if crouched and not game.has_edge_support(next):return Vector3.ZERO
+	return push
+
+func _advance_player_contacts()->void:
+	if not hosting or not ready_for_play or not game.has_method("lan_set_player_contact"):return
+	var now:=Time.get_ticks_msec()
+	var ids:Array[int]=[]
+	for id:int in participants:
+		if _contact_peer_active(id,now):ids.append(id)
+	ids.sort_custom(func(a:int,b:int):return int(participant_slots.get(a,0))<int(participant_slots.get(b,0)))
+	var forces:Dictionary={}
+	for i in range(ids.size()):
+		var a_id:=ids[i]
+		var a:Vector3=game.player.position if a_id==1 else positions[a_id]
+		var va:Vector3=game.player.velocity if a_id==1 else pose_motion.get(a_id,Vector3.ZERO)
+		for j in range(i+1,ids.size()):
+			var b_id:=ids[j]
+			var b:Vector3=game.player.position if b_id==1 else positions[b_id]
+			var vb:Vector3=game.player.velocity if b_id==1 else pose_motion.get(b_id,Vector3.ZERO)
+			var push:=player_pair_push(a,b,va,vb,int(participant_slots.get(a_id,1)),int(participant_slots.get(b_id,2)))
+			if push==Vector3.ZERO:continue
+			if not game.lan_mob_clear_path(a+Vector3.UP*.8,b+Vector3.UP*.8):continue
+			forces[a_id]=Vector3(forces.get(a_id,Vector3.ZERO))-push
+			forces[b_id]=Vector3(forces.get(b_id,Vector3.ZERO))+push
+	contact_forces.clear()
+	for id:int in participants:
+		var push:Vector3=forces.get(id,Vector3.ZERO)
+		if push!=Vector3.ZERO:
+			var pos:Vector3=game.player.position if id==1 else positions[id]
+			push=_contact_safe_push(pos,push,bool(crouch_states.get(id,false)))
+		contact_forces[id]=push
+		if id==1:game.lan_set_player_contact(push)
+	# Guest force is carried inside its authoritative pose snapshot, using the
+	# same survival serial. A separate unreliable_ordered RPC could be
+	# superseded by the following larger snapshot packet.
+
 func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
 	# Inventory and physical hotbar allocations are server-owned. Pose reports
@@ -962,13 +1062,14 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	if not game.has_method("advance_cave_light"): game.apply_daylight()
 	var active: Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=12 or not STORE.whole(row[11],0,15) or not row[8] is bool or not STORE.whole(row[9],0,76) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=13 or not STORE.whole(row[11],0,15) or not row[12] is Vector3 or not row[12].is_finite() or absf(row[12].y)>.001 or row[12].length()>PLAYER_CONTACT_MAX+.01 or not row[8] is bool or not STORE.whole(row[9],0,STORE.BED_LEATHER) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id==multiplayer.get_unique_id():
 			local_slot=int(row[3])
 			local_label=_slot_label(local_slot,str(row[4]))
 			if int(row[6])==local_drown_serial:
+				if game.has_method("lan_set_player_contact"):game.lan_set_player_contact(row[12])
 				if game.has_method("lan_set_oxygen") and STORE.valid_number(row[5]): game.lan_set_oxygen(float(row[5]))
 				if game.has_method("lan_set_hunger") and STORE.valid_number(row[7]): game.lan_set_hunger(float(row[7]))
 			continue
@@ -1081,7 +1182,8 @@ func _held_item_kind(id:int) -> int:
 	return kind if kind in STORE.ITEMS and int(inventories.get(id,{}).get(kind,0))>0 else 0
 
 func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,crouching: bool=false,held:int=0,sleeping:Variant=null,wolf_mask:int=0) -> void:
-	var avatar: StaticBody3D
+	if id==multiplayer.get_unique_id():return
+	var avatar:StaticBody3D
 	if not avatars.has(id):
 		avatar=StaticBody3D.new()
 		avatar.collision_layer=2
@@ -1127,6 +1229,10 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
+			avatar.set_meta("contact_suppress_until",Time.get_ticks_msec()+160)
+	avatar.set_meta("contact_last_update",Time.get_ticks_msec())
+	avatar.set_meta("contact_sleeping",sleeping!=null)
+	avatar.collision_layer=2|(PLAYER_BODY_LAYER if sleeping==null and Time.get_ticks_msec()>=int(avatar.get_meta("contact_suppress_until",0)) else 0)
 	if int(avatar.get_meta("wolf_mask",-1))!=wolf_mask:
 		avatar.get_node("PlayerVisual").mesh=_avatar_mesh(slot,wolf_mask)
 		avatar.set_meta("wolf_mask",wolf_mask)
@@ -1165,6 +1271,9 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 func _advance_avatars(dt: float) -> void:
 	for avatar: StaticBody3D in avatars.values():
 		if not is_instance_valid(avatar) or not avatar.has_meta("pose_target"): continue
+		var now:=Time.get_ticks_msec()
+		var physical:=not bool(avatar.get_meta("contact_sleeping",false)) and now-int(avatar.get_meta("contact_last_update",0))<=PLAYER_CONTACT_FRESH_MS and now>=int(avatar.get_meta("contact_suppress_until",0))
+		avatar.collision_layer=2|(PLAYER_BODY_LAYER if physical else 0)
 		var elapsed:=minf(AVATAR_SMOOTH_SECONDS,float(avatar.get_meta("pose_elapsed"))+maxf(dt,0.0))
 		var weight:=elapsed/AVATAR_SMOOTH_SECONDS
 		avatar.global_position=Vector3(avatar.get_meta("pose_start")).lerp(Vector3(avatar.get_meta("pose_target")),weight)
@@ -1345,7 +1454,7 @@ func _send_mining_feedback(id:int,serial:int,status:String,remaining:int=0) -> v
 
 @rpc("authority","call_remote","reliable")
 func _mining_feedback(serial:int,status:String,remaining:int) -> void:
-	if serial!=mining_request_serial or status not in ["begun","early","done","changed","denied","cancelled"]:return
+	if serial!=mining_request_serial or status not in ["begun","early","done","changed","denied","cancelled","chest_no_space"]:return
 	if str(mining_local_feedback.get("status","")) in ["cancelling","cancelled"] and status in ["begun","early"]:return
 	mining_local_feedback={"serial":serial,"status":status,"ready_at":Time.get_ticks_msec()+clampi(remaining,0,6000)}
 
@@ -1472,7 +1581,7 @@ func _mining_finish(id: int,cell: Vector3i,tool: int,serial:int) -> void:
 	if game.block_at(cell)!=old:
 		if tool!=0:_wear_authoritative_tool(id,tool)
 		_send_mining_feedback(id,serial,"done")
-	else:_send_mining_feedback(id,serial,"denied")
+	else:_send_mining_feedback(id,serial,"chest_no_space" if old==30 and _chest_break_plan(cell).is_empty() else "denied")
 
 func _wear_authoritative_tool(id: int,kind: int) -> void:
 	var record: Dictionary=profiles[participants[id]]
@@ -1587,6 +1696,23 @@ func _restore_ground_drops(rows: Array) -> void:
 func _can_spawn_ground(amount: int) -> bool:
 	return amount>0 and ground_item_total+amount<=STORE.MAX_GROUND_ITEMS
 
+func _chest_break_plan(cell:Vector3i)->Dictionary:
+	return CHEST_LAYOUT.break_loot(shared_chests.get(cell,{}),ITEMS,false,STORE.MAX_GROUND_ITEMS-ground_item_total)
+
+func _spawn_chest_spill(cell:Vector3i,rows:Array)->void:
+	var dirty:Array=[]
+	for i in range(rows.size()):
+		var row:Array=rows[i]
+		if next_ground_drop_id>2000000000:next_ground_drop_id=1
+		while ground_drops.has(next_ground_drop_id):next_ground_drop_id+=1
+		var id:=next_ground_drop_id
+		next_ground_drop_id+=1
+		var amount:=int(row[1])
+		ground_drops[id]={"pos":CHEST_LAYOUT.spill_position(cell,i),"kind":int(row[0]),"delay":1.25,"amount":amount,"batches":[[amount,300.0]]}
+		ground_item_total+=amount
+		dirty.append(id)
+	_publish_ground_drops(dirty,[])
+
 func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
 	# Caller checked capacity BEFORE editing the world or spending durability.
 	var dirty: Array=[]
@@ -1682,6 +1808,14 @@ func _ground_rest_y(pos: Vector3) -> float:
 	return -10.8
 
 func _advance_ground_drops(dt: float) -> void:
+	if performance_logger==null or not performance_logger.enabled:
+		_perf__advance_ground_drops(dt)
+		return
+	var started:=Time.get_ticks_usec()
+	_perf__advance_ground_drops(dt)
+	performance_logger.record_work("lan_drops",Time.get_ticks_usec()-started)
+
+func _perf__advance_ground_drops(dt: float) -> void:
 	if not hosting or save_failed or ground_drops.is_empty(): return
 	var dirty: Dictionary={}
 	var removed: Array=[]
@@ -1795,13 +1929,18 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 		_commit_structure_rows([[cell,32,mount]],id,32,-1)
 		return
-	if (placing and kind in [24,27,30,31,37,49,57]) or (not placing and old in ORIENTED and old not in [30,31,32]):
+	if (placing and kind in [24,27,30,31,37,49,57,STORE.BED_LEATHER]) or (not placing and old in ORIENTED and old not in [30,31,32]):
 		_apply_structure_request(id,placing,cell,kind,old,mount)
 		return
 	if placing and kind in ORIENTED: return
+	# Plan the target half only. Other halves and other inventories are not
+	# consulted or modified. No authority mutation before the entire spill fits.
+	var chest_plan:Dictionary={}
 	if not placing and old==30:
-		for p: Vector3i in _chest_cells(cell):
-			if shared_chests.has(p): return
+		chest_plan=_chest_break_plan(cell)
+		if chest_plan.is_empty():
+			if id==1:game.hit_text="Sem espaço no chão para soltar todo o baú. Recolha itens antes."
+			return
 	if not placing and old==31 and FURNACE_QUEUE.has_contents(shared_furnaces.get(cell,{})): return
 	var next:=0
 	var stock_kind:=old
@@ -1821,14 +1960,14 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if not _stock_add(id,stock_kind,delta): return
 	else:
 		if old not in BLOCKS or (old not in ITEMS and old!=75): return
-		if mining_yields(old,mining_tool): materials.append(2 if old in [1,75] else old)
+		if old!=30 and mining_yields(old,mining_tool): materials.append(2 if old in [1,75] else old)
 		if old==6 and not game.changes.has(cell): materials.append_array(game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell))
 		for normal: Vector3i in STORE.TORCH_NORMALS:
 			var adjacent:=cell+normal
 			var turn:=int(orientations.get(adjacent,0))
 			if turn>=4 and turn<=8 and STORE.torch_normal(turn)==normal and game.block_at(adjacent)==32:
 				detached.append(adjacent)
-		var loot_max:=materials.size()+detached.size()+crop_max+(1 if detached_sapling else 0)
+		var loot_max:=materials.size()+detached.size()+crop_max+(1 if detached_sapling else 0)+int(chest_plan.get("total",0))
 		if loot_max>0 and not _can_spawn_ground(loot_max): return
 	# A furnace containing only spent/paid residual heat may be broken. Clear
 	# that credit only after all edit/loot-capacity checks have succeeded.
@@ -1844,6 +1983,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if detached_sapling:
 			_send_sapling(above,-1.0)
 			_spawn_ground_materials(above,[9])
+		if not chest_plan.is_empty():_spawn_chest_spill(cell,chest_plan["rows"])
 		if not materials.is_empty(): _spawn_ground_materials(cell,materials)
 		for torch: Vector3i in detached:
 			_apply_block(torch,0,0,32,0)
@@ -1954,13 +2094,13 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 			if game.has_method("bucket_available_source") and game.bucket_available_source(top): return
 			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top,id) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]: return
 			rows.append([top,33,turn])
-		elif kind==37:
+		elif kind in STORE.BED_ITEMS:
 			var head:=cell+STORE.bed_direction(turn)
 			game.ensure_dynamic_tree(game.sector_at(head))
 			if not _room_for_edits([cell,head]) or game.block_at(head)!=0 or game.crop_growth.has(head) or _occupied(head,id): return
 			if game.has_method("bucket_available_source") and game.bucket_available_source(head): return
 			if game.block_at(cell+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65] or game.block_at(head+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65]: return
-			rows.append([head,38,turn])
+			rows.append([head,STORE.bed_head(kind),turn])
 		elif not _room_for_edits([cell]): return
 		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 		_commit_structure_rows(rows,id,kind,-1)
@@ -1972,13 +2112,13 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 			if not _valid_door(base): return
 			rows.append([base+Vector3i.UP,0,-1])
 			item=24
-		if old in [37,38]:
+		if old in STORE.BED_PARTS:
 			base=_bed_base(cell)
 			if base.y==-999: return
 			rows=[[base,0,-1],[base+STORE.bed_direction(int(orientations[base])),0,-1]]
-			item=37
+			item=STORE.bed_item(old)
 		if not _can_spawn_ground(1): return
-		if item==37: _clear_bed_checkpoints(base)
+		if item in STORE.BED_ITEMS: _clear_bed_checkpoints(base)
 		if old==57: _broadcast_sign(base,"")
 		_commit_structure_rows(rows,id,item,0)
 		_spawn_ground_materials(base,[item])
@@ -1987,11 +2127,12 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 func _bed_base(cell: Vector3i) -> Vector3i:
 	var invalid:=Vector3i(0,-999,0)
 	var kind:int=game.block_at(cell)
-	if kind not in [37,38] or not orientations.has(cell): return invalid
+	if kind not in STORE.BED_PARTS or not orientations.has(cell): return invalid
 	var turn:=int(orientations[cell])
-	var base:=cell if kind==37 else cell-STORE.bed_direction(turn)
+	var item:=STORE.bed_item(kind)
+	var base:=cell if kind in STORE.BED_ITEMS else cell-STORE.bed_direction(turn)
 	var head:=base+STORE.bed_direction(turn)
-	if game.block_at(base)!=37 or game.block_at(head)!=38 or int(orientations.get(base,-1))!=turn or int(orientations.get(head,-1))!=turn: return invalid
+	if game.block_at(base)!=item or game.block_at(head)!=STORE.bed_head(item) or int(orientations.get(base,-1))!=turn or int(orientations.get(head,-1))!=turn: return invalid
 	return base
 
 func bed_spawn_occupied(point: Vector3,peer_id: int) -> bool:
@@ -2282,6 +2423,11 @@ func _apply_chest_view_request(id: int,cell: Vector3i,opened: bool) -> void:
 	var now:=Time.get_ticks_msec()
 	if now-int(chest_view_actions.get(id,-1000))<150: return
 	chest_view_actions[id]=now
+	# Explicitly reopening the surviving half establishes a new view.
+	var blocked:Array=chest_break_invalidated.get(id,[])
+	for p:Vector3i in _chest_cells(cell):blocked.erase(p)
+	if blocked.is_empty():chest_break_invalidated.erase(id)
+	else:chest_break_invalidated[id]=blocked
 	_set_chest_viewer(id,_chest_cells(cell)[0],true)
 
 func _set_chest_viewer(id: int,cell: Vector3i,opened: bool) -> void:
@@ -2322,6 +2468,7 @@ func _chest_request(cell:Vector3i,kind:int,deposit:bool,amount:int,source:Vector
 func _apply_chest_transfer(id:int,cell:Vector3i,kind:int,deposit:bool,amount:int,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1,bag_source:int=-1,bag_target:int=-1)->void:
 	if not participants.has(id) or not inventories.has(id) or save_failed or session_ending or not _chest_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or kind in STORE.TOOL_IDS or amount<1 or amount>STORE.CHEST_STACK:return
 	if hotbar_source<0 or hotbar_source>6 or target_slot<-1 or source_slot<-1:return
+	if cell in chest_break_invalidated.get(id,[]):return
 	var group:=_chest_cells(cell)
 	if deposit:
 		for p:Vector3i in group:
@@ -2411,6 +2558,7 @@ func _chest_reposition_request(cell:Vector3i,source:Vector3i,source_slot:int,tar
 
 func _apply_chest_reposition(id:int,cell:Vector3i,source:Vector3i,source_slot:int,target:Vector3i,target_slot:int,kind:int,amount:int)->bool:
 	if not participants.has(id) or save_failed or session_ending or game.block_at(cell)!=30 or not _chest_reach(id,cell) or not _rate_limit(id) or kind not in ITEMS or kind in STORE.TOOL_IDS:return false
+	if cell in chest_break_invalidated.get(id,[]):return false
 	var group:=_chest_cells(cell)
 	if source not in group or target not in group:return false
 	var change:=CHEST_LAYOUT.reposition(_chest_slots_at(source),source_slot,_chest_slots_at(target),target_slot,source==target,kind,amount)
@@ -2708,8 +2856,17 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 	var old_chest_pair:=STORE.chest_pair(cell,game.block_at,orientations) if old==30 else cell
 	if kind==0 and old==30:
 		if hosting:
-			for viewer: int in chest_viewers.keys():
-				if chest_viewers[viewer] in _chest_cells(cell): _set_chest_viewer(viewer,cell,false)
+			var old_group:=_chest_cells(cell)
+			for viewer:int in chest_viewers.keys():
+				if chest_viewers[viewer] not in old_group:continue
+				var blocked:Array=chest_break_invalidated.get(viewer,[])
+				for p:Vector3i in old_group:
+					if p not in blocked:blocked.append(p)
+				chest_break_invalidated[viewer]=blocked
+				_set_chest_viewer(viewer,cell,false)
+		if game.has_method("lan_close_broken_chest"):game.lan_close_broken_chest(cell,old_chest_pair)
+		shared_chests.erase(cell)
+		shared_chest_slots.erase(cell)
 		_set_turn(cell,-1)
 	if kind==0 and old in [31,32]: _set_turn(cell,-1)
 	if kind!=0 and game.has_method("lan_displace_water_source"): game.lan_displace_water_source(cell)
@@ -2751,7 +2908,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,76): return Vector2i.ZERO
+		if not STORE.whole(kind,0,STORE.BED_LEATHER): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -2780,7 +2937,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 		for material: int in [65,66,6]:
 			for row in range(2):
 				var off:=row*3
-				if cells.slice(off,off+6)==[material,material,material,10,10,10]: return Vector2i(37,1)
+				if cells.slice(off,off+6)==[material,material,material,10,10,10]: return Vector2i(STORE.BED_LEATHER if material==66 else STORE.BED_HAY,1)
 	if n==9 and filled==6 and planks==6:
 		for col in range(2):
 			if cells[col]==10 and cells[col+1]==10 and cells[col+3]==10 and cells[col+4]==10 and cells[col+6]==10 and cells[col+7]==10: return Vector2i(24,1)

@@ -60,8 +60,8 @@ func run()->void:
 		game.change_stock(10,3)
 		game.set_inventory(true,true)
 		game.craft_cells.assign([66,66,66,10,10,10,0,0,0])
-		check(game.craft_grid_result()==Vector2i(37,1),"leather bed preview")
-		check(game.craft_recipe(37) and game.stock(66)==0 and game.stock(37)==1,"bed consumes three skins")
+		check(game.craft_grid_result()==Vector2i(77,1),"leather bed preview")
+		check(game.craft_recipe(77) and game.stock(66)==0 and game.stock(77)==1,"bed consumes three skins")
 		game.change_stock(66,1);game.assign_slot(1,66);game.set_inventory(false)
 		check(game.save_lab(),"solo save")
 		game.change_stock(66,-1);game.load_lab(true)
@@ -83,7 +83,7 @@ func run()->void:
 		if not check(await until(func():return lan.ready_for_play and lan.participants.size()==2),"actual peer ready"):quit(1);return
 		var id:int=lan.participants.keys().filter(func(x):return x!=1)[0]
 		if resume:
-			check(int(lan.inventories[id].get(37,0))==1 and int(lan.inventories[id].get(66,0))==1,"reopened guest bed and hide")
+			check(int(lan.inventories[id].get(77,0))==1 and int(lan.inventories[id].get(66,0))==1,"reopened guest bed and hide")
 			check(lan.ground_drops.values().any(func(row):return int(row["kind"])==66),"uncollected hide restored")
 			await create_timer(2).timeout
 			print("RABBIT HIDE RESTART HOST errors=",errors);quit(0 if errors==0 else 1);return
@@ -96,7 +96,7 @@ func run()->void:
 			check(not game.mob_manager.creatures.has(int(body.get_meta("creature_id",-1))) if is_instance_valid(body) else true,"authority creature removed")
 			if i==2:
 				mark("craft")
-				check(await until(func():return int(lan.inventories[id].get(37,0))==1 and int(lan.inventories[id].get(66,0))==0),"actual guest craft consumes hide")
+				check(await until(func():return int(lan.inventories[id].get(77,0))==1 and int(lan.inventories[id].get(66,0))==0),"actual guest craft consumes hide")
 		# Separate physical uncollected hide and an intact guest item survive restart.
 		check(lan.spawn_rabbit_hide(Vector3i(80,18,80)),"host uncollected hide")
 		check(lan.save_now(),"authority save")
@@ -104,7 +104,7 @@ func run()->void:
 	else:
 		check(await until(func():return lan.ready_for_play),"guest ready")
 		if resume:
-			check(game.stock(37)==1 and game.stock(66)==1,"guest restored stock")
+			check(game.stock(77)==1 and game.stock(66)==1,"guest restored stock")
 			print("RABBIT HIDE RESTART GUEST errors=",errors);quit(0 if errors==0 else 1);return
 		game.player.position=FIGHT;game.ensure_near(FIGHT);await create_timer(.4).timeout
 		for i in range(4):
@@ -121,6 +121,6 @@ func run()->void:
 			if i==2:
 				check(await until(func():return seen("craft")),"craft stage")
 				lan.request_craft([66,66,66,10,10,10,0,0,0],1)
-				check(await until(func():return game.stock(37)==1 and game.stock(66)==0),"guest crafted bed")
+				check(await until(func():return game.stock(77)==1 and game.stock(66)==0),"guest crafted bed")
 		check(await until(func():return seen("done")),"host saved")
 	print("RABBIT HIDE LAN ",("HOST" if host else "GUEST")," errors=",errors);quit(0 if errors==0 else 1)

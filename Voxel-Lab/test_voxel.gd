@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.94" or game.get_window().title!="Reino Goblin 0.1.94" or menu_title.text!="Reino Goblin 0.1.94" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.94") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.95" or game.get_window().title!="Reino Goblin 0.1.95" or menu_title.text!="Reino Goblin 0.1.95" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.95") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -358,7 +358,7 @@ func _run() -> void:
 		return
 	var tex: ImageTexture = game.call("make_texture")
 	var img := tex.get_image()
-	if img.get_width()!=448 or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
+	if img.get_width()!=game.ATLAS_WIDTH or img.get_height()!=32 or img.get_pixel(128+8,15)!=img.get_pixel(32+8,15):
 		printerr("VOXEL FAIL: high contrast grass cap")
 		quit(1)
 		return
@@ -1026,7 +1026,7 @@ func _run() -> void:
 		quit(1)
 		return
 	game.set("stone_count",10)
-	if int(game.call("chest_transfer",storage_cell,3,true,7))!=7 or int(game.get("stone_count"))!=3 or int(game.call("dig_block",storage_cell))!=0 or int(game.call("chest_transfer",storage_cell,3,false,7))!=7 or int(game.get("stone_count"))!=10:
+	if int(game.call("chest_transfer",storage_cell,3,true,7))!=7 or int(game.get("stone_count"))!=3 or int(game.call("chest_transfer",storage_cell,3,false,7))!=7 or int(game.get("stone_count"))!=10:
 		printerr("VOXEL FAIL: chest stores and retrieves without destruction")
 		quit(1)
 		return
@@ -1492,7 +1492,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=66:
+	if visual_kinds.size()!=67:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1524,7 +1524,7 @@ func _run() -> void:
 			printerr("VOXEL FAIL: ground alignment for item ",kind)
 			quit(1)
 			return
-		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56,63,64,66,67]:
+		if kind in [8,12,13,14,16,32,36,37,43,44,45,54,55,56,63,64,66,67,77]:
 			var arrays:=visual.mesh.surface_get_arrays(0)
 			var colors: PackedColorArray=arrays[Mesh.ARRAY_COLOR]
 			var distinct: Dictionary={}
@@ -1540,7 +1540,7 @@ func _run() -> void:
 		var uv: PackedVector2Array=arrays[Mesh.ARRAY_TEX_UV]
 		var normals: PackedVector3Array=arrays[Mesh.ARRAY_NORMAL]
 		for i in range(uv.size()):
-			var actual:=floori(uv[i].x*448.0/32.0)
+			var actual:=floori(uv[i].x*float(game.ATLAS_WIDTH)/32.0)
 			var expected: int=int(game.call("voxel_texture_kind",kind,Vector3i(normals[i])))-1
 			if actual!=expected:
 				printerr("VOXEL FAIL: atlas UV mapping for dropped item ",kind)

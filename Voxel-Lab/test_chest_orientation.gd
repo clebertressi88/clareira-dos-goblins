@@ -79,9 +79,9 @@ func run() -> void:
 			game.set_inventory(false)
 			await create_timer(.35).timeout
 			if not check(not game.chest_lids.has(cells[3]),"guest local lid closes"): return
-			lan.request_block(false,cells[3],0)
-			await create_timer(.3).timeout
-			if not check(game.block_at(cells[3])==game.CHEST,"nonempty chest preserved"): return
+			# Preserve this particular chest for the orientation/save restart test.
+			# Filled-chest removal and ground conservation use the spill audit.
+			if not check(game.block_at(cells[3])==game.CHEST and game.chest_contents.get(cells[3],{}).get(game.WOOD,[0,[]])[0]==2,"nonempty chest contents persist when closed"): return
 		if not check(await wait_for(func(): return game.chest_contents.get(cells[3],{}).get(game.WOOD,[0,[]])[0]==2),"LAN synchronized chest stock"): return
 	else:
 		if not check(game.chest_contents.get(cells[3],{}).get(game.WOOD,[0,[]])[0]==2,"LAN persisted chest contents"): return

@@ -10,6 +10,44 @@ const DURABLE_IDS:=[12,13,14,16,17,18,19,20,21,22,23,50,51,52,53,54,55,63,64,68,
 static func stack_limit(kind:int)->int:return 1 if kind in DURABLE_IDS else STACK
 static func numeric_whole(v:Variant,lo:int,hi:int)->bool:
 	return (v is int or v is float) and is_finite(float(v)) and float(v)==floorf(float(v)) and int(v)>=lo and int(v)<=hi
+# Plan the entire physical spill without altering the chest, its layout, or
+# the player inventory. The aggregate is authoritative even for legacy overflow.
+static func break_loot(items:Dictionary,allowed:Array,allow_durable:bool,available:int)->Dictionary:
+	var total:=1 # the chest itself
+	if available<1:return {}
+	for key in items:
+		var kind:=int(key)
+		if kind not in allowed:return {}
+		var value:Variant=items[key]
+		var n:Variant=value[0] if value is Array and value.size()==2 else value
+		if not numeric_whole(n,1,available):return {}
+		total+=int(n)
+		if total>available:return {}
+		if kind in DURABLE_IDS:
+			if not allow_durable or not value is Array or value.size()!=2 or not value[1] is Array or value[1].size()!=int(n):return {}
+			for wear in value[1]:
+				if not numeric_whole(wear,1,10000):return {}
+	# One physical item record for each durable instance; count-only stacks
+	# of ordinary supplies, including any other chests stored inside.
+	var rows:Array=[[30,1,0]]
+	var keys:Array=items.keys();keys.sort()
+	for key in keys:
+		var kind:=int(key)
+		var value:Variant=items[key]
+		var n:=int(value[0] if value is Array else value)
+		if kind in DURABLE_IDS:
+			for wear in value[1]:rows.append([kind,1,int(wear)])
+		else:
+			for off in range(0,n,STACK):rows.append([kind,mini(STACK,n-off),0])
+	return {"total":total,"rows":rows}
+
+# Bounded scatter within the broken cell, never into an adjacent solid block.
+static func spill_position(cell:Vector3i,index:int)->Vector3:
+	if index==0:return Vector3(cell)+Vector3(.5,.65,.5)
+	var angle:=float(index)*2.39996323
+	var radius:=.14+.19*float(posmod(index,7))/6.0
+	return Vector3(cell)+Vector3(.5+cos(angle)*radius,.65,.5+sin(angle)*radius)
+
 static func occupied(rows:Array)->int:
 	var used:=0
 	for row in rows:

@@ -37,12 +37,12 @@ func seam_faces(mesh:ArrayMesh,p:Vector3i,q:Vector3i)->int:
 			if absf((pt.x if xaxis else pt.z)-seam)>.002 or absf(normal.x if xaxis else normal.z)<.9:on=false
 		if on:count+=1
 	return count
-func latch_vertices(mesh:ArrayMesh)->int:
+func latch_vertices(mesh:ArrayMesh,atlas_width:float)->int:
 	var arr:=mesh.surface_get_arrays(0)
 	var uvs:PackedVector2Array=arr[Mesh.ARRAY_TEX_UV]
 	var count:=0
 	for uv:Vector2 in uvs:
-		if uv.x>=96.0/448.0 and uv.x<128.0/448.0:count+=1
+		if uv.x>=96.0/atlas_width and uv.x<128.0/atlas_width:count+=1
 	return count
 func lid_mesh(g:Node,cell:Vector3i)->ArrayMesh:
 	var entry:Dictionary=g.chest_lids[g._chest_visual_anchor(cell)]
@@ -75,7 +75,7 @@ func run()->void:
 		var closed:=build_pair_mesh(g,p,q,turn,false)
 		var opened:=build_pair_mesh(g,p,q,turn,true)
 		check(seam_faces(closed,p,q)==0 and seam_faces(opened,p,q)==0,"no solid seam or internal divider turn "+str(turn))
-		check(latch_vertices(closed)==36,"exactly one latch turn "+str(turn))
+		check(latch_vertices(closed,float(g.ATLAS_WIDTH))==36,"exactly one latch turn "+str(turn))
 		var bounds:=closed.get_aabb()
 		check(absf((bounds.size.x if turn%2==0 else bounds.size.z)-1.90)<.02,"continuous paired width turn "+str(turn))
 		g.changes.erase(p);g.changes.erase(q);g.structure_orientation.erase(p);g.structure_orientation.erase(q)
@@ -89,7 +89,7 @@ func run()->void:
 	g.open_storage(b,30)
 	await create_timer(.4).timeout
 	check(g.chest_lids.size()==1 and g.chest_lids[a]["cells"]==[a,b],"one animated hinge for both chest halves")
-	check(absf(lid_mesh(g,a).get_aabb().size.x-1.90)<.02 and latch_vertices(lid_mesh(g,a))==36,"one long animated lid with one latch")
+	check(absf(lid_mesh(g,a).get_aabb().size.x-1.90)<.02 and latch_vertices(lid_mesh(g,a),float(g.ATLAS_WIDTH))==36,"one long animated lid with one latch")
 	check(float(g.chest_lids[a]["hinge"].rotation.x)>1.0,"long lid visibly opened")
 	var inside_ray:=PhysicsRayQueryParameters3D.create(Vector3(a)+Vector3(.5,.35,.5),Vector3(b)+Vector3(.5,.35,.5),1,[g.player.get_rid()])
 	check(g.get_world_3d().direct_space_state.intersect_ray(inside_ray).is_empty(),"real collision cavity has no middle wall")
@@ -122,7 +122,7 @@ func run()->void:
 	j.game.open_storage(b,30)
 	await create_timer(.6).timeout
 	check(h.game.open_chest_cells.has(a) and j.game.open_chest_cells.has(b) and h.game.chest_lids.size()==1 and j.game.chest_lids.size()==1,"guest opens one synchronized hinge on host and guest")
-	check(lid_mesh(j.game,a).get_aabb().size.x>1.89 and latch_vertices(lid_mesh(j.game,a))==36,"guest long lid and central latch")
+	check(lid_mesh(j.game,a).get_aabb().size.x>1.89 and latch_vertices(lid_mesh(j.game,a),float(j.game.ATLAS_WIDTH))==36,"guest long lid and central latch")
 	j.game.set_inventory(false)
 	await create_timer(.6).timeout
 	check(h.game.chest_lids.is_empty() and j.game.chest_lids.is_empty(),"guest close synchronized")

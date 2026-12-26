@@ -355,15 +355,22 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Picareta F." if item==72 else NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
-	elif item==37 and amount>0:
+	elif item in [37,77] and amount>0:
 		var p:=center+Vector2(0,-3)
+		var leather:=item==77
 		draw_rect(Rect2(p+Vector2(-21,3),Vector2(42,9)),Color("#9b693f"))
-		draw_rect(Rect2(p+Vector2(-19,-10),Vector2(38,15)),Color("#b84953"))
-		draw_rect(Rect2(p+Vector2(8,-10),Vector2(11,12)),Color("#efdfcb"))
+		draw_rect(Rect2(p+Vector2(-19,-10),Vector2(38,15)),Color("#b49a86") if leather else Color("#d4ad55"))
+		if leather:
+			draw_rect(Rect2(p+Vector2(-17,-8),Vector2(24,11)),Color("#d0b59c"))
+			for x:float in [-12.0,-5.0,2.0]:draw_line(p+Vector2(x,-6),p+Vector2(x+2,-5),Color("#a48a74"),1.0)
+		else:
+			for x:float in [-15.0,-11.0,-7.0,-3.0,1.0,5.0]:draw_line(p+Vector2(x,-9),p+Vector2(x+2,4),Color("#b78b3e"),1.0)
+			for x:float in [-10.0,2.0]:draw_rect(Rect2(p+Vector2(x,-10),Vector2(2,15)),Color("#805a33"))
+		draw_rect(Rect2(p+Vector2(8,-10),Vector2(11,12)),Color("#efdfcb") if leather else Color("#ead6a6"))
 		draw_rect(Rect2(p+Vector2(-19,11),Vector2(5,7)),Color("#69492b"))
 		draw_rect(Rect2(p+Vector2(14,11),Vector2(5,7)),Color("#69492b"))
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		if show_name: draw_string(font,center+Vector2(-38,54),"Cama",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
+		if show_name: draw_string(font,center+Vector2(-38,54),"Cama couro" if leather else "Cama feno",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==36 and amount>0:
 		var p:=center+Vector2(0,-1)
 		draw_colored_polygon(PackedVector2Array([p+Vector2(-19,8),p+Vector2(-14,-14),p+Vector2(3,-21),p+Vector2(19,-9),p+Vector2(16,15),p+Vector2(-5,20)]),Color("#393633"))

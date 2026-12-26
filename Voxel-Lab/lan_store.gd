@@ -18,8 +18,14 @@ const MAX_STOCK := 1000000
 const MAX_GROUND_ITEMS := 4096
 const GROUND_STACK := 64
 const GROUND_MAGNET_RADIUS := 1.35
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65,75]
-const ORIENTED := [24,25,27,28,30,31,32,33,34,37,38,49,57]
+const BED_HAY := 37
+const BED_HAY_HEAD := 38
+const BED_LEATHER := 77
+const BED_LEATHER_HEAD := 78
+const BED_ITEMS := [BED_HAY,BED_LEATHER]
+const BED_PARTS := [BED_HAY,BED_HAY_HEAD,BED_LEATHER,BED_LEATHER_HEAD]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65,75,77,78]
+const ORIENTED := [24,25,27,28,30,31,32,33,34,37,38,49,57,77,78]
 const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const MINING_TOOL_IDS := [17,18,19,20,21,22,72,76]
@@ -33,7 +39,7 @@ static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -721,6 +727,12 @@ static func tools_from_rows(rows: Array) -> Dictionary:
 		tools[int(row[0])]=uses
 	return tools
 
+static func bed_item(kind:int)->int:
+	return BED_LEATHER if kind in [BED_LEATHER,BED_LEATHER_HEAD] else BED_HAY
+
+static func bed_head(item:int)->int:
+	return BED_LEATHER_HEAD if item==BED_LEATHER else BED_HAY_HEAD
+
 static func bed_direction(turn: int) -> Vector3i:
 	return [Vector3i.BACK,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.LEFT][posmod(turn,4)]
 
@@ -742,12 +754,12 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,0,76) or (int(slot)!=0 and int(slot) not in ITEMS): return false
+		if not whole(slot,0,BED_LEATHER) or (int(slot)!=0 and int(slot) not in ITEMS): return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,76) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,BED_LEATHER) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	if record.has("hotbar_amounts") and not hotbar_counts_valid(inventory_from_rows(rows),slots,record["hotbar_amounts"]):return false
@@ -811,7 +823,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 	if not edits is Array or edits.size()>MAX_EDITS or not crops is Array or crops.size()>MAX_CROPS or not profiles is Dictionary or profiles.size()>MAX_PROFILES or not profiles.has("host"): return false
 	var seen: Dictionary={}
 	for row in edits:
-		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,75): return false
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,BED_LEATHER_HEAD): return false
 		if int(row[3])!=0 and int(row[3]) not in BLOCKS: return false
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
@@ -844,9 +856,11 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 			var other:=cell+Vector3i.UP if kind in [24,25] else cell+Vector3i.DOWN
 			var other_kind:=kind+9 if kind in [24,25] else kind-9
 			if int(seen.get(other,0))!=other_kind or not turns.has(other) or turns[cell]!=turns[other]: return false
-		if kind in [37,38]:
-			var other:=cell+bed_direction(int(turns[cell]))*(1 if kind==37 else -1)
-			if int(seen.get(other,0))!=(38 if kind==37 else 37) or not turns.has(other) or turns[cell]!=turns[other]: return false
+		if kind in BED_PARTS:
+			var item:=bed_item(kind)
+			var foot:=kind in BED_ITEMS
+			var other:=cell+bed_direction(int(turns[cell]))*(1 if foot else -1)
+			if int(seen.get(other,0))!=(bed_head(item) if foot else item) or not turns.has(other) or turns[cell]!=turns[other]: return false
 	var chest_rows: Variant=data.get("chests",[])
 	if not chest_rows is Array or chest_rows.size()>MAX_CHESTS: return false
 	var chest_seen: Dictionary={}
@@ -859,7 +873,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		var kinds: Dictionary={}
 		var occupied:=0
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,76) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,BED_LEATHER) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 			occupied+=ceili(float(item[1])/CHEST_STACK)
@@ -911,7 +925,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		drop_ids[id]=true
 		if not valid_number(row[1]) or not valid_number(row[2]) or not valid_number(row[3]): return false
 		if absf(float(row[1]))>=100000.0 or absf(float(row[3]))>=100000.0 or float(row[2])< -12.0 or float(row[2])>26.0: return false
-		if not whole(row[4],1,76) or int(row[4]) not in ITEMS: return false
+		if not whole(row[4],1,BED_LEATHER) or int(row[4]) not in ITEMS: return false
 		var durable:=int(row[4]) in TOOL_IDS
 		if durable:
 			if row.size()!=8 or not whole(row[7],1,tool_max(int(row[4]))): return false

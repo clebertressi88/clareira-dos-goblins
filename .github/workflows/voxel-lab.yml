@@ -137,11 +137,11 @@ jobs:
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
           if ($test -notmatch 'SIGN VISUAL OK' -or $test -notmatch 'ROOF VISUAL OK' -or $test -notmatch 'GLASS VISUAL OK' -or $test -notmatch 'BUILD VISUAL OK' -or $test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
-          if ($craftAudit -notmatch 'CRAFT AUDIT: 63 recipe cases, 66 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
+          if ($craftAudit -notmatch 'CRAFT AUDIT: 63 recipe cases, 67 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $inventoryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_tools.gd' (Join-Path $testRoot 'inventory-ui')
           if ($inventoryAudit -notmatch 'INVENTORY AUDIT:.*0 errors') { throw 'Auditoria de inventario falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
-          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 66 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
+          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 67 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_clothing.gd' (Join-Path $testRoot 'test_wolf_clothing')
           if ($extra -notmatch 'WOLF TEST ERRORS 0') { throw 'Falhou: test_wolf_clothing.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_iron_pickaxe.gd' (Join-Path $testRoot 'test_iron_pickaxe')
@@ -843,6 +843,16 @@ jobs:
           if ($chestVisual -notmatch 'CHEST VISUAL TEST ERRORS 0') { throw 'Visual unificado, tampa e sincronizacao do bau duplo falharam.' }
           $bagPhysical = Run-Godot '--headless --path Voxel-Lab --script res://test_bag_physical.gd' (Join-Path $testRoot 'bag-physical')
           if ($bagPhysical -notmatch 'BAG PHYSICAL errors=0') { throw 'Mochila fisica, hotbar, estações e persistencia LAN falharam.' }
+          $playerContact = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_player_contact.gd' (Join-Path $testRoot 'test-lan-player-contact')
+          if ($playerContact -notmatch 'CONTACT TEST ERRORS 0') { throw 'Contato entre jogadores e separacao LAN falhou.' }
+          $playerStep = Run-Godot '--headless --path Voxel-Lab --script res://test_player_auto_step.gd' (Join-Path $testRoot 'test-player-auto-step')
+          if ($playerStep -notmatch 'STEP TEST ERRORS 0') { throw 'Subida automatica de meios blocos falhou.' }
+          $bedVariants = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_variants.gd' (Join-Path $testRoot 'test-bed-variants')
+          if ($bedVariants -notmatch 'BED VARIANTS errors=0') { throw 'Camas feno e couro falhou.' }
+          $perfLog = Run-Godot '--headless --path Voxel-Lab --script res://test_performance_log.gd' (Join-Path $testRoot 'test-performance-log')
+          if ($perfLog -notmatch 'PERFORMANCE LOG TEST errors=0') { throw 'Diagnostico de desempenho opt-in falhou.' }
+          $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
+          if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null

@@ -45,7 +45,17 @@ func run()->void:
 		await process_frame
 		check(game.chest_item_buttons.size()==56,"56 visual slots")
 		check(game.open_chest_cells.has(a) and game.open_chest_cells.has(b),"both lids open")
-		check(game.dig_structure(a,30)==0 and game.dig_structure(b,30)==0,"occupied pair cannot break")
+		# A ground-capacity refusal must preserve both full halves, then normal
+		# withdrawals remain possible. The separate spill audit tests successful break.
+		var cap_ids:Array[int]=[]
+		for i in range(64):
+			var id:int=game.next_apple_id
+			game.drop_item(Vector3i(100,20,100),3)
+			game.drop_amounts[id]=64
+			game.drop_batches[id]=[[64,300.0]]
+			cap_ids.append(id)
+		check(game.dig_structure(a,30)==0 and game.dig_structure(b,30)==0 and total()==3584,"ground full protects both halves")
+		for id in cap_ids:game.remove_drop(id)
 		var room:int=game.inventory_room(5)
 		for i in range(ceili(float(room)/64.0)):
 			check(game.chest_transfer(b,5,false,64)>0,"withdraw from either half")
@@ -107,8 +117,11 @@ func run()->void:
 		lan.request_chest_transfer(a,5,true,1)
 		await create_timer(.15).timeout
 		check(total()==3584 and game.stock(5)==1,"LAN cap exact")
+		var saved_ground:int=lan.ground_item_total
+		lan.ground_item_total=STORE.MAX_GROUND_ITEMS
 		lan._apply_request(1,false,a,0)
-		check(game.block_at(a)==30,"filled pair cannot break")
+		check(game.block_at(a)==30 and total()==3584,"filled pair stays intact if ground is at capacity")
+		lan.ground_item_total=saved_ground
 		# Drain with one authoritative request per stack, then place 71 and race a 64 stack.
 		var room:int=game.inventory_room(5)
 		for i in range(ceili(float(room)/64.0)):
