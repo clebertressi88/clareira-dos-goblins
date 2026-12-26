@@ -47,7 +47,7 @@ func run() -> void:
 	l._snapshot([[cell,3,-1]])
 	l._snapshot_end(false,{},0.0)
 	if not check(g.changes.is_empty() and not l.ready_for_play and g.generation==0,"no snapshot edits or ready before descriptor"): return
-	l._snapshot_begin(12,world_id,TEST_SEED)
+	l._snapshot_begin(13,world_id,TEST_SEED)
 	l._snapshot_begin(2,world_id)
 	l._snapshot([[cell,3,-1]])
 	if not check(l.terrain_descriptor_rejected and not l.terrain_descriptor_received and g.generation==0 and g.changes.is_empty(),"unknown generation rejected; cannot relock same session"): return
@@ -134,11 +134,27 @@ func run() -> void:
 	l=inferno[0];g=inferno[1]
 	l._snapshot_begin(11,world_id,TEST_SEED)
 	if not check(l.terrain_descriptor_received and g.generation==11 and g.seed==TEST_SEED,"Inferno valid seed locks"):return
+	# Profile 12 now valid; bad seed still fails closed and cannot relock.
+	for bad_seed:int in [0,-1,SEEDS.MAX_SEED+1]:
+		var dry_bad:=new_receiver()
+		l=dry_bad[0];g=dry_bad[1]
+		l._snapshot_begin(12,world_id,bad_seed)
+		l._snapshot_begin(12,world_id,TEST_SEED)
+		l._snapshot([[cell,3,-1]])
+		if not check(l.terrain_descriptor_rejected and not l.terrain_descriptor_received and g.prepared==0 and g.changes.is_empty(),"Inferno dry invalid seed rejected; no relock"):return
+	var dry:=new_receiver()
+	l=dry[0];g=dry[1]
+	l._snapshot_begin(12,world_id,TEST_SEED)
+	l._snapshot([[cell,3,-1]])
+	if not check(l.terrain_descriptor_received and g.generation==12 and g.seed==TEST_SEED and g.prepared==1 and g.changes.get(cell)==3,"Inferno dry valid descriptor locks"):return
+	l._snapshot_begin(11,world_id,TEST_SEED)
+	l._snapshot([[cell,5,-1]])
+	if not check(l.terrain_descriptor_rejected and g.generation==12 and g.prepared==1 and g.changes.get(cell)==3,"Inferno dry duplicate cannot switch to legacy"):return
 	# Discovery labels are only hints; unknown generation advertisements are ignored.
 	var discovery:=DISCOVERY.new()
 	root.add_child(discovery)
 	var info: Dictionary={"app":DISCOVERY.MARKER,"protocol":DISCOVERY.PROTOCOL,"port":DISCOVERY.GAME_PORT,"address":"192.168.1.10","pvp":false,"players":1,"capacity":8}
-	info["terrain_generation"]=12
+	info["terrain_generation"]=13
 	if not check(not discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",1),"unknown broadcast generation ignored"): return
 	info["terrain_generation"]=5
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==5,"unified generation discovery hint is valid"):return
@@ -156,6 +172,9 @@ func run() -> void:
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==10,"species generation advertised"):return
 	info["terrain_generation"]=11
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==11,"Inferno advertised as separate profile"):return
+	# New generation is a valid discovery hint; unknown/fractional remain rejected.
+	info["terrain_generation"]=12
+	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==12,"Inferno dry advertised as separate profile"):return
 	info["terrain_generation"]=2
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==2,"valid discovery label propagated"): return
 	info.erase("terrain_generation")
