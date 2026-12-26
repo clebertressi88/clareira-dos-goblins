@@ -113,6 +113,8 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	# remain compatible, but a malformed new head cannot mint another bed.
 	var bed_edits:Dictionary={}
 	var bed_turns:Dictionary={}
+	var doors:Dictionary={}
+	var door_turns:Dictionary={}
 	var roofs:Dictionary={}
 	var roof_turns:Dictionary={}
 	var edit_occurrences:Dictionary={}
@@ -120,6 +122,9 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		edit_occurrences[cell]=int(edit_occurrences.get(cell,0))+1
 		if int(row[3])==LAN_STORE.ROOF:roofs[cell]=true
+		if int(row[3]) in LAN_STORE.WINDOW_DOOR_PARTS:
+			if doors.has(cell):return false
+			doors[cell]=int(row[3])
 		if int(row[3]) in [LAN_STORE.BED_LEATHER,LAN_STORE.BED_LEATHER_HEAD]:
 			if bed_edits.has(cell):return false
 			bed_edits[cell]=int(row[3])
@@ -129,6 +134,18 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			if roofs.has(cell):
 				if roof_turns.has(cell) or not whole(row[3],0,7) or int(edit_occurrences[cell])!=1:return false
 				roof_turns[cell]=true
+	if not doors.is_empty():
+		for row:Array in data.get("structure_orientation",[]):
+			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if doors.has(cell):
+				if door_turns.has(cell) or not whole(row[3],0,3):return false
+				door_turns[cell]=int(row[3])
+		for cell:Vector3i in doors:
+			if int(edit_occurrences[cell])!=1 or not door_turns.has(cell):return false
+			var kind:=int(doors[cell])
+			var foot:=kind in LAN_STORE.DOOR_BASES
+			var other:=cell+(Vector3i.UP if foot else Vector3i.DOWN)
+			if int(doors.get(other,0))!=(LAN_STORE.door_top(kind) if foot else LAN_STORE.door_base_kind(kind)) or int(door_turns.get(other,-1))!=int(door_turns[cell]):return false
 	if not bed_edits.is_empty():
 		for row:Array in data.get("structure_orientation",[]):
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
