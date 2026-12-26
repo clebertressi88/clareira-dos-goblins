@@ -1,4 +1,5 @@
 extends RefCounted
+const SPECIES=preload("res://wood_species.gd")
 const RABBIT_SAVE=preload("res://rabbit_save.gd")
 const TUFTS=preload("res://grass_tufts.gd")
 const WOLF=preload("res://wolf_clothing.gd")
@@ -32,31 +33,31 @@ const WINDOW_DOOR_OPEN:=80
 const WINDOW_DOOR_TOP:=81
 const WINDOW_DOOR_TOP_OPEN:=82
 const RABBIT_RUG:=83
-const RUG_SUPPORT:=[1,2,3,4,5,10,15,40,41,46,47,65]
+const RUG_SUPPORT:=[1,2,3,4,5,10,15,40,41,46,47,65]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS
 const RUG_PATTERN:=[66,66,0,0,0,0,0,0,0]
-const MAX_ITEM_KIND:=RABBIT_RUG
-const MAX_BLOCK_KIND:=RABBIT_RUG
-const DOOR_ITEMS:=[24,WINDOW_DOOR]
-const DOOR_BASES:=[24,25,WINDOW_DOOR,WINDOW_DOOR_OPEN]
-const DOOR_TOPS:=[33,34,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]
+const MAX_ITEM_KIND:=99
+const MAX_BLOCK_KIND:=99
+const DOOR_ITEMS:=[24,WINDOW_DOOR]+SPECIES.EXTRA_DOORS
+const DOOR_BASES:=[24,25,WINDOW_DOOR,WINDOW_DOOR_OPEN]+SPECIES.EXTRA_DOOR_BASES
+const DOOR_TOPS:=[33,34,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]+SPECIES.EXTRA_DOOR_TOPS
 const DOOR_PARTS:=DOOR_BASES+DOOR_TOPS
-const DOOR_OPEN_PARTS:=[25,34,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN]
+const DOOR_OPEN_PARTS:=[25,34,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN]+SPECIES.EXTRA_DOOR_OPEN
 const WINDOW_DOOR_PARTS:=[WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]
 const WINDOW_DOOR_PATTERNS:=[[47,47,0,10,10,0,10,10,0],[0,47,47,0,10,10,0,10,10]]
 
 static func door_item(kind:int)->int:
-	return WINDOW_DOOR if kind in WINDOW_DOOR_PARTS else 24
+	return WINDOW_DOOR if kind in WINDOW_DOOR_PARTS else SPECIES.normal_door_item(kind)
 
 static func door_top(base:int)->int:
-	return base+2 if base in [WINDOW_DOOR,WINDOW_DOOR_OPEN] else base+9
+	return base+2 if base in [WINDOW_DOOR,WINDOW_DOOR_OPEN]+SPECIES.EXTRA_DOOR_BASES else base+9
 
 static func door_base_kind(top:int)->int:
-	return top-2 if top in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN] else top-9
+	return top-2 if top in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]+SPECIES.EXTRA_DOOR_TOPS else top-9
 const BED_ITEMS := [BED_HAY,BED_LEATHER]
 const BED_PARTS := [BED_HAY,BED_HAY_HEAD,BED_LEATHER,BED_LEATHER_HEAD]
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,29,30,31,32,33,34,35,37,38,40,41,46,47,48,49,57,65,75,77,78,79,80,81,82,83]
-const ORIENTED := [24,25,27,28,29,30,31,32,33,34,35,37,38,49,57,77,78,79,80,81,82]
-const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,29,30,31,32,33,34,35,37,38,40,41,46,47,48,49,57,65,75,77,78,79,80,81,82,83]+SPECIES.EXTRA_BLOCKS
+const ORIENTED := [24,25,27,28,29,30,31,32,33,34,35,37,38,49,57,77,78,79,80,81,82]+SPECIES.EXTRA_DOOR_PARTS
+const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const MINING_TOOL_IDS := [17,18,19,20,21,22,72,76]
 const BUCKET_IDS := [12,13,63,64]
@@ -71,7 +72,7 @@ static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,29,30,31,32,35,36,37,40,41,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77,79,83]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,29,30,31,32,35,36,37,40,41,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77,79,83]+SPECIES.EXTRA_ITEMS
 const RANGED_PATTERNS:={54:[10,43,10,10,10,10,0,10,0],55:[0,11,6,11,0,6,0,11,6],56:[0,3,0,0,11,0,0,6,0]}
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
@@ -693,10 +694,10 @@ static func harvest_ground_yield(seed_kind:int,ripe:bool)->Array[int]:
 
 # Apple frequency stays the original rule. The tree owner supplies the
 # immutable per-life sapling entitlement for this natural leaf.
-static func natural_leaf_loot(cell: Vector3i,sapling:bool=false) -> Array[int]:
+static func natural_leaf_loot(cell: Vector3i,sapling:bool=false,species:int=0) -> Array[int]:
 	var result: Array[int]=[]
-	if absi(hash(cell))%18==0: result.append(8)
-	if sapling: result.append(9)
+	if species==0 and absi(hash(cell))%18==0: result.append(8)
+	if sapling: result.append(SPECIES.SAPLINGS[species])
 	return result
 
 static func inventory_rows(inv: Dictionary) -> Array:
@@ -802,11 +803,11 @@ static func valid_profile(record: Variant) -> bool:
 	return EQUIP.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
-	if terrain_generation not in [1,2,3,4,5,6,7,8,9] or (terrain_generation in [5,6,7,8,9] and not SEEDS.valid(seed)): return false
-	var removal_limit:int=DISTRIBUTED_WATER.REMOVED_LIMIT if terrain_generation==9 else 81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6,7,8] else 0)
+	if terrain_generation not in [1,2,3,4,5,6,7,8,9,10] or (terrain_generation in [5,6,7,8,9,10] and not SEEDS.valid(seed)): return false
+	var removal_limit:int=DISTRIBUTED_WATER.REMOVED_LIMIT if terrain_generation in [9,10] else 81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6,7,8] else 0)
 	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
 	var valley_levels:Dictionary={}
-	if terrain_generation==9 and not removed.is_empty() and (distributed_water_validation==null or distributed_water_validation.seed!=seed):distributed_water_validation=DISTRIBUTED_WATER.new(seed)
+	if terrain_generation in [9,10] and not removed.is_empty() and (distributed_water_validation==null or distributed_water_validation.seed!=seed):distributed_water_validation=DISTRIBUTED_WATER.new(seed)
 	if terrain_generation in [6,7,8] and not removed.is_empty():
 		if cached_valley_seed!=seed:
 			cached_valley_seed=seed
@@ -823,7 +824,7 @@ static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation
 			if index==1:
 				var pond_ok:=cell.y==0 and Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8
 				var river_ok:=int(valley_levels.get(Vector2i(cell.x,cell.z),-999))==cell.y if terrain_generation in [6,7,8] else (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0))
-				if terrain_generation==9:river_ok=distributed_water_validation!=null and distributed_water_validation.natural_source(cell)
+				if terrain_generation in [9,10]:river_ok=distributed_water_validation!=null and distributed_water_validation.natural_source(cell)
 				if not pond_ok and not river_ok:return false
 	return true
 
@@ -831,25 +832,25 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 	if not plants is Array or not planted is Array or plants.size()>MAX_SAPLINGS or planted.size()>MAX_PLANTED_TREES: return false
 	var seen:Dictionary={}
 	for row in plants:
-		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or int(row[1])>=18 or not whole(row[0],-99998,99997) or not whole(row[2],-99998,99997) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>25.0: return false
+		if not row is Array or row.size() not in [4,5] or (row.size()==5 and not whole(row[4],1,2)) or not valid_cell(row[0],row[1],row[2]) or int(row[1])>=18 or not whole(row[0],-99998,99997) or not whole(row[2],-99998,99997) or not valid_number(row[3]) or float(row[3])<0.0 or float(row[3])>25.0: return false
 		var p:=Vector2i(int(row[0]),int(row[2]))
 		if seen.has(p): return false
 		seen[p]=true
 	seen.clear()
 	for row in planted:
-		if not row is Array or row.size() not in [3,4] or not valid_cell(row[0],row[1],row[2]) or int(row[1])>=18 or not whole(row[0],-99998,99997) or not whole(row[2],-99998,99997): return false
+		if not row is Array or row.size() not in [3,4,5] or (row.size()==5 and not whole(row[4],1,2)) or not valid_cell(row[0],row[1],row[2]) or int(row[1])>=18 or not whole(row[0],-99998,99997) or not whole(row[2],-99998,99997): return false
 		var p:=Vector2i(int(row[0]),int(row[2]))
-		if seen.has(p) or (row.size()==4 and not TREE_LOOT.valid_dense_canopy(p,int(row[1]),row[3])): return false
+		if seen.has(p) or (row.size()>=4 and not TREE_LOOT.valid_dense_canopy(p,int(row[1]),row[3],int(row[4]) if row.size()==5 else 0)): return false
 		seen[p]=true
 	return true
 
 static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2,3,4,5,6,7,8,9] or not whole(data.get("terrain_generation",1),1,9) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation not in [1,2,3,4,5,6,7,8,9,10] or not whole(data.get("terrain_generation",1),1,10) or int(data.get("terrain_generation",1))!=terrain_generation: return false
 	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
 	if terrain_generation==4 and not whole(data.get("terrain_seed",null),BIOME_V4.SEED,BIOME_V4.SEED): return false
-	if terrain_generation in [5,6,7,8,9] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
+	if terrain_generation in [5,6,7,8,9,10] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
 	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed): return false
 	if not TUFTS.valid_rows(data.get("removed_grass_tufts",[])):return false
 	if not RABBIT_SAVE.valid_rows(data.get("rabbit_families",[])):return false

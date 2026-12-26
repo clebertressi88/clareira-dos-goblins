@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.106" or game.get_window().title!="Reino Goblin 0.1.106" or menu_title.text!="Reino Goblin 0.1.106" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.106") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.107" or game.get_window().title!="Reino Goblin 0.1.107" or menu_title.text!="Reino Goblin 0.1.107" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.107") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1500,7 +1500,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=69:
+	if visual_kinds.size()!=79 or not [84,85,86,87,88,89,90,91,92,96].all(func(k):return k in visual_kinds):
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return
@@ -1546,7 +1546,7 @@ func _run() -> void:
 				quit(1)
 				return
 	# Face-specific UVs use the same terrain atlas, including newly distinctive ore tiles.
-	for kind: int in [1,15,40,41]:
+	for kind: int in [1,15,40,41,84,85,86,88,89,90]:
 		var mesh: ArrayMesh=game.get("dropped_block_meshes")[kind]
 		var arrays:=mesh.surface_get_arrays(0)
 		var uv: PackedVector2Array=arrays[Mesh.ARRAY_TEX_UV]

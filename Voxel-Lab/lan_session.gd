@@ -1,4 +1,5 @@
 extends Node
+const SPECIES=preload("res://wood_species.gd")
 # Private, host-authoritative LAN for eight players (host + seven guests). No UPnP, relay or solo save access.
 const SEEDS=preload("res://world_seeds.gd")
 const STORE = preload("res://lan_store.gd")
@@ -8,7 +9,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 37
+const PROTOCOL := 38
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -182,7 +183,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4,5,6,7,8,9] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
+		if map_generation not in [1,2,3,4,5,6,7,8,9,10] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9,10] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9,10] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
@@ -301,9 +302,9 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int,seed:int=0) -> bool:
-	if value not in [1,2,3,4,5,6,7,8,9]: return false
+	if value not in [1,2,3,4,5,6,7,8,9,10]: return false
 	if game.has_method("lan_prepare_generation"):
-		if value in [5,6,7,8,9]:return bool(game.call("lan_prepare_generation",value,seed))
+		if value in [5,6,7,8,9,10]:return bool(game.call("lan_prepare_generation",value,seed))
 		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -379,8 +380,8 @@ func _perf_save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation in [4,5,6,7,8,9]: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9] else 0):
+	if terrain_generation in [4,5,6,7,8,9,10]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10] else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -683,7 +684,7 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9] or (not SEEDS.valid(seed) if value in [5,6,7,8,9] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9] else 0):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9,10] or (not SEEDS.valid(seed) if value in [5,6,7,8,9,10] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9,10] else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -717,7 +718,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9,10]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -814,7 +815,7 @@ func _perf__process(dt: float) -> void:
 	pose_timer=0.0
 	if multiplayer.is_server():
 		_capture_host()
-		if terrain_generation==9 and game.has_method("refresh_distributed_water"):game.refresh_distributed_water()
+		if terrain_generation in [9,10] and game.has_method("refresh_distributed_water"):game.refresh_distributed_water()
 		_advance_player_contacts()
 		for viewer: int in chest_viewers.keys():
 			var cell: Vector3i=chest_viewers[viewer]
@@ -863,7 +864,7 @@ func _advance_leaf_decay(dt: float) -> void:
 	for i in range(3):
 		if game.changes.size()>=MAX_EDITS or not _can_spawn_ground(2):return
 		var cell:Variant=game.lan_next_leaf_decay(dt if i==0 else 0.0)
-		if not cell is Vector3i or not STORE.valid_cell(cell.x,cell.y,cell.z) or game.block_at(cell)!=6:continue
+		if not cell is Vector3i or not STORE.valid_cell(cell.x,cell.y,cell.z) or game.block_at(cell) not in SPECIES.LEAVES:continue
 		var materials:Array[int]=game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell)
 		if game.has_method("remember_tree_sapling_sites"):game.remember_tree_sapling_sites(cell)
 		_apply_block(cell,0,0,0,0)
@@ -1647,18 +1648,18 @@ static func hard_rock(kind: int) -> bool:
 	return kind in [3,40,41]
 
 static func mining_yields(kind: int,tool: int) -> bool:
-	return kind not in [6,47] and (not hard_rock(kind) or tool in [17,18,72]) # leaves without shears and shattered glass give no block
+	return kind not in SPECIES.LEAVES+[47] and (not hard_rock(kind) or tool in [17,18,72]) # leaves without shears and shattered glass give no block
 
 static func mining_duration(kind: int,tool: int) -> float:
 	var base:=.5
 	if kind in [3,40,41]: base=1.7
-	elif kind in [5,10,15]: base=1.0
-	elif kind==6: base=.2
+	elif kind in SPECIES.WOODS+SPECIES.PLANKS+[15]: base=1.0
+	elif kind in SPECIES.LEAVES: base=.2
 	if hard_rock(kind):
 		if tool in [17,18,72]: return base*(.45 if tool==17 else (.24 if tool==18 else .16))
 		return 5.1
-	if kind in [5,10,15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
-	if kind==5: return 3.0 # trunk: hands/wrong tools take three times longer; timber still drops
+	if kind in SPECIES.WOODS+SPECIES.PLANKS+[15] and tool in [19,20]: return base*(.42 if tool==19 else .24)
+	if kind in SPECIES.WOODS: return 3.0 # trunk: hands/wrong tools take three times longer; timber still drops
 	if kind in [1,2,75] and tool in [21,22]: return base*(.56 if tool==21 else .32) # 0.28s/0.16s: more control on dirt/grass only
 	return base
 
@@ -2163,9 +2164,9 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	if placing:
 		var water_aware:bool=game.has_method("lan_displace_water_source")
 		var wet:bool=old==7 or (water_aware and (game.water_target.has(cell) or game.bucket_available_source(cell)))
-		if wet and (kind not in [1,2,3,5,6,10,40,41,46,47,65] or (water_aware and game.custom_water_sources.has(cell))): return
+		if wet and (kind not in [1,2,3,5,6,10,40,41,46,47,65]+SPECIES.EXTRA_FULL_BLOCKS or (water_aware and game.custom_water_sources.has(cell))): return
 	# The direct legacy block RPC must not bypass the rock or trunk timer.
-	if not placing and (hard_rock(old) or old==5) and mining_tool<0: return
+	if not placing and (hard_rock(old) or old in SPECIES.WOODS) and mining_tool<0: return
 	if placing and kind==STORE.RABBIT_RUG:
 		if old!=0 or game.crop_growth.has(cell) or (game.has_method("lan_has_sapling") and game.lan_has_sapling(cell)):return
 		if game.solid_at(cell+Vector3i.DOWN) not in STORE.RUG_SUPPORT:return
@@ -2216,7 +2217,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	else:
 		if old not in BLOCKS or (old not in ITEMS and old!=75): return
 		if old!=30 and mining_yields(old,mining_tool): materials.append(2 if old in [1,75] else old)
-		if old==6 and not game.changes.has(cell): materials.append_array(game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell))
+		if old in SPECIES.LEAVES and not game.changes.has(cell): materials.append_array(game.natural_leaf_loot(cell) if game.has_method("natural_leaf_loot") else STORE.natural_leaf_loot(cell))
 		for normal: Vector3i in STORE.TORCH_NORMALS:
 			var adjacent:=cell+normal
 			var turn:=int(orientations.get(adjacent,0))
@@ -2227,9 +2228,9 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	# A furnace containing only spent/paid residual heat may be broken. Clear
 	# that credit only after all edit/loot-capacity checks have succeeded.
 	if not placing and old==31 and shared_furnaces.has(cell): _broadcast_furnace(cell,{})
-	if not placing and old==6 and not game.changes.has(cell) and game.has_method("remember_tree_sapling_sites"): game.remember_tree_sapling_sites(cell)
+	if not placing and old in SPECIES.LEAVES and not game.changes.has(cell) and game.has_method("remember_tree_sapling_sites"): game.remember_tree_sapling_sites(cell)
 	_apply_block(cell,next,id,stock_kind,delta)
-	if placing and kind in [1,2,3,5,6,10,15,40,41,46,47,65]:
+	if placing and kind in [1,2,3,5,6,10,15,40,41,46,47,65]+SPECIES.EXTRA_FULL_BLOCKS:
 		remember_placement(cell,id,kind)
 	for peer: int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,next,id,stock_kind,delta)
@@ -2237,8 +2238,9 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if detached_rug:_detach_rug(above)
 		if detached_crop: _drop_detached_crop(above)
 		if detached_sapling:
+			var sapling:int=game.sapling_kind(above)
 			_send_sapling(above,-1.0)
-			_spawn_ground_materials(above,[9])
+			_spawn_ground_materials(above,[sapling])
 		if not chest_plan.is_empty():_spawn_chest_spill(cell,chest_plan["rows"])
 		if not materials.is_empty(): _spawn_ground_materials(cell,materials)
 		for torch: Vector3i in detached:
@@ -2361,14 +2363,14 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 		if kind in STORE.DOOR_ITEMS:
 			var top:=cell+Vector3i.UP
 			if game.has_method("bucket_available_source") and game.bucket_available_source(top): return
-			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top,id) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]: return
+			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top,id) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]+SPECIES.EXTRA_FULL_BLOCKS: return
 			rows.append([top,STORE.door_top(kind),turn])
 		elif kind in STORE.BED_ITEMS:
 			var head:=cell+STORE.bed_direction(turn)
 			game.ensure_dynamic_tree(game.sector_at(head))
 			if not _room_for_edits([cell,head]) or game.block_at(head)!=0 or game.crop_growth.has(head) or _occupied(head,id): return
 			if game.has_method("bucket_available_source") and game.bucket_available_source(head): return
-			if game.block_at(cell+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65] or game.block_at(head+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65]: return
+			if game.block_at(cell+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS or game.block_at(head+Vector3i.DOWN) not in [1,2,3,4,5,10,40,41,65]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS: return
 			rows.append([head,STORE.bed_head(kind),turn])
 		elif not _room_for_edits([cell]): return
 		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
@@ -2986,7 +2988,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9] else 0): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10] else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:
@@ -3162,7 +3164,7 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 	game.changes[cell]=kind
 	if hosting and game.has_method("lan_queue_grass_after_edit"): game.lan_queue_grass_after_edit(cell)
 	if kind==0 and game.has_method("lan_clear_blocked_placement"): game.lan_clear_blocked_placement(cell)
-	if delta<0 and kind!=old and kind not in [0,7,32,STORE.RABBIT_RUG] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47,65])
+	if delta<0 and kind!=old and kind not in [0,7,32,STORE.RABBIT_RUG] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47,65]+SPECIES.EXTRA_FULL_BLOCKS)
 	if hosting and kind==0 and game.has_method("lan_queue_tree_decay_after_edit"): game.lan_queue_tree_decay_after_edit(cell)
 	if kind==0:
 		shared_chest_slots.erase(cell)
@@ -3190,6 +3192,25 @@ static func rug_preview(cells:Array)->bool:
 	return false
 
 static func craft_preview(cells: Array) -> Vector2i:
+	if cells.size() not in [4,9]:return Vector2i.ZERO
+	for kind in cells:
+		if not STORE.whole(kind,0,STORE.MAX_ITEM_KIND):return Vector2i.ZERO
+	# Logs preserve species; no conversion to generic oak.
+	for raw:int in SPECIES.WOODS:
+		if cells.count(raw)==1 and cells.count(0)==cells.size()-1:
+			return Vector2i(SPECIES.PLANKS[SPECIES.species_of(raw)],4)
+	var normalized:Array=[]
+	for kind:int in cells:normalized.append(SPECIES.canonical_material(kind))
+	var result:=_craft_preview_generic(normalized)
+	# A plain door has one species. Mixed wood still works for generic
+	# tools/furniture but may not silently turn into an oak door.
+	if result.x==24:
+		for plank:int in SPECIES.PLANKS:
+			if cells.count(plank)==6:return Vector2i(SPECIES.door_for_species(SPECIES.species_of(plank)),result.y)
+		return Vector2i.ZERO
+	return result
+
+static func _craft_preview_generic(cells:Array)->Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
 	if n==9:
@@ -3316,7 +3337,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,29,35,54,55,56,76,STORE.WINDOW_DOOR,STORE.RABBIT_RUG]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,29,35,54,55,56,76,STORE.WINDOW_DOOR,STORE.RABBIT_RUG]+SPECIES.EXTRA_DOORS:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -3386,37 +3407,40 @@ func _tree_snapshot(planted:Array,plants:Array) -> void:
 	if STORE.valid_sapling_rows(plants,planted) and game.has_method("lan_apply_planted_rows"):
 		game.lan_apply_planted_rows(planted,plants)
 
-func request_sapling(planting:bool,cell:Vector3i) -> void:
+func request_sapling(planting:bool,cell:Vector3i,kind:int=9) -> void:
 	if not ready_for_play: return
-	if hosting: _apply_sapling(1,planting,cell)
-	else: _sapling_request.rpc_id(1,planting,cell)
+	if hosting: _apply_sapling(1,planting,cell,kind)
+	else: _sapling_request.rpc_id(1,planting,cell,kind)
 
 @rpc("any_peer","call_remote","reliable")
-func _sapling_request(planting:bool,cell:Vector3i) -> void:
-	if multiplayer.is_server(): _apply_sapling(multiplayer.get_remote_sender_id(),planting,cell)
+func _sapling_request(planting:bool,cell:Vector3i,kind:int=9) -> void:
+	if multiplayer.is_server(): _apply_sapling(multiplayer.get_remote_sender_id(),planting,cell,kind)
 
-func _apply_sapling(id:int,planting:bool,cell:Vector3i) -> void:
+func _apply_sapling(id:int,planting:bool,cell:Vector3i,kind:int=9) -> void:
 	if not game.has_method("lan_can_plant_sapling") or not _within_reach(id,cell) or not _rate_limit(id): return
 	if planting:
-		if game.plantings.size()>=STORE.MAX_SAPLINGS or not game.lan_can_plant_sapling(cell): return
-		if not _stock_add(id,9,-1,false,false,_selected_source(id,9)): return
-		_send_sapling(cell,25.0)
+		var species:=SPECIES.SAPLINGS.find(kind)
+		if species<0 or (species>0 and _selected_source(id,kind)==0) or game.plantings.size()>=STORE.MAX_SAPLINGS or not game.lan_can_plant_sapling(cell,species): return
+		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
+		_send_sapling(cell,25.0,[],species)
 		_send_stock(id)
 	elif game.plantings.has(cell) and _can_spawn_ground(1):
+		var detached:int=game.sapling_kind(cell)
 		_send_sapling(cell,-1.0)
-		_spawn_ground_materials(cell,[9])
+		_spawn_ground_materials(cell,[detached])
 
-func _send_sapling(cell:Vector3i,state:float,shape:Array=[]) -> void:
-	_sapling_state(cell,state,shape)
+func _send_sapling(cell:Vector3i,state:float,shape:Array=[],species:int=-1) -> void:
+	if species<0:species=SPECIES.SAPLINGS.find(game.sapling_kind(cell))
+	_sapling_state(cell,state,shape,species)
 	for peer:int in participants:
-		if peer!=1:_sapling_state.rpc_id(peer,cell,state,shape)
+		if peer!=1:_sapling_state.rpc_id(peer,cell,state,shape,species)
 
 @rpc("authority","call_remote","reliable")
-func _sapling_state(cell:Vector3i,state:float,shape:Array=[]) -> void:
+func _sapling_state(cell:Vector3i,state:float,shape:Array=[],species:int=0) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_cell(cell.x,cell.y,cell.z) or cell.y>=18 or not is_finite(state) or (state<0.0 and state not in [-1.0,-2.0]) or state>25.0: return
-	if state==-2.0 and not STORE.TREE_LOOT.valid_dense_canopy(Vector2i(cell.x,cell.z),cell.y,shape):return
-	if game.has_method("lan_apply_sapling_state"):game.lan_apply_sapling_state(cell,state,shape)
+	if species not in [0,1,2] or not STORE.valid_cell(cell.x,cell.y,cell.z) or cell.y>=18 or not is_finite(state) or (state<0.0 and state not in [-1.0,-2.0]) or state>25.0: return
+	if state==-2.0 and not STORE.TREE_LOOT.valid_dense_canopy(Vector2i(cell.x,cell.z),cell.y,shape,species):return
+	if game.has_method("lan_apply_sapling_state"):game.lan_apply_sapling_state(cell,state,shape,species)
 
 func _advance_saplings(dt:float) -> void:
 	if not hosting or save_failed or not game.has_method("lan_tree_space_free"): return
@@ -3424,8 +3448,9 @@ func _advance_saplings(dt:float) -> void:
 	for p:Vector3i in game.plantings.keys():
 		if game.solid_at(p+Vector3i.DOWN) not in [1,2] or game.block_at(p)!=0:
 			if _can_spawn_ground(1):
+				var detached:int=game.sapling_kind(p)
 				_send_sapling(p,-1.0)
-				_spawn_ground_materials(p,[9])
+				_spawn_ground_materials(p,[detached])
 			continue
 		game.plantings[p]=maxf(0.0,float(game.plantings[p])-dt)
 		if float(game.plantings[p])>0.0 or grown>=2 or not game.lan_tree_space_free(p): continue

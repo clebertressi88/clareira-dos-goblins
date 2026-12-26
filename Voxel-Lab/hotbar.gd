@@ -1,4 +1,5 @@
 extends Control
+const SPECIES=preload("res://wood_species.gd")
 var selected_slot := 1
 var amounts := PackedInt32Array([0,0,0,0,0,0])
 var item_ids := PackedInt32Array([1,2,3,5,6,8])
@@ -150,7 +151,31 @@ func _draw() -> void:
 
 func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> void:
 	var font := ThemeDB.fallback_font
-	if item in [44,45] and amount>0:
+	if item in SPECIES.EXTRA_ITEMS and amount>0:
+		var sp:=SPECIES.species_of(item)
+		var label:=SPECIES.wood_name(item).replace(" de "," ")
+		var p:=center+Vector2(0,-10)
+		if item in SPECIES.EXTRA_FULL_BLOCKS:
+			var top:=SPECIES.tile(item,true)-1
+			var side:=SPECIES.tile(item,false)-1
+			textured_face(PackedVector2Array([p+Vector2(0,-10),p+Vector2(20,2),p+Vector2(0,14),p+Vector2(-20,2)]),top,1.0)
+			textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
+			textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
+		elif item in SPECIES.EXTRA_DOORS:
+			var tile:=SPECIES.door_tile(item)-1
+			textured_face(PackedVector2Array([p+Vector2(-13,-12),p+Vector2(13,-12),p+Vector2(13,31),p+Vector2(-13,31)]),tile,1.0)
+			draw_rect(Rect2(p+Vector2(-13,-12),Vector2(26,43)),Color("#42372b"),false,2)
+			draw_circle(p+Vector2(8,10),3,Color("#d8d8ce") if sp==1 else Color("#605342"))
+		else:
+			draw_line(p+Vector2(0,27),p+Vector2(0,-12),Color("#9a7548"),5,true)
+			if sp==2:
+				for row:Array in [[17,18],[7,13],[-3,8]]:
+					draw_colored_polygon(PackedVector2Array([p+Vector2(0,float(row[0])-15),p+Vector2(-float(row[1]),float(row[0])),p+Vector2(float(row[1]),float(row[0]))]),Color("#487760"))
+			else:
+				for offset:Vector2 in [Vector2(-12,3),Vector2(12,3),Vector2(0,-9)]:draw_circle(p+offset,12,Color("#9aaf55"))
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name:draw_string(font,center+Vector2(-38,54),label,HORIZONTAL_ALIGNMENT_CENTER,76,11,Color.WHITE)
+	elif item in [44,45] and amount>0:
 		var p:=center+Vector2(0,-2)
 		if item==44:
 			for off in [Vector2(-10,-4),Vector2(1,6),Vector2(10,-6)]:
@@ -279,7 +304,7 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		textured_face(PackedVector2Array([p+Vector2(-20,2),p+Vector2(0,14),p+Vector2(0,31),p+Vector2(-20,19)]),side,.76)
 		textured_face(PackedVector2Array([p+Vector2(0,14),p+Vector2(20,2),p+Vector2(20,19),p+Vector2(0,31)]),side,.9)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
-		var display_name: String="Areia" if item==46 else ("Min. carvão" if item==40 else ("Min. ferro" if item==41 else NAMES[item]))
+		var display_name: String=SPECIES.wood_name(item).replace(" de "," ") if item in [5,6,10] else ("Areia" if item==46 else ("Min. carvão" if item==40 else ("Min. ferro" if item==41 else NAMES[item])))
 		if show_name: draw_string(font,center+Vector2(-38,54),display_name,HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 
 	elif item==47 and amount>0:

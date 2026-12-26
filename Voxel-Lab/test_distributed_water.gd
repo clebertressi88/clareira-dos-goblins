@@ -66,7 +66,7 @@ func source_for(game:Node,key:Vector2i)->Vector3i:
 	return Vector3i(0,-999,0)
 func run()->void:
 	pure()
-	check(SEEDS.NEW_PROFILE==9 and SEEDS.world_tag(9)=="unified-v5" and SEEDS.path_for(SEED,false,9)!=SEEDS.path_for(SEED,false,8),"new generation uses separate path")
+	check(SEEDS.NEW_PROFILE==10 and SEEDS.path_for(1,false,9)!=SEEDS.path_for(1,false,10) and SEEDS.path_for(1,true,9)!=SEEDS.path_for(1,true,10) and SEEDS.world_tag(9)=="unified-v5" and SEEDS.path_for(SEED,false,9)!=SEEDS.path_for(SEED,false,8),"new generation uses separate path")
 	root.set_meta("reino_world_boot_args",PackedStringArray(["--world-seed-v5",str(SEED)]))
 	var started:=Time.get_ticks_usec()
 	change_scene_to_file("res://lab.tscn")
