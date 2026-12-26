@@ -131,14 +131,8 @@ jobs:
           $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
           $null = Run-Godot '--headless --path Voxel-Lab --import'
 
-          foreach ($i in @(1,2,3)) {
-            $run = Start-Godot '--headless --path Voxel-Lab --script res://test_wood_registry.gd' (Join-Path $testRoot "probe-$i")
-            if (-not $run.Proc.WaitForExit(300000)) { $run.Proc.Kill(); throw 'Wood probe timed out.' }
-            $rc = $run.Proc.ExitCode
-            $output = $run.Stdout.GetAwaiter().GetResult() + "`n" + $run.Stderr.GetAwaiter().GetResult()
-            $run.Proc.Dispose()
-            Write-Host $output
-            Write-Host "WOOD PROBE attempt=$i rc=$rc"
-            if ($output -match 'SCRIPT ERROR:|Parse Error') { throw 'Wood probe runtime error.' }
-            if ($rc -ne 0) { break }
+          foreach ($i in @(1,2)) {
+            $registry = Run-Godot '--headless --path Voxel-Lab --script res://test_wood_registry.gd' (Join-Path $testRoot "fixed-$i")
+            if ($registry -notmatch 'WOOD REGISTRY ERRORS 0' -or ([regex]::Matches($registry,'WOOD REGISTRY OK:')).Count -ne 83 -or ([regex]::Matches($registry,'WOOD FIXTURE OK:')).Count -ne 30) { throw "Fixed registry audit failed: $i" }
+            Write-Host "FIXED WINDOWS WOOD RUN $i PASS: 83 original + 30 fixture checks"
           }

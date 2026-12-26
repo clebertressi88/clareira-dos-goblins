@@ -12,6 +12,10 @@ func check(ok:bool,msg:String)->bool:
 	if not ok:errors+=1;printerr("WOOD REGISTRY FAIL: "+msg)
 	else:print("WOOD REGISTRY OK: "+msg)
 	return ok
+func fixture_check(ok:bool,msg:String)->bool:
+	if not ok:return check(false,msg)
+	print("WOOD FIXTURE OK: "+msg)
+	return true
 func scene()->Node:
 	n+=1
 	var g:Node=load("res://lab.tscn").instantiate()
@@ -186,20 +190,20 @@ func run()->void:
 	check(choose(gg,11),"guest mixed generic book")
 	check(await wait_for(func():return not guest.craft_pending and gg.stock(11)==4),"guest crafted sticks")
 	check(gg.stock(10)==0 and gg.stock(85)+gg.stock(89)==2,"no oak stock consumed/granted")
-	var typed_cells:Array[Vector3i]=[Vector3i(-2,20,1),Vector3i(-1,20,1),Vector3i(2,20,-1),Vector3i(2,20,1),Vector3i(-2,20,0),Vector3i(-1,20,0)]
+	# Keep every fixture cell outside the conservative remote pose envelope.
+	# The former (-1,20,1) clips the guest's padded corner when a pose is stale.
+	var typed_cells:Array[Vector3i]=[Vector3i(-2,20,1),Vector3i(-3,20,0),Vector3i(2,20,-1),Vector3i(2,20,1),Vector3i(-2,20,0),Vector3i(-1,20,0)]
 	for i in range(SPECIES.EXTRA_FULL_BLOCKS.size()):
 		var kind:int=SPECIES.EXTRA_FULL_BLOCKS[i];var cell:Vector3i=typed_cells[i]
 		var before:int=gg.stock(kind)
-		var granted:=grant(host,gid,kind,1)
-		var stock_ack:=await wait_for(func():return gg.stock(kind)==before+1)
-		var assigned:bool=gg.assign_slot(3,kind)
-		var slot_ack:=await wait_for(func():return host._selected_source(gid,kind)==3)
+		fixture_check(grant(host,gid,kind,1),"LAN fixture grants typed block "+str(kind))
+		fixture_check(await wait_for(func():return gg.stock(kind)==before+1),"LAN typed stock acknowledged "+str(kind))
+		fixture_check(gg.assign_slot(3,kind),"LAN assigns typed block to physical slot "+str(kind))
+		fixture_check(await wait_for(func():return not guest.hotbar_pending and host._selected_source(gid,kind)==3),"LAN typed hotbar acknowledged "+str(kind))
 		await create_timer(.2).timeout
-		print("WOOD PROBE before ",kind," cell=",cell," blocks=", [hg.block_at(cell),gg.block_at(cell),og.block_at(cell)]," stock=", [before,gg.stock(kind),host.inventories[gid].get(kind,0)]," grant/stock/assign/slot=", [granted,stock_ack,assigned,slot_ack]," occupied/mob/local/reach=", [host._occupied(cell,gid),hg.lan_mob_occupies(cell),LAN.placement_overlaps_player(cell,gg.player.position),host._within_reach(gid,cell)]," positions=",host.positions," click=",gg.player.position," selected=",host.profiles[host.participants[gid]].get("selected")," slots=",host.profiles[host.participants[gid]].get("slots")," stockslot=",host.profiles[host.participants[gid]].get("hotbar_amounts")," last_action_age=",Time.get_ticks_msec()-int(host.last_actions.get(gid,0))," crop=",hg.crop_growth.has(cell))
+		fixture_check(hg.block_at(cell)==0 and gg.block_at(cell)==0 and og.block_at(cell)==0 and host._within_reach(gid,cell) and not host._occupied(cell,gid),"LAN typed placement fixture clear "+str(kind))
 		guest.request_block(true,cell,kind)
-		var placed:=await wait_for(func():return hg.block_at(cell)==kind and og.block_at(cell)==kind and gg.stock(kind)==before)
-		print("WOOD PROBE after ",kind," blocks=", [hg.block_at(cell),gg.block_at(cell),og.block_at(cell)]," stock=", [before,gg.stock(kind),host.inventories[gid].get(kind,0)]," occupied/mob=", [host._occupied(cell,gid),hg.lan_mob_occupies(cell)]," changes=",hg.changes.get(cell,-999)," positions=",host.positions)
-		check(placed,"LAN placed full typed block "+str(kind))
+		check(await wait_for(func():return hg.block_at(cell)==kind and og.block_at(cell)==kind and gg.stock(kind)==before),"LAN placed full typed block "+str(kind))
 		await create_timer(.2).timeout
 		if kind==85:
 			grant(host,gid,32,1);await wait_for(func():return gg.stock(32)>0)
