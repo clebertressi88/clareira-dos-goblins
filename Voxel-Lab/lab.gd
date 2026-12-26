@@ -1,4 +1,9 @@
 extends Node3D
+const GAME_SFX=preload("res://game_sfx.gd")
+var game_sfx:Node
+var sfx_volume_choice:OptionButton
+var sfx_nearby_tick:=0.0
+var sfx_ambient_tick:=0.0
 # Finite prototype; each 16x16 sector is one mesh and one collision body.
 # Procedural layers and edits are data, never a Node per block.
 const WALK_SPEED := 5.7
@@ -287,6 +292,12 @@ var mining_retry_count:=0
 var mining_retry_cooldown:=0.0
 # Local-only cosmetic feedback. These nodes never own collision or inventory.
 const CRACK_STAGES := 5
+const FOOD_EAT_DURATION:=1.32
+const FOOD_EAT_BEATS:=[.23,.67,1.11]
+var food_eat_kind:=0
+var food_eat_slot:=0
+var food_eat_elapsed:=0.0
+var food_eat_beats:=0
 const MINING_VIEW_IDLE := Vector3(.43,-.56,-.78)
 const VISIBLE_MINING_TOOLS := [ITEM_WOOD_HOE,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
 var crack_meshes: Array[ArrayMesh]=[]
@@ -2671,6 +2682,7 @@ func eat_crop_food(kind: int) -> bool:
 	hunger=minf(100.0,hunger+nutrition)
 	starving_timer=0.0
 	hit_text="Comeu o ensopado; gamela devolvida." if kind==ITEM_VEGETABLE_STEW else "Comeu "+item_name(kind).to_lower()+"."
+	begin_food_eating(kind)
 	return true
 
 func eat_apple() -> bool:
@@ -2685,6 +2697,7 @@ func eat_apple() -> bool:
 	hunger=minf(100.0,hunger+25.0)
 	starving_timer=0.0
 	hit_text="Comeu uma maçã."
+	begin_food_eating(ITEM_APPLE)
 	return true
 
 func advance_decay(dt: float) -> void:
@@ -2873,6 +2886,7 @@ func bucket_water_edit(p: Vector3i,collect: bool) -> bool:
 	return true
 
 func bucket_slot_result(old_kind:int,new_kind:int)->void:
+	play_game_sfx("water_scoop" if bucket_is_empty(old_kind) else "water_pour")
 	hit_text="Balde quebrou após usar a água." if new_kind==AIR else ("Balde cheio!" if bucket_is_empty(old_kind) else "Água colocada!")
 	hud_update()
 
@@ -2906,6 +2920,7 @@ func collect_water(p: Vector3i,kind: int=ITEM_BUCKET) -> bool:
 		hit_text="Mire numa fonte de água, não na corrente."
 		return false
 	solo_bucket_convert(kind)
+	play_game_sfx("water_scoop",Vector3(p)+Vector3.ONE*.5)
 	return true
 
 func empty_water_bucket(kind: int=ITEM_WATER_BUCKET) -> void:
@@ -2918,6 +2933,7 @@ func place_water(p: Vector3i,kind: int=ITEM_WATER_BUCKET) -> bool:
 		return is_instance_valid(lan)
 	if not bucket_water_edit(p,false): return false
 	solo_bucket_convert(kind)
+	play_game_sfx("water_pour",Vector3(p)+Vector3.ONE*.5)
 	return true
 
 func pour_water_in_view(kind: int=ITEM_WATER_BUCKET) -> bool:
@@ -3275,8 +3291,14 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 			st.add_vertex(vertex)
 	return 5 if skip_top else 6
 
+func roof_rotate_cardinal(v:Vector3,turn:int)->Vector3:
+	match posmod(turn,4):
+		1:return Vector3(v.z,v.y,-v.x)
+		2:return Vector3(-v.x,v.y,-v.z)
+		3:return Vector3(-v.z,v.y,v.x)
+	return v
+
 func roof_face(st: SurfaceTool,p: Vector3i,points: Array[Vector3],normal: Vector3,turn: int) -> void:
-	var yaw:=float(posmod(turn,4))*PI*.5
 	var outward:=normal.normalized()
 	if turn>=4:
 		# Mirror all vertices and normals through the mid-height plane.
@@ -3286,7 +3308,7 @@ func roof_face(st: SurfaceTool,p: Vector3i,points: Array[Vector3],normal: Vector
 		points=mirrored
 		outward.y=-outward.y
 	st.set_color(Color.WHITE)
-	st.set_normal(outward.rotated(Vector3.UP,yaw))
+	st.set_normal(roof_rotate_cardinal(outward,turn))
 	for i in range(1,points.size()-1):
 		var order: Array[int]=[0,i,i+1]
 		if (points[i]-points[0]).cross(points[i+1]-points[0]).dot(outward)>0.0: order=[0,i+1,i]
@@ -3295,30 +3317,31 @@ func roof_face(st: SurfaceTool,p: Vector3i,points: Array[Vector3],normal: Vector
 			var u:=v.x if absf(outward.x)<.5 else v.z
 			var t:=v.z if absf(outward.y)>.5 else 1.0-v.y
 			st.set_uv(Vector2((7.0*32.0+.5+u*31.0)/float(ATLAS_WIDTH),(.5+t*31.0)/32.0))
-			st.add_vertex((v-Vector3(.5,0,.5)).rotated(Vector3.UP,yaw)+Vector3(.5,0,.5)+Vector3(p))
+			st.add_vertex(roof_rotate_cardinal(v-Vector3(.5,0,.5),turn)+Vector3(.5,0,.5)+Vector3(p))
 
 func append_roof_mesh(st: SurfaceTool,p: Vector3i,turn: int) -> int:
 	var a:=Vector3(0,0,0)
 	var b:=Vector3(1,0,0)
 	var c:=Vector3(1,0,1)
 	var d:=Vector3(0,0,1)
-	var e:=Vector3(0,.12,0)
-	var f:=Vector3(1,.12,0)
 	var g:=Vector3(1,1,1)
 	var h:=Vector3(0,1,1)
+	# Exact 45° prism: a high edge at y=1 meets the next voxel's
+	# low edge at y=0. Keep the original wood atlas UVs/texture.
+	# The zero-height eave has no degenerate end face.
 	roof_face(st,p,[a,b,c,d],Vector3.DOWN,turn)
-	roof_face(st,p,[a,d,h,e],Vector3.LEFT,turn)
-	roof_face(st,p,[b,f,g,c],Vector3.RIGHT,turn)
-	roof_face(st,p,[a,e,f,b],Vector3.FORWARD,turn)
+	roof_face(st,p,[a,d,h],Vector3.LEFT,turn)
+	roof_face(st,p,[b,g,c],Vector3.RIGHT,turn)
 	roof_face(st,p,[d,c,g,h],Vector3.BACK,turn)
-	roof_face(st,p,[e,h,g,f],Vector3(0,1,-.88),turn)
-	return 6
+	roof_face(st,p,[a,h,g,b],Vector3(0,1,-1),turn)
+	return 5
 
 # The clicked half of the supporting block selects the roof's vertical
 # orientation. A top/bottom face naturally belongs to its upper/lower half.
 # Inward bias identifies the hit cell even at an exact block boundary.
 func placement_mount(kind:int,hit_position:Vector3,normal:Vector3,shift:bool=false)->int:
 	if kind==TORCH:return TORCH_RULES.torch_mount_for(normal)
+	if kind==WOOD_SIGN:return TORCH_RULES.sign_mount_for(normal)
 	if kind==CHEST and shift:return 12
 	if kind==WOOD_ROOF:
 		var inside:=hit_position-normal*.015
@@ -3688,8 +3711,13 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 	elif kind==WOOD_ROOF:
 		faces+=append_roof_mesh(st,p,turn)
 	elif kind==WOOD_SIGN:
-		faces+=structure_box(st,p,Vector3(.43,0,.43),Vector3(.57,.68,.57),6,turn)
-		faces+=structure_box(st,p,Vector3(.04,.64,.43),Vector3(.96,.99,.57),8,turn)
+		if TORCH_RULES.wall_sign_mount(turn):
+			# The rear face is 2mm from the supporting block, avoiding z fighting.
+			# Board, actual collider and label all share the same orientation.
+			faces+=structure_box(st,p,Vector3(.04,.325,.89),Vector3(.96,.675,.998),8,TORCH_RULES.sign_wall_turn(turn))
+		else:
+			faces+=structure_box(st,p,Vector3(.43,0,.43),Vector3(.57,.68,.57),6,turn)
+			faces+=structure_box(st,p,Vector3(.04,.64,.43),Vector3(.96,.99,.57),8,turn)
 	elif kind==WOOD_STAIRS:
 		faces+=structure_box(st,p,Vector3.ZERO,Vector3(1,.5,1),8,turn)
 		faces+=structure_box(st,p,Vector3(0,.5,.5),Vector3(1,1,1),8,turn)
@@ -4746,7 +4774,12 @@ func make_falling_tree_part(parent: Node3D,cells: Array[Vector3i],kind: int,pivo
 
 # The player's bottom-trunk cut fells the tree, preserving manually edited blocks.
 # The low-level dig_block remains useful for programmatic edits and ordinary gradual leaf decay.
-func player_dig_block(p: Vector3i) -> int:
+func player_dig_block(p:Vector3i)->int:
+	var result:=_player_dig_block(p)
+	if not lan_mode and result!=AIR:play_break_sfx(result,p)
+	return result
+
+func _player_dig_block(p: Vector3i) -> int:
 	if selected_material() in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]: return AIR
 	var kind:=block_at(p)
 	if LAN_SESSION.hard_rock(kind):
@@ -4882,9 +4915,21 @@ func attached_torches(support: Vector3i) -> Array[Vector3i]:
 		if mount>=4 and mount<=8 and TORCH_RULES.torch_normal(mount)==normal and block_at(p)==TORCH: out.append(p)
 	return out
 
+func wall_sign_supported(p:Vector3i,mount:int)->bool:
+	if not TORCH_RULES.wall_sign_mount(mount):return false
+	var support:=p-TORCH_RULES.torch_normal(mount)
+	ensure_dynamic_tree(sector_at(support))
+	# A generated tree can be suppressed by neighboring construction after streaming.
+	# Only player-placed wood is a stable backing; loose sand/foliage are excluded.
+	return block_at(support) in TORCH_RULES.WALL_SIGN_SUPPORT and not generated_tree_cell(support)
+
+func attached_wall_signs(support:Vector3i)->Array[Vector3i]:
+	return TORCH_RULES.wall_sign_cells(support,block_at,structure_orientation)
+
 func detach_solo_torches(support: Vector3i) -> void:
 	if lan_mode: return
 	for p: Vector3i in attached_torches(support): dig_structure(p,TORCH,true)
+	for p:Vector3i in attached_wall_signs(support):dig_structure(p,WOOD_SIGN,true)
 
 func rug_supported(p:Vector3i)->bool:
 	return p.y>MIN_Y and p.y<=MAX_Y and block_at(p)==AIR and not flooded.has(p) and not water_target.has(p) and not crop_growth.has(p) and not plantings.has(p) and solid_at(p+Vector3i.DOWN) in TORCH_RULES.RUG_SUPPORT
@@ -4899,6 +4944,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
 	if kind==TORCH and not torch_mount_supported(p,mount): return false
+	if kind==WOOD_SIGN and (mount<4 or mount>8 or (TORCH_RULES.wall_sign_mount(mount) and (not wall_sign_supported(p,mount) or block_at(p)!=AIR or water_target.has(p)))):return false
 	if kind==RABBIT_RUG and not rug_supported(p):return false
 	if kind==WOOD_ROOF and mount not in [TORCH_RULES.ROOF_MOUNT_NORMAL,TORCH_RULES.ROOF_MOUNT_INVERTED]:return false
 	if kind==CHEST:
@@ -4946,6 +4992,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 	if kind in STRUCTURE_BLOCKS:
 		structure_orientation[p]=TORCH_RULES.chest_turn_toward(p,player.position,player.rotation.y)+(12 if kind==CHEST and mount==12 else 0) if kind in [CHEST,FURNACE] and is_instance_valid(player) else structure_turn(kind)
 		if kind==WOOD_ROOF and mount==TORCH_RULES.ROOF_MOUNT_INVERTED:structure_orientation[p]+=4
+		if kind==WOOD_SIGN and TORCH_RULES.wall_sign_mount(mount):structure_orientation[p]=mount
 		if kind==TORCH:
 			structure_orientation[p]=mount
 			torch_cells[p]=true
@@ -5093,8 +5140,10 @@ func advance_signs(dt:float) -> void:
 		if sign_nodes.has(p): continue
 		if block_at(p)!=WOOD_SIGN: continue
 		var label:=Label3D.new()
-		var yaw:=float(int(structure_orientation.get(p,0)))*PI*.5
-		label.position=Vector3(p)+Vector3(.5,.815,.5)+Vector3(0,0,-.077).rotated(Vector3.UP,yaw)
+		var turn:=int(structure_orientation.get(p,0))
+		var wall:=TORCH_RULES.wall_sign_mount(turn)
+		var yaw:=float(TORCH_RULES.sign_wall_turn(turn) if wall else turn)*PI*.5
+		label.position=Vector3(p)+Vector3(.5,.5 if wall else .815,.5)+Vector3(0,0,.383 if wall else -.077).rotated(Vector3.UP,yaw)
 		label.rotation.y=yaw+PI
 		label.text=str(sign_texts[p])
 		label.font_size=20
@@ -5139,7 +5188,7 @@ func open_sign_editor(cell:Vector3i) -> void:
 
 func lan_set_structure_orientation(cell: Vector3i,turn: int) -> void:
 	if turn<0: structure_orientation.erase(cell)
-	else: structure_orientation[cell]=turn if block_at(cell)==CHEST and TORCH_RULES.chest_orientation_valid(turn) else clampi(turn,0,8 if block_at(cell)==TORCH else (7 if block_at(cell)==WOOD_ROOF else 3))
+	else: structure_orientation[cell]=turn if block_at(cell)==CHEST and TORCH_RULES.chest_orientation_valid(turn) else clampi(turn,0,8 if block_at(cell) in [TORCH,WOOD_SIGN] else (7 if block_at(cell)==WOOD_ROOF else 3))
 
 func lan_update_torch_cell(cell: Vector3i,kind: int) -> void:
 	if kind==TORCH:
@@ -5405,6 +5454,8 @@ func fall_damage(distance: float) -> int:
 
 func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	if amount<=0: return
+	var awaiting_fall_death:bool=lan_mode and is_instance_valid(lan) and not lan.hosting and health<=amount
+	if not awaiting_fall_death:play_game_sfx("pain")
 	if sleep_phase in [1,2,3,4]: cancel_sleep_presentation()
 	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	health=maxi(0,health-amount)
@@ -5433,6 +5484,7 @@ func apply_damage(amount: int, reason: String="Dano de queda") -> void:
 	update_health()
 
 func reset_survival() -> void:
+	cancel_food_eating()
 	regeneration_timer=-HUNGER_RULES.DAMAGE_DELAY
 	suffocation_timer=0.0
 	hunger=100.0
@@ -5452,11 +5504,14 @@ func suffocation_solid_point(pos: Vector3) -> bool:
 	var local:=pos-Vector3(cell)
 	if kind==FURNACE: return local.x>.025 and local.x<.975 and local.z>.025 and local.z<.975
 	if kind==WOOD_SLAB: return local.y<.5
-	var turn:=int(structure_orientation.get(cell,0))
+	var turn:=village_roof_turn(cell) if kind==WOOD_ROOF else int(structure_orientation.get(cell,0))
+	if kind==WOOD_ROOF:
+		local=roof_rotate_cardinal(local-Vector3(.5,0,.5),-turn)+Vector3(.5,0,.5)
+		return (1.0-local.y if turn>=4 else local.y)<local.z
 	var yaw:=float(posmod(turn,4))*PI*.5
 	local=(local-Vector3(.5,0,.5)).rotated(Vector3.UP,-yaw)+Vector3(.5,0,.5)
 	if kind==WOOD_STAIRS: return local.y<.5 or local.z>.5
-	return (1.0-local.y if turn>=4 else local.y)<.12+.88*local.z # closed sloping roof mesh
+	return false
 
 func head_embedded_in_solid(head: Vector3) -> bool:
 	if not head.is_finite() or head.y<MIN_Y or head.y>MAX_Y+1: return false
@@ -5546,6 +5601,84 @@ func _save_name_from_menu()->void:
 	player_name_status.text="Nome salvo neste dispositivo." if not clean.is_empty() else "Sem apelido novo; nome padrão da sessão."
 	player_name_entry.release_focus()
 
+func play_game_sfx(event:String,source:Variant=null)->bool:
+	if not is_instance_valid(game_sfx):return false
+	var listener:=camera.global_position if is_instance_valid(camera) else Vector3.ZERO
+	return bool(game_sfx.play(event,source,listener))
+
+func play_break_sfx(kind:int,cell:Vector3i)->void:
+	if kind not in [AIR,WATER,BEDROCK]:
+		play_game_sfx(GAME_SFX.break_event(kind),Vector3(cell)+Vector3.ONE*.5)
+
+# Animation calls only at accepted bite beats (solo and authoritative LAN).
+func notify_food_chew(source:Variant=null)->void:
+	play_game_sfx("chew",source)
+
+func make_sfx_volume_option(parent:Container)->void:
+	# Share the graphics settings row. A second full-height row pushes the
+	# expanded pause menu beyond a 720p window on some font metrics.
+	var row:Container=view_distance_choice.get_parent() if is_instance_valid(view_distance_choice) else HBoxContainer.new()
+	if row.get_parent()==null:parent.add_child(row)
+	var label:=Label.new();label.text="Som";label.tooltip_text="Volume dos efeitos";MENU_STYLE.label(label)
+	row.add_child(label)
+	sfx_volume_choice=OptionButton.new();sfx_volume_choice.name="LocalEffectsVolume"
+	sfx_volume_choice.custom_minimum_size.x=94
+	sfx_volume_choice.add_theme_font_size_override("font_size",16)
+	for option:Array in [["Desligado",0],["Baixo",25],["Médio",45],["Normal",65],["Alto",85],["Máximo",100]]:
+		sfx_volume_choice.add_item(option[0],option[1])
+	var best:=0;var nearest:=INF
+	for i in range(sfx_volume_choice.item_count):
+		var diff:=absf(float(sfx_volume_choice.get_item_id(i))*.01-float(game_sfx.level))
+		if diff<nearest:nearest=diff;best=i
+	sfx_volume_choice.select(best)
+	sfx_volume_choice.item_selected.connect(func(index:int):game_sfx.set_level(float(sfx_volume_choice.get_item_id(index))*.01))
+	sfx_volume_choice.tooltip_text="Som local neste aparelho (não altera a partida LAN)."
+	row.add_child(sfx_volume_choice)
+
+# At ~2 Hz, choose just the nearest living wolf and goblin. The shared
+# spatial pool and per-effect cooldown stop overlapping roars/spam.
+func advance_game_sfx(dt:float)->void:
+	if not is_instance_valid(game_sfx) or game_sfx.level<=0.0 or not is_instance_valid(player) or not is_instance_valid(camera):return
+	if (menu_open and not lan_mode) or lan_exit_pending or lan_disconnected or (lan_mode and (not is_instance_valid(lan) or not lan.ready_for_play)):return
+	sfx_nearby_tick-=dt
+	sfx_ambient_tick-=dt
+	if sfx_nearby_tick<=0.0:
+		sfx_nearby_tick=.5
+		var nearest_wolf:=Vector3.INF
+		var best:=144.0
+		var ear:=camera.global_position
+		if is_instance_valid(mob_manager):
+			for entry:Dictionary in mob_manager.creatures.values():
+				if entry.get("species","")!="wolf" or int(entry.get("hp",0))<=0:continue
+				var body:Node3D=entry.get("body")
+				if not is_instance_valid(body):continue
+				var point:=body.global_position+Vector3.UP*.55
+				var d:=ear.distance_squared_to(point)
+				if d<best:best=d;nearest_wolf=point
+		if nearest_wolf.is_finite():play_game_sfx("wolf",nearest_wolf)
+		if is_instance_valid(goblin) and goblin.visible and goblin_health>0:
+			var point:=goblin.global_position+Vector3.UP*1.0
+			if ear.distance_squared_to(point)<169.0:play_game_sfx("goblin",point)
+	# Optional sparse natural ambience, never loops: only exposed terrain,
+	# or nearby actual water, no expensive area scan or music.
+	if sfx_ambient_tick<=0.0:
+		sfx_ambient_tick=8.0+game_sfx.random.randf_range(0.0,3.0)
+		var feet:=player.global_position
+		var cell:=Vector3i(floori(feet.x),floori(feet.y),floori(feet.z))
+		if in_water(camera.global_position):return
+		for offset:Vector3i in [Vector3i(0,-1,0),Vector3i(2,-1,0),Vector3i(-2,-1,0),Vector3i(0,-1,2),Vector3i(0,-1,-2)]:
+			var wet:=cell+offset
+			if block_at(wet)==WATER:
+				play_game_sfx("stream",Vector3(wet)+Vector3.ONE*.5)
+				return
+		if feet.y<float(height_at(cell.x,cell.z))+.4:return
+		var biome:=biome_at(cell.x,cell.z) if world_biomes else 0
+		var daylight:=day_clock<DAY_SECONDS
+		if daylight and biome in [0,1]:
+			play_game_sfx("bird",feet+Vector3(4,3,-4))
+		elif biome in [2,3,4]:
+			play_game_sfx("wind",feet+Vector3(3,1,2))
+
 func make_menu(canvas: CanvasLayer) -> void:
 	var root := Control.new()
 	canvas.add_child(root)
@@ -5574,7 +5707,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.108"
+	title.text="Reino Goblin 0.1.109"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5594,6 +5727,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 		active_lan_title_field.text_submitted.connect(func(_value:String):rename_active_lan_world())
 		active_lan_name_row.hide()
 	make_view_distance_option(box)
+	make_sfx_volume_option(box)
 	var grid:=GridContainer.new()
 	grid.columns=2
 	grid.add_theme_constant_override("h_separation",10)
@@ -10069,6 +10203,7 @@ func lan_set_hunger(food: float) -> void:
 func lan_survival_event(hp: int,amount: int,dead: bool,spawn: Vector3,reason: String,air: float,food: float) -> void:
 	health=clampi(hp,1,100)
 	if amount>0:
+		play_game_sfx("pain")
 		hit_flash=.55
 		if is_instance_valid(hotbar): hotbar.call("flash_damage",amount)
 		hit_text="%s: %d" % [reason,amount]
@@ -10419,7 +10554,7 @@ func load_lab(force_headless: bool=false) -> void:
 		for row in orientations:
 			if row is Array and row.size()==4:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=int(row[3]) if int(changes.get(cell,AIR))==CHEST and TORCH_RULES.chest_orientation_valid(int(row[3])) else clampi(int(row[3]),0,8 if int(changes.get(cell,AIR))==TORCH else (7 if int(changes.get(cell,AIR))==WOOD_ROOF else 3))
+				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=int(row[3]) if int(changes.get(cell,AIR))==CHEST and TORCH_RULES.chest_orientation_valid(int(row[3])) else clampi(int(row[3]),0,8 if int(changes.get(cell,AIR)) in [TORCH,WOOD_SIGN] else (7 if int(changes.get(cell,AIR))==WOOD_ROOF else 3))
 	for row in data.get("signs",[]):
 		if row is Array and row.size()==4:
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
@@ -10535,6 +10670,9 @@ func _notification(what: int) -> void:
 		else: call_deferred("_save_and_quit")
 
 func _ready() -> void:
+	game_sfx=GAME_SFX.new()
+	game_sfx.name="GameSFX"
+	add_child(game_sfx)
 	view_distance_radius=GRAPHICS_PREFS.load_radius()
 	var lan_args:=OS.get_cmdline_user_args()
 	var switched_world:=get_tree().root.has_meta(BOOT_ARGS_META)
@@ -10574,7 +10712,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.108"
+	get_window().title = "Reino Goblin 0.1.109"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -12089,6 +12227,7 @@ func canonical_eye_position()->Vector3:
 	return camera.global_position
 
 func begin_sleep_presentation() -> void:
+	cancel_food_eating()
 	if is_instance_valid(camera) and is_instance_valid(player):
 		if sleep_phase==0:sleep_rest_camera=camera.transform
 		sleep_camera_from=camera.global_transform
@@ -12160,6 +12299,7 @@ func clear_sleep_presentation() -> void:
 		sleep_overlay.hide()
 
 func _process(dt:float) -> void:
+	advance_game_sfx(dt)
 
 	if performance_logger.enabled:
 		var now:=Time.get_ticks_usec()
@@ -12305,6 +12445,7 @@ func _perf__physics_process(dt: float) -> void:
 	if is_instance_valid(player): advance_furnaces(dt)
 	if not is_instance_valid(player): return
 	var ui_blocks_input:=menu_open or command_open or inventory_open or (is_instance_valid(sign_dialog) and sign_dialog.visible)
+	if ui_blocks_input or sleep_phase!=0 or lan_exit_pending or lan_disconnected:cancel_food_eating()
 	if ui_blocks_input:
 		if is_instance_valid(mining_view): mining_view.hide()
 		# Solo may pause; a LAN player's personal UI must never pause their
@@ -12687,13 +12828,54 @@ func reset_mining_feedback() -> void:
 func refresh_mining_view(dt: float) -> void:
 	if not is_instance_valid(mining_view): return
 	if Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED or menu_open or command_open or inventory_open or lan_exit_pending:
+		cancel_food_eating()
 		mining_view.hide()
 		return
 	update_mining_view_pose(dt)
 
+func begin_food_eating(kind:int)->void:
+	# This method is presentation-only: caller already committed stock/hunger.
+	if kind not in EDIBLE_CROPS and kind!=ITEM_APPLE:return
+	if menu_open or command_open or inventory_open or sleep_phase!=0 or lan_exit_pending or lan_disconnected:return
+	var held:=selected_material()
+	if held!=kind and held!=AIR and not (kind==ITEM_VEGETABLE_STEW and held==ITEM_WOOD_BOWL):return
+	food_eat_kind=kind
+	food_eat_slot=selected
+	food_eat_elapsed=0.0
+	food_eat_beats=0
+
+func cancel_food_eating()->void:
+	food_eat_kind=AIR
+	food_eat_elapsed=0.0
+	food_eat_beats=0
+
+static func food_bite_weight(elapsed:float)->float:
+	# Three visible lift/return arcs. Rounded apex, no instantaneous snap.
+	var phase:=fposmod(elapsed,.44)/.44
+	return pow(sin(PI*phase),1.35)
+
+func advance_food_eating(dt:float)->float:
+	if food_eat_kind==AIR:return 0.0
+	var held:=selected_material()
+	if selected!=food_eat_slot or (held!=food_eat_kind and held!=AIR and not (food_eat_kind==ITEM_VEGETABLE_STEW and held==ITEM_WOOD_BOWL)) or mining_kind!=AIR:
+		cancel_food_eating()
+		return 0.0
+	food_eat_elapsed=minf(FOOD_EAT_DURATION,food_eat_elapsed+maxf(0.0,dt))
+	while food_eat_beats<FOOD_EAT_BEATS.size() and food_eat_elapsed>=FOOD_EAT_BEATS[food_eat_beats]:
+		food_eat_beats+=1
+		# The dedicated SFX patch supplies this callback; one invocation per bite.
+		if has_method("notify_food_chew"):call("notify_food_chew")
+	if food_eat_elapsed>=FOOD_EAT_DURATION:
+		cancel_food_eating()
+		return 0.0
+	return food_bite_weight(food_eat_elapsed)
+
 func update_mining_view_pose(dt: float) -> void:
+	var bite:=advance_food_eating(dt)
 	var held: int=selected_material()
 	if stock(held)<=0: held=AIR
+	# Even the LAST apple remains visible during the accepted bite.
+	if food_eat_kind!=AIR:held=food_eat_kind
 	if mining_view_kind!=held:
 		mining_view_kind=held
 		configure_held_visual(mining_view_tool,held)
@@ -12709,6 +12891,9 @@ func update_mining_view_pose(dt: float) -> void:
 	# Swing from the lower-right corner toward the block; return to rest between hits.
 	var target_position:=MINING_VIEW_IDLE+Vector3(-.21,.105,-.09)*strike
 	var target_rotation:=Vector3(-.64,0,.70)*strike
+	if food_eat_kind!=AIR:
+		target_position=MINING_VIEW_IDLE+Vector3(-.35,.39,.34)*bite
+		target_rotation=Vector3(-.78,.18,.55)*bite
 	var response: float=clampf(dt*22.0,0.0,1.0)
 	mining_view_pose_position=mining_view_pose_position.lerp(target_position,response)
 	mining_view_pose_rotation=mining_view_pose_rotation.lerp(target_rotation,response)
@@ -12914,7 +13099,10 @@ func mining_emit_confirmed(pending:Dictionary) -> void:
 	var cell:Vector3i=pending["cell"]
 	var tool:=int(pending["tool"])
 	if block_at(cell)==AIR:
-		emit_mining_debris(cell,int(pending["kind"]),pending.get("normal",Vector3.UP))
+		var broken_kind:=int(pending["kind"])
+		if broken_kind in STRUCTURE_BLOCKS and broken_kind not in [CHEST,FURNACE,TORCH,RABBIT_RUG]:
+			play_break_sfx(broken_kind,cell)
+		emit_mining_debris(cell,broken_kind,pending.get("normal",Vector3.UP))
 		if int(pending["kind"])==GLASS:
 			hit_text="Vidro estilhaçado! Não pode ser recuperado."
 		elif not LAN_SESSION.mining_yields(int(pending["kind"]),tool):
@@ -13315,6 +13503,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_Q:
+		cancel_food_eating()
 		drop_selected()
 		get_viewport().set_input_as_handled()
 		return
@@ -13345,6 +13534,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		look_pitch=clampf(look_pitch-event.relative.y*.0025,-1.52,1.52)
 		camera.rotation.x=look_pitch
 	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT]:
+		if event.button_index==MOUSE_BUTTON_LEFT:cancel_food_eating()
 		cancel_mining()
 		# Armor changes are deliberate inventory-column actions only. Holding
 		# a second matching piece (or waiting for a Q-drop acknowledgement)
@@ -13485,7 +13675,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.108 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.109 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

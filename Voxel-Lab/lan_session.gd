@@ -9,7 +9,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 39
+const PROTOCOL := 40
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -1325,9 +1325,9 @@ func _avatar_triangle(surface: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,tint
 	surface.add_vertex(c)
 	surface.add_vertex(b)
 
-func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
+func _avatar_mesh(slot: int,wolf_mask:int=0,arm_separate:bool=false) -> ArrayMesh:
 	var color_index:=clampi(slot-1,0,MAX_PLAYERS-1)
-	var key:=color_index+wolf_mask*MAX_PLAYERS
+	var key:=color_index+wolf_mask*MAX_PLAYERS+(256*MAX_PLAYERS if arm_separate else 0)
 	if avatar_meshes.has(key): return avatar_meshes[key]
 	if avatar_meshes.size()>=64:avatar_meshes.clear()
 	var shirt: Color=SLOT_COLORS[color_index]
@@ -1353,12 +1353,13 @@ func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
 	for side in [-1.0,1.0]:
 		_avatar_beveled(surface,Vector3(side*.118,.105,-.05),Vector3(.215,.21,.335),boots,.027)
 		_avatar_beveled(surface,Vector3(side*.118,.385,0),Vector3(.19,.48,.25),trousers,.04)
-		_avatar_beveled(surface,Vector3(side*.292,1.085,0),Vector3(.19,.25,.23),shirt,.04)
-		_avatar_beveled(surface,Vector3(side*.287,.87,0),Vector3(.155,.23,.19),shirt.darkened(.10),.029)
-		_avatar_beveled(surface,Vector3(side*.283,.70,-.012),Vector3(.145,.15,.18),skin,.032)
-		if wolf_mask&2:_avatar_box(surface,Vector3(side*.287,.79,0),Vector3(.17,.075,.21),cuffs)
+		if not arm_separate or side<0.0:
+			_avatar_beveled(surface,Vector3(side*.292,1.085,0),Vector3(.19,.25,.23),shirt,.04)
+			_avatar_beveled(surface,Vector3(side*.287,.87,0),Vector3(.155,.23,.19),shirt.darkened(.10),.029)
+			_avatar_beveled(surface,Vector3(side*.283,.70,-.012),Vector3(.145,.15,.18),skin,.032)
+			if wolf_mask&2:_avatar_box(surface,Vector3(side*.287,.79,0),Vector3(.17,.075,.21),cuffs)
+			if wolf_mask&32:_avatar_box(surface,Vector3(side*.30,1.13,0),Vector3(.23,.15,.27),steel_edge)
 		if wolf_mask&8:_avatar_box(surface,Vector3(side*.118,.18,0),Vector3(.23,.07,.28),cuffs)
-		if wolf_mask&32:_avatar_box(surface,Vector3(side*.30,1.13,0),Vector3(.23,.15,.27),steel_edge)
 		if wolf_mask&64:_avatar_box(surface,Vector3(side*.118,.37,-.13),Vector3(.18,.14,.055),steel_highlight)
 		if wolf_mask&128:_avatar_box(surface,Vector3(side*.118,.095,-.172),Vector3(.21,.12,.10),steel)
 	_avatar_beveled(surface,Vector3(0,.94,0),Vector3(.48,.62,.29),shirt,.065)
@@ -1397,6 +1398,108 @@ func _held_item_kind(id:int) -> int:
 	if selected<1 or selected>slots.size(): return 0
 	var kind:int=int(slots[selected-1])
 	return kind if kind in STORE.ITEMS and int(inventories.get(id,{}).get(kind,0))>0 else 0
+
+# Two visual-only arm hinges reuse the player's own faceted shirt, skin,
+# wolf/steel shoulder detail. The existing collision body never changes.
+func _avatar_food_arm(visual:MeshInstance3D,slot:int,mask:int)->Node3D:
+	var shirt:Color=SLOT_COLORS[clampi(slot-1,0,MAX_PLAYERS-1)]
+	if mask&2:shirt=Color("#82766b")
+	if mask&32:shirt=Color("#aab8c0")
+	var upper:=MeshInstance3D.new()
+	upper.name="EatingArm"
+	var surf:=SurfaceTool.new()
+	surf.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_avatar_beveled(surf,Vector3(0,-.125,0),Vector3(.19,.25,.23),shirt,.04)
+	if mask&32:_avatar_box(surf,Vector3(.008,-.08,0),Vector3(.23,.15,.27),Color("#53636e"))
+	upper.mesh=surf.commit()
+	upper.material_override=visual.material_override
+	visual.add_child(upper)
+	upper.position=Vector3(.292,1.21,0)
+	var lower:=MeshInstance3D.new()
+	lower.name="Forearm"
+	surf=SurfaceTool.new()
+	surf.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_avatar_beveled(surf,Vector3(-.005,-.09,0),Vector3(.155,.23,.19),shirt.darkened(.10),.029)
+	_avatar_beveled(surf,Vector3(-.009,-.26,-.012),Vector3(.145,.15,.18),Color("#d7ab7f"),.032)
+	if mask&2:_avatar_box(surf,Vector3(-.005,-.17,0),Vector3(.17,.075,.21),Color("#d0c4b5"))
+	lower.mesh=surf.commit()
+	lower.material_override=visual.material_override
+	upper.add_child(lower)
+	lower.position=Vector3(0,-.25,0)
+	return upper
+
+func _begin_avatar_food(id:int,kind:int)->void:
+	if not avatars.has(id):return
+	var avatar:StaticBody3D=avatars[id]
+	if bool(avatar.get_meta("contact_sleeping",false)) or int(avatar.get_meta("sleep_visual_state",0))!=0:return
+	var visual:MeshInstance3D=avatar.get_node("PlayerVisual")
+	var arm:=visual.get_node_or_null("EatingArm")
+	if is_instance_valid(arm):
+		visual.remove_child(arm)
+		arm.queue_free()
+	var slot:=int(avatar.get_meta("lan_slot",1))
+	var mask:=int(avatar.get_meta("wolf_mask",0))
+	visual.mesh=_avatar_mesh(slot,mask,true)
+	_avatar_food_arm(visual,slot,mask)
+	avatar.set_meta("food_kind",kind)
+	avatar.set_meta("food_elapsed",0.0)
+	avatar.set_meta("food_beats",0)
+	var item:MeshInstance3D=visual.get_node_or_null("HeldItem")
+	if is_instance_valid(item):game.configure_held_visual(item,kind,true)
+
+func _end_avatar_food(avatar:StaticBody3D)->void:
+	if not avatar.has_meta("food_kind"):return
+	avatar.remove_meta("food_kind")
+	avatar.remove_meta("food_elapsed")
+	avatar.remove_meta("food_beats")
+	var visual:MeshInstance3D=avatar.get_node("PlayerVisual")
+	var arm:=visual.get_node_or_null("EatingArm")
+	if is_instance_valid(arm):
+		visual.remove_child(arm)
+		arm.queue_free()
+	visual.mesh=_avatar_mesh(int(avatar.get_meta("lan_slot",1)),int(avatar.get_meta("wolf_mask",0)))
+	var item:MeshInstance3D=visual.get_node_or_null("HeldItem")
+	if is_instance_valid(item):game.configure_held_visual(item,int(item.get_meta("held_kind",0)),true)
+
+func _advance_avatar_food(avatar:StaticBody3D,dt:float)->void:
+	if not avatar.has_meta("food_kind"):return
+	var elapsed:=float(avatar.get_meta("food_elapsed",0.0))+maxf(dt,0.0)
+	if bool(avatar.get_meta("contact_sleeping",false)) or int(avatar.get_meta("sleep_visual_state",0))!=0:
+		_end_avatar_food(avatar)
+		return
+	avatar.set_meta("food_elapsed",elapsed)
+	var beats:=int(avatar.get_meta("food_beats",0))
+	var moments:Array=[.23,.67,1.11]
+	while beats<moments.size() and elapsed>=moments[beats]:
+		beats+=1
+		if game.has_method("notify_food_chew"):game.notify_food_chew(avatar.global_position+Vector3.UP*1.41)
+	avatar.set_meta("food_beats",beats)
+	if elapsed>=1.32:
+		_end_avatar_food(avatar)
+		return
+	var bite:float=game.food_bite_weight(elapsed)
+	var visual:MeshInstance3D=avatar.get_node("PlayerVisual")
+	var arm:Node3D=visual.get_node_or_null("EatingArm")
+	if not is_instance_valid(arm):return
+	var lower:Node3D=arm.get_node("Forearm")
+	arm.rotation=Vector3(1.18*bite,0,-.75*bite)
+	lower.rotation=Vector3(2.02*bite,0,-.30*bite)
+	var item:MeshInstance3D=visual.get_node_or_null("HeldItem")
+	if is_instance_valid(item) and item.mesh!=null:
+		var wrist:=arm.transform*lower.transform*Vector3(-.009,-.26,-.085)
+		item.rotation=Vector3(-.3*bite,.35,.16)
+		item.position=wrist-item.basis*item.mesh.get_aabb().get_center()
+		item.show()
+
+func _show_food_eaten(peer:int,kind:int)->void:
+	if kind not in [8,45,61,62,74]:return
+	if peer==multiplayer.get_unique_id():
+		if game.has_method("begin_food_eating"):game.begin_food_eating(kind)
+	elif is_instance_valid(game) and game.has_method("food_bite_weight"):_begin_avatar_food(peer,kind)
+
+@rpc("authority","call_remote","reliable")
+func _food_eaten(peer:int,kind:int)->void:
+	if ready_for_play:_show_food_eaten(peer,kind)
 
 func _canonical_eye()->Vector3:
 	return game.canonical_eye_position() if game.has_method("canonical_eye_position") else game.camera.global_position
@@ -1452,6 +1555,7 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 			avatar.set_meta("lan_label",label)
 			avatar.get_node("PlayerLabel").text=label
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
+			_end_avatar_food(avatar)
 			snapped=true
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
@@ -1460,11 +1564,15 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 	avatar.set_meta("contact_sleeping",sleeping!=null)
 	avatar.collision_layer=2|(PLAYER_BODY_LAYER if sleeping==null and Time.get_ticks_msec()>=int(avatar.get_meta("contact_suppress_until",0)) else 0)
 	if int(avatar.get_meta("wolf_mask",-1))!=wolf_mask:
+		_end_avatar_food(avatar)
 		avatar.get_node("PlayerVisual").mesh=_avatar_mesh(slot,wolf_mask)
 		avatar.set_meta("wolf_mask",wolf_mask)
 	var item:MeshInstance3D=avatar.get_node_or_null("PlayerVisual/HeldItem")
+	if avatar.has_meta("food_kind"):
+		var eating:=int(avatar.get_meta("food_kind"))
+		if sleeping!=null or (held!=eating and held!=0 and not (eating==74 and held==73)):_end_avatar_food(avatar)
 	if is_instance_valid(item) and is_instance_valid(game) and int(item.get_meta("held_kind",-1))!=held:
-		game.configure_held_visual(item,held,true)
+		if not avatar.has_meta("food_kind"):game.configure_held_visual(item,held,true)
 		item.set_meta("held_kind",held)
 	avatar.set_meta("pose_start",avatar.global_position)
 	avatar.set_meta("pose_yaw_start",avatar.rotation.y)
@@ -1505,7 +1613,7 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 	elif sleep_state==3:
 		if is_instance_valid(item):item.hide()
 	else:
-		if is_instance_valid(item):item.visible=held!=0 and item.mesh!=null
+		if is_instance_valid(item):item.visible=(held!=0 or avatar.has_meta("food_kind")) and item.mesh!=null
 		visual.top_level=false
 		visual.position=Vector3.ZERO
 		visual.rotation=Vector3.ZERO
@@ -1555,6 +1663,7 @@ func _advance_avatars(dt: float) -> void:
 		# Compress the visual only, matching the existing .17 m camera
 		# drop. Feet stay anchored, the full-height collision is untouched.
 		var mesh:MeshInstance3D=avatar.get_node_or_null("PlayerVisual")
+		_advance_avatar_food(avatar,dt)
 		if is_instance_valid(mesh) and _advance_sleep_avatar(avatar,mesh,dt):continue
 		if is_instance_valid(mesh) and not mesh.top_level:
 			var scale_y:=move_toward(mesh.scale.y,float(avatar.get_meta("crouch_target",1.0)),(1.0-AVATAR_CROUCH_SCALE)*maxf(dt,0.0)/AVATAR_CROUCH_SECONDS)
@@ -2256,6 +2365,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	var delta:=0
 	var materials: Array[int]=[]
 	var detached: Array[Vector3i]=[]
+	var wall_signs:Array[Vector3i]=[]
 	var above:=cell+Vector3i.UP
 	var detached_rug:bool=not placing and game.block_at(above)==STORE.RABBIT_RUG
 	var detached_crop:bool=not placing and game.crop_growth.has(above)
@@ -2277,7 +2387,8 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 			var turn:=int(orientations.get(adjacent,0))
 			if turn>=4 and turn<=8 and STORE.torch_normal(turn)==normal and game.block_at(adjacent)==32:
 				detached.append(adjacent)
-		var loot_max:=materials.size()+detached.size()+(1 if detached_rug else 0)+crop_max+(1 if detached_sapling else 0)+int(chest_plan.get("total",0))
+		wall_signs=STORE.wall_sign_cells(cell,game.block_at,orientations)
+		var loot_max:=materials.size()+detached.size()+wall_signs.size()+(1 if detached_rug else 0)+crop_max+(1 if detached_sapling else 0)+int(chest_plan.get("total",0))
 		if loot_max>0 and not _can_spawn_ground(loot_max): return
 	# A furnace containing only spent/paid residual heat may be broken. Clear
 	# that credit only after all edit/loot-capacity checks have succeeded.
@@ -2290,6 +2401,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if peer!=1: _commit_block.rpc_id(peer,cell,next,id,stock_kind,delta)
 	if not placing:
 		if detached_rug:_detach_rug(above)
+		for sign:Vector3i in wall_signs:_detach_wall_sign(sign)
 		if detached_crop: _drop_detached_crop(above)
 		if detached_sapling:
 			var sapling:int=game.sapling_kind(above)
@@ -2305,7 +2417,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 
 func _set_turn(cell: Vector3i,turn: int) -> void:
 	if turn<0: orientations.erase(cell)
-	else: orientations[cell]=turn if game.block_at(cell)==30 and STORE.chest_orientation_valid(turn) else clampi(turn,0,8 if game.block_at(cell)==32 else (7 if game.block_at(cell)==STORE.ROOF else 3))
+	else: orientations[cell]=turn if game.block_at(cell)==30 and STORE.chest_orientation_valid(turn) else clampi(turn,0,8 if game.block_at(cell) in [32,57] else (7 if game.block_at(cell)==STORE.ROOF else 3))
 	if game.has_method("lan_set_structure_orientation"): game.lan_set_structure_orientation(cell,turn)
 
 # Same full-height capsule envelope on host and guests; slight foot inset
@@ -2363,6 +2475,8 @@ func _try_trapped_rollback(id:int,cell:Vector3i,pos:Vector3,prior:Vector3,elapse
 	if game.block_at(cell)!=kind or not player_body_box(pos).intersects(AABB(Vector3(cell),Vector3.ONE)): return
 	if pos.distance_to(prior)>clampf(elapsed*10.0+.55,.55,2.0): return
 	if not game.has_method("lan_find_overlap_escape") or game.lan_find_overlap_escape(pos,[cell]).is_finite(): return
+	var detached_signs:=STORE.wall_sign_cells(cell,game.block_at,orientations)
+	if not detached_signs.is_empty() and not _can_spawn_ground(detached_signs.size()):return
 	var owner:String=record["owner"]
 	if not profiles.has(owner): return
 	var owner_id:=0
@@ -2380,6 +2494,7 @@ func _try_trapped_rollback(id:int,cell:Vector3i,pos:Vector3,prior:Vector3,elapse
 	_apply_block(cell,0,0,kind,0)
 	for peer:int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,0,0,kind,0)
+	for sign:Vector3i in detached_signs:_detach_wall_sign(sign)
 	if owner_id!=0: _send_stock(owner_id)
 
 func _room_for_edits(cells: Array) -> bool:
@@ -2405,6 +2520,13 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 	if placing:
 		if old!=0 or game.crop_growth.has(cell) or _occupied(cell,id): return
 		var turn:=_turn_for(id)
+		if kind==57:
+			if mount<4 or mount>8:return
+			if STORE.wall_sign_mount(mount):
+				var support:=cell-STORE.torch_normal(mount)
+				game.ensure_dynamic_tree(game.sector_at(support))
+				if game.block_at(support) not in STORE.WALL_SIGN_SUPPORT or (game.has_method("wall_sign_supported") and not game.wall_sign_supported(cell,mount)):return
+				turn=mount
 		if kind==STORE.ROOF:
 			if mount not in [STORE.ROOF_MOUNT_NORMAL,STORE.ROOF_MOUNT_INVERTED]:return
 			if mount==STORE.ROOF_MOUNT_INVERTED:turn+=4
@@ -3174,6 +3296,12 @@ func _sign_sync(cell:Vector3i,text:String) -> void:
 	if game.has_method("lan_apply_sign"): game.lan_apply_sign(cell,text)
 
 # Only authoritative callers use this after reserving ground-drop capacity.
+func _detach_wall_sign(cell:Vector3i)->void:
+	if not hosting or game.block_at(cell)!=57 or not STORE.wall_sign_mount(int(orientations.get(cell,0))):return
+	_broadcast_sign(cell,"")
+	_commit_structure_rows([[cell,0,-1]],0,57,0)
+	_spawn_ground_materials(cell,[57])
+
 func _detach_rug(cell:Vector3i)->void:
 	if not hosting or game.block_at(cell)!=STORE.RABBIT_RUG:return
 	_apply_block(cell,0,0,STORE.RABBIT_RUG,0)
@@ -3243,6 +3371,10 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 	if kind==0 and old in [31,32]: _set_turn(cell,-1)
 	if kind!=0 and game.has_method("lan_displace_water_source"): game.lan_displace_water_source(cell)
 	game.changes[cell]=kind
+	# This path runs exactly once for each participant on an accepted
+	# ordinary block break. Automatic terrain edits carry actor ID zero.
+	if id>0 and kind==0 and old not in [0,7] and game.has_method("play_break_sfx"):
+		game.play_break_sfx(old,cell)
 	if hosting and game.has_method("lan_queue_grass_after_edit"): game.lan_queue_grass_after_edit(cell)
 	if kind==0 and game.has_method("lan_clear_blocked_placement"): game.lan_clear_blocked_placement(cell)
 	if delta<0 and kind!=old and kind not in [0,7,32,STORE.RABBIT_RUG] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47,65]+SPECIES.EXTRA_FULL_BLOCKS)
@@ -3733,6 +3865,10 @@ func _apply_eat(id: int,kind: int=45) -> void:
 			game.starving_timer=0.0
 		if kind==74:game.hit_text="Comeu o ensopado; gamela devolvida."
 	else: _send_survival_event(id,0,false,positions[id],"Ensopado" if kind==74 else "Alimento")
+	# Reliable authority-only visual event, after the stock and hunger commit.
+	_show_food_eaten(id,kind)
+	for peer:int in participants:
+		if peer!=1:_food_eaten.rpc_id(peer,id,kind)
 
 @rpc("authority","call_remote","reliable")
 func _health_update(hp: int) -> void:

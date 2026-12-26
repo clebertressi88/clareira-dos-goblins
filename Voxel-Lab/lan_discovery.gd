@@ -4,7 +4,7 @@ const STORE=preload("res://lan_store.gd")
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 39
+const PROTOCOL := 40
 const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000

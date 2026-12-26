@@ -318,6 +318,14 @@ jobs:
           if ($armorInput -notmatch 'WORLD ARMOR ERRORS 0') { throw 'Clique no mundo, descarte e armadura equipada falharam.' }
           $nonStackable = Run-Godot '--headless --path Voxel-Lab --script res://test_nonstackable_items.gd' (Join-Path $testRoot 'nonstackable-items')
           if ($nonStackable -notmatch 'NONSTACKABLE ERRORS 0') { throw 'Ferramentas e armaduras individuais, descarte e migracao de pilhas falharam.' }
+          $foodAnimation = Run-Godot '--headless --path Voxel-Lab --script res://test_food_animation.gd' (Join-Path $testRoot 'food-animation')
+          if ($foodAnimation -notmatch 'FOOD ANIMATION ERRORS 0') { throw 'Animacao e som de alimento confirmado falharam.' }
+          $originalSfx = Run-Godot '--headless --path Voxel-Lab --script res://test_original_sfx.gd' (Join-Path $testRoot 'original-sfx')
+          if ($originalSfx -notmatch 'ORIGINAL SFX ERRORS 0') { throw 'Sons originais, variacao e autoridade falharam.' }
+          $wallSign = Run-Godot '--headless --path Voxel-Lab --script res://test_wall_sign.gd' (Join-Path $testRoot 'wall-sign')
+          if ($wallSign -notmatch 'WALL SIGN ERRORS 0') { throw 'Placa lateral, montagem e persistencia falharam.' }
+          $roofContinuity = Run-Godot '--headless --path Voxel-Lab --script res://test_roof_continuity.gd' (Join-Path $testRoot 'roof-continuity')
+          if ($roofContinuity -notmatch 'ROOF CONTINUITY errors=0') { throw 'Continuidade de malha de telhado falhou.' }
           $handWall = Run-Godot '--headless --path Voxel-Lab --script res://test_hand_wall.gd' (Join-Path $testRoot 'hand-wall')
           if ($handWall -notmatch 'HAND WALL ERRORS 0') { throw 'Mao e ferramenta perto de parede, colisoes parciais e LAN falharam.' }
           $saplingClock = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_sapling_clock.gd' (Join-Path $testRoot 'lan-sapling-clock')
