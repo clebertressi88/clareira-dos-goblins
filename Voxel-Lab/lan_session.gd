@@ -8,8 +8,9 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 32
+const PROTOCOL := 33
 const WOLF=preload("res://wolf_clothing.gd")
+const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
 const AVATAR_SMOOTH_SECONDS := .10
@@ -168,7 +169,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4,5,6,7] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
+		if map_generation not in [1,2,3,4,5,6,7,8] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
@@ -287,9 +288,9 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int,seed:int=0) -> bool:
-	if value not in [1,2,3,4,5,6,7]: return false
+	if value not in [1,2,3,4,5,6,7,8]: return false
 	if game.has_method("lan_prepare_generation"):
-		if value in [5,6,7]:return bool(game.call("lan_prepare_generation",value,seed))
+		if value in [5,6,7,8]:return bool(game.call("lan_prepare_generation",value,seed))
 		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -364,8 +365,8 @@ func _perf_save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation in [4,5,6,7]: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7] else 0):
+	if terrain_generation in [4,5,6,7,8]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8] else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -664,7 +665,7 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7] or (not SEEDS.valid(seed) if value in [5,6,7] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7] else 0):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8] or (not SEEDS.valid(seed) if value in [5,6,7,8] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8] else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -698,7 +699,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -811,7 +812,7 @@ func _perf__process(dt: float) -> void:
 				crouch_states[id]=false
 			var held:=_held_item_kind(id)
 			var sleeping:Variant=sleep_votes.get(id,null)
-			var wolf_mask:=WOLF.mask(profiles[participants[id]].get("wolf_armor",[]))
+			var wolf_mask:=EQUIP.mask(profiles[participants[id]].get("wolf_armor",[]))
 			snapshot.append([id,positions[id],rotations.get(id,0.0),slot,nickname,float(profiles[participants[id]].get("oxygen",100.0)),int(drown_serials.get(id,0)),float(profiles[participants[id]].get("hunger",100.0)),crouched,held,sleeping,wolf_mask,contact_forces.get(id,Vector3.ZERO)])
 			if id!=1: _update_avatar(id,positions[id],float(rotations.get(id,0.0)),slot,nickname,crouched,held,sleeping,wolf_mask)
 		var mob_rows: Array=game.lan_mob_rows() if game.has_method("lan_mob_rows") else [[],[]]
@@ -1225,7 +1226,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	var eligible:Dictionary={}
 	var asleep:Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=13 or not STORE.whole(row[11],0,15) or not row[12] is Vector3 or not row[12].is_finite() or absf(row[12].y)>.001 or row[12].length()>PLAYER_CONTACT_MAX+.01 or not row[8] is bool or not STORE.whole(row[9],0,STORE.MAX_ITEM_KIND) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=13 or not STORE.whole(row[11],0,255) or not EQUIP.mask_valid(int(row[11])) or not row[12] is Vector3 or not row[12].is_finite() or absf(row[12].y)>.001 or row[12].length()>PLAYER_CONTACT_MAX+.01 or not row[8] is bool or not STORE.whole(row[9],0,STORE.MAX_ITEM_KIND) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id>0 and row[1] is Vector3:
@@ -1297,6 +1298,7 @@ func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
 	var color_index:=clampi(slot-1,0,MAX_PLAYERS-1)
 	var key:=color_index+wolf_mask*MAX_PLAYERS
 	if avatar_meshes.has(key): return avatar_meshes[key]
+	if avatar_meshes.size()>=64:avatar_meshes.clear()
 	var shirt: Color=SLOT_COLORS[color_index]
 	var skin:=Color("#d7ab7f")
 	var hair:=Color("#49342c")
@@ -1305,9 +1307,15 @@ func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
 	var eyes:=Color("#27252a")
 	var fur:=Color("#82766b")
 	var cuffs:=Color("#d0c4b5")
+	var steel:=Color("#aab8c0")
+	var steel_edge:=Color("#53636e")
+	var steel_highlight:=Color("#e3e8e8")
 	if wolf_mask&2:shirt=fur
 	if wolf_mask&4:trousers=fur.darkened(.15)
 	if wolf_mask&8:boots=fur.darkened(.35)
+	if wolf_mask&32:shirt=steel
+	if wolf_mask&64:trousers=steel.darkened(.17)
+	if wolf_mask&128:boots=steel_edge
 	var surface:=SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	# The player faces -Z, as does the camera. Limbs have a visible gap.
@@ -1319,9 +1327,15 @@ func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
 		_avatar_beveled(surface,Vector3(side*.283,.70,-.012),Vector3(.145,.15,.18),skin,.032)
 		if wolf_mask&2:_avatar_box(surface,Vector3(side*.287,.79,0),Vector3(.17,.075,.21),cuffs)
 		if wolf_mask&8:_avatar_box(surface,Vector3(side*.118,.18,0),Vector3(.23,.07,.28),cuffs)
+		if wolf_mask&32:_avatar_box(surface,Vector3(side*.30,1.13,0),Vector3(.23,.15,.27),steel_edge)
+		if wolf_mask&64:_avatar_box(surface,Vector3(side*.118,.37,-.13),Vector3(.18,.14,.055),steel_highlight)
+		if wolf_mask&128:_avatar_box(surface,Vector3(side*.118,.095,-.172),Vector3(.21,.12,.10),steel)
 	_avatar_beveled(surface,Vector3(0,.94,0),Vector3(.48,.62,.29),shirt,.065)
 	_avatar_box(surface,Vector3(0,.65,0),Vector3(.43,.06,.27),SLOT_COLORS[color_index].darkened(.30))
 	if wolf_mask&2:_avatar_box(surface,Vector3(0,1.20,-.02),Vector3(.36,.09,.33),cuffs)
+	if wolf_mask&32:
+		_avatar_beveled(surface,Vector3(0,1.01,-.15),Vector3(.43,.32,.085),steel_highlight,.02)
+		_avatar_box(surface,Vector3(0,.79,-.16),Vector3(.37,.06,.06),steel_edge)
 	_avatar_beveled(surface,Vector3(0,1.27,0),Vector3(.17,.13,.17),skin,.029)
 	_avatar_beveled(surface,Vector3(0,1.50,0),Vector3(.39,.41,.34),skin,.065)
 	_avatar_beveled(surface,Vector3(0,1.68,.01),Vector3(.40,.14,.35),hair,.039)
@@ -1329,6 +1343,10 @@ func _avatar_mesh(slot: int,wolf_mask:int=0) -> ArrayMesh:
 	if wolf_mask&1:
 		_avatar_beveled(surface,Vector3(0,1.73,0),Vector3(.45,.18,.40),fur,.05)
 		_avatar_box(surface,Vector3(0,1.65,0),Vector3(.46,.075,.41),cuffs)
+	if wolf_mask&16:
+		_avatar_beveled(surface,Vector3(0,1.73,0),Vector3(.46,.18,.41),steel,.035)
+		_avatar_box(surface,Vector3(0,1.65,-.026),Vector3(.47,.075,.43),steel_edge)
+		for side in [-1.0,1.0]:_avatar_box(surface,Vector3(side*.202,1.52,.018),Vector3(.055,.20,.31),steel)
 	for side in [-1.0,1.0]:
 		_avatar_box(surface,Vector3(side*.093,1.54,-.171),Vector3(.075,.042,.012),Color("#f2eee3"))
 		_avatar_box(surface,Vector3(side*.093,1.54,-.179),Vector3(.035,.036,.009),eyes)
@@ -2923,7 +2941,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7] else 0): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8] else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:
@@ -3113,6 +3131,8 @@ static func craft_preview(cells: Array) -> Vector2i:
 		if cells in [[10,10,0,0,11,0,0,11,0],[0,10,10,0,11,0,0,11,0]]:return Vector2i(76,1)
 		for k:int in WOLF.ITEMS:
 			if cells==WOLF.PATTERNS[k]:return Vector2i(k,1)
+		for k:int in EQUIP.IRON:
+			if cells==EQUIP.IRON_PATTERNS[k]:return Vector2i(k,1)
 	var cols:=2 if n==4 else 3
 	var filled:=0
 	var wood:=0
@@ -3224,7 +3244,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in WOLF.ITEMS or recipe.x in [16,23,76,STORE.WINDOW_DOOR]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,76,STORE.WINDOW_DOOR]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -3616,28 +3636,89 @@ func request_wolf_armor(kind:int,equip:bool)->void:
 func _wolf_armor_request(kind:int,equip:bool)->void:
 	if multiplayer.is_server():_apply_wolf_armor(multiplayer.get_remote_sender_id(),kind,equip)
 
+# The inventory is partitioned into real hotbar/bag cells, and durable
+# tokens are ordered by those physical positions. Removing/replacing one
+# equipped item is a single transaction; no stack or wear is synthesized.
+func _armor_token_index(kind:int,slots:Array,bag:Array,hot:int,cell:int)->int:
+	var index:=0
+	for i in range(slots.size()):
+		if i==hot:return index
+		if int(slots[i])==kind:index+=1
+	for i in range(bag.size()):
+		if i==cell:return index
+		if int(bag[i][0])==kind:index+=1
+	return -1
+
 func _apply_wolf_armor(id:int,kind:int,equip:bool)->bool:
-	if not hosting or not ready_for_play or save_failed or session_ending or kind not in WOLF.ITEMS or not participants.has(id) or not inventories.has(id):return false
+	if not hosting or not ready_for_play or save_failed or session_ending or kind not in EQUIP.ITEMS or not participants.has(id) or not inventories.has(id):return false
 	if not _rate_limit(id):return false
 	var record:Dictionary=profiles[participants[id]]
-	var armor:=WOLF.as_dict(record.get("wolf_armor",[]))
+	var armor:=EQUIP.as_dict(record.get("wolf_armor",[]))
 	var inv:Dictionary=inventories[id].duplicate()
+	var layout:=_profile_hotbar(id)
+	var slots:Array=layout["slots"].duplicate()
+	var amounts:Array=layout["amounts"].duplicate()
+	var bag:Array=layout["bag_rows"].duplicate(true)
 	var items:=STORE.tools_from_rows(record.get("tools",[]))
-	var uses:Array=items.get(kind,[])
+	var hot:=-1
+	var cell:=-1
+	var returned_kind:=0
+	var returned_uses:=0
 	if equip:
-		if armor.has(kind) or int(inv.get(kind,0))<1 or uses.is_empty():return false
-		armor[kind]=int(uses.pop_front())
-		inv[kind]=int(inv[kind])-1
+		var uses:Array=items.get(kind,[])
+		if armor.has(kind) or int(inv.get(kind,0))<1 or uses.size()!=int(inv.get(kind,0)):return false
+		var source:=_selected_source(id,kind)
+		hot=source-1 if source>0 else slots.find(kind)
+		if hot<0:
+			for i in range(bag.size()):
+				if int(bag[i][0])==kind:cell=i;break
+			if cell<0:return false
+		var index:=_armor_token_index(kind,slots,bag,hot,cell)
+		if index<0 or index>=uses.size():return false
+		armor[kind]=int(uses.pop_at(index))
+		if uses.is_empty():inv.erase(kind);items.erase(kind)
+		else:inv[kind]=uses.size();items[kind]=uses
+		if hot>=0:slots[hot]=0;amounts[hot]=0
+		else:bag[cell]=STORE.BAG.EMPTY.duplicate()
+		# Swap the other material into the vacated physical cell so even a
+		# full inventory can replace equipment, preserving its exact wear.
+		var other:=EQUIP.alternate(kind)
+		if armor.has(other):
+			returned_kind=other
+			returned_uses=int(armor[other])
+			armor.erase(other)
 	else:
 		if not armor.has(kind) or _inventory_room(id,kind)<1:return false
-		uses.append(int(armor[kind]))
+		returned_kind=kind
+		returned_uses=int(armor[kind])
 		armor.erase(kind)
-		inv[kind]=int(inv.get(kind,0))+1
-	items[kind]=uses
+		# Prefer an actual backpack cell; otherwise a free hotbar cell.
+		for i in range(mini(bag.size(),STORE.INVENTORY_SLOTS)):
+			if int(bag[i][0])==0:cell=i;break
+		if cell<0:
+			hot=slots.find(0)
+			if hot<0:return false
+	if returned_kind>0:
+		var returned:Array=items.get(returned_kind,[])
+		if returned.size()!=int(inv.get(returned_kind,0)) or returned.size()>=STORE.MAX_TOOL_STACK:return false
+		var index:=_armor_token_index(returned_kind,slots,bag,hot,cell)
+		if index<0 or index>returned.size():return false
+		returned.insert(index,returned_uses)
+		items[returned_kind]=returned
+		inv[returned_kind]=returned.size()
+		if hot>=0:slots[hot]=returned_kind;amounts[hot]=1
+		else:bag[cell]=[returned_kind,1]
+	bag=STORE.BAG.trim(bag)
+	var armor_rows:=EQUIP.as_rows(armor)
+	var tool_rows:=STORE.tool_rows(items)
+	if not EQUIP.valid(armor_rows) or not STORE.valid_tools(tool_rows,inv) or not STORE.hotbar_counts_valid(inv,slots,amounts) or not STORE.BAG.matches(bag,STORE.hotbar_backpack(inv,slots,amounts)):return false
 	inventories[id]=inv
 	record["inventory"]=STORE.inventory_rows(inv)
-	record["tools"]=STORE.tool_rows(items)
-	record["wolf_armor"]=WOLF.as_rows(armor)
+	record["tools"]=tool_rows
+	record["slots"]=slots
+	record["hotbar_amounts"]=amounts
+	record["backpack_slots"]=bag
+	record["wolf_armor"]=armor_rows
 	_send_stock(id)
 	_send_tools(id)
 	_send_wolf_armor(id)
@@ -3651,19 +3732,19 @@ func _send_wolf_armor(id:int)->void:
 @rpc("authority","call_remote","reliable")
 func _wolf_armor_sync(rows:Array)->void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected):return
-	if WOLF.valid(rows) and game.has_method("lan_apply_wolf_armor"):game.lan_apply_wolf_armor(rows)
+	if EQUIP.valid(rows) and game.has_method("lan_apply_wolf_armor"):game.lan_apply_wolf_armor(rows)
 
 func _wolf_armor_damage(id:int,amount:int)->int:
 	if amount<=0:return amount
 	var record:Dictionary=profiles[participants[id]]
-	var armor:=WOLF.as_dict(record.get("wolf_armor",[]))
+	var armor:=EQUIP.as_dict(record.get("wolf_armor",[]))
 	if armor.is_empty():return amount
 	var rating:=0
 	for kind:int in armor.keys():
-		rating+=int(WOLF.PROTECTION[kind])
+		rating+=int(EQUIP.PROTECTION[kind])
 		armor[kind]=int(armor[kind])-1
 		if int(armor[kind])<=0:armor.erase(kind)
-	record["wolf_armor"]=WOLF.as_rows(armor)
+	record["wolf_armor"]=EQUIP.as_rows(armor)
 	_send_wolf_armor(id)
 	return maxi(1,ceili(float(amount)*(1.0-float(rating)/100.0)))
 
