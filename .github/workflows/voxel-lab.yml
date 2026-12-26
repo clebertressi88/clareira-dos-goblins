@@ -13,9 +13,9 @@ jobs:
   test:
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 7
       matrix:
-        shard: [core, systems, network, persistence, world, physical]
+        shard: [core, systems, network, persistence, world, physical, inferno]
     runs-on: windows-latest
     timeout-minutes: 55
     defaults:

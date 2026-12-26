@@ -1,4 +1,6 @@
 extends Node3D
+const INFERNO_MOBS=preload("res://inferno_mobs.gd")
+const EMBER_CAP:=2
 
 # Lightweight runtime population. Dynamic mobs are derived, never written into terrain saves.
 const MAX_CREATURES := 6
@@ -34,6 +36,15 @@ func bind_world(world: Node3D) -> void:
 	palette.cull_mode=BaseMaterial3D.CULL_DISABLED
 	meshes["rabbit"]=make_creature_mesh("rabbit")
 	meshes["wolf"]=make_creature_mesh("wolf")
+
+func inferno_active()->bool:
+	return is_instance_valid(game) and game.has_method("inferno_active") and bool(game.call("inferno_active"))
+
+func species_name(species:String)->String:
+	return "Brasa rastejante" if species==INFERNO_MOBS.EMBER_SPECIES else ("Coelho" if species=="rabbit" else "Lobo")
+
+func species_hp(species:String)->int:
+	return INFERNO_MOBS.EMBER_HP if species==INFERNO_MOBS.EMBER_SPECIES else (30 if species=="rabbit" else 70)
 
 func append_box(st: SurfaceTool,c: Vector3,s: Vector3,color: Color) -> void:
 	var half:=s*.5
@@ -138,6 +149,21 @@ func make_creature_mesh(species: String) -> ArrayMesh:
 			append_round(st,Vector3(side*.15,.19,-.18),Vector3(.215,.30,.33),fur)
 			append_round(st,Vector3(side*.155,.07,-.18),Vector3(.17,.14,.34),fur.lightened(.05))
 		append_round(st,Vector3(0,.28,-.39),Vector3(.18,.18,.19),Color("#f0e7d7"))
+	elif species==INFERNO_MOBS.EMBER_SPECIES:
+		var crust:=Color("#322932")
+		var basalt:=Color("#5b3b36")
+		var core:=Color("#ff963c")
+		var hot:=Color("#ffc45c")
+		append_round(st,Vector3(0,.30,-.06),Vector3(.64,.49,.71),crust,0.0,7)
+		append_round(st,Vector3(0,.29,.22),Vector3(.44,.38,.42),basalt,0.0,6)
+		append_box(st,Vector3(0,.29,.41),Vector3(.21,.08,.032),core)
+		for side:float in [-1.,1.]:
+			append_box(st,Vector3(side*.13,.35,.40),Vector3(.085,.055,.035),hot)
+			for z:float in [-.21,.17]:
+				append_round(st,Vector3(side*.245,.16,z),Vector3(.22,.25,.24),basalt,0.0,6)
+				append_box(st,Vector3(side*.29,.06,z+.035),Vector3(.16,.12,.21),crust)
+			append_round(st,Vector3(side*.23,.36,-.16),Vector3(.15,.073,.28),core,0.0,6)
+		append_box(st,Vector3(0,.52,-.08),Vector3(.09,.018,.38),core)
 	else:
 		var back:=Color("#4c5357")
 		var fur:=Color("#798185")
@@ -171,17 +197,19 @@ func mob_sector(pos: Vector3) -> Vector2i:
 	return game.call("sector_at",Vector3i(floori(pos.x),0,floori(pos.z)))
 
 func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse:bool=false,family:bool=false) -> CharacterBody3D:
+	if (species==INFERNO_MOBS.EMBER_SPECIES)!=inferno_active():return null
+	if species==INFERNO_MOBS.EMBER_SPECIES and not meshes.has(species):meshes[species]=make_creature_mesh(species)
 	if not meshes.has(species) or (not visual_corpse and creatures.size()>=(MAX_CREATURES if family or remote_id!=0 else WILD_CAP)): return null
 	var key:=mob_sector(pos)
 	if remote_id==0 and sector_members.has(key) and not family: return null
 	var id:=next_id if remote_id==0 else remote_id
 	var body:=CharacterBody3D.new()
-	body.name=("Coelho" if species=="rabbit" else "Lobo")+str(id)
+	body.name=species_name(species)+str(id)
 	body.collision_layer=2
 	body.collision_mask=3 if remote_id==0 else 0
 	var shape:=CapsuleShape3D.new()
-	shape.radius=.23 if species=="rabbit" else .32
-	shape.height=.65 if species=="rabbit" else .92
+	shape.radius=.28 if species==INFERNO_MOBS.EMBER_SPECIES else (.23 if species=="rabbit" else .32)
+	shape.height=.60 if species==INFERNO_MOBS.EMBER_SPECIES else (.65 if species=="rabbit" else .92)
 	var hitbox:=CollisionShape3D.new()
 	hitbox.shape=shape
 	hitbox.position.y=shape.height*.5
@@ -194,7 +222,7 @@ func create_creature(species: String,pos: Vector3,remote_id: int=0,visual_corpse
 	add_child(body)
 	body.position=pos
 	body.set_meta("creature_id",id)
-	var hp: int=30 if species=="rabbit" else 70
+	var hp:int=species_hp(species)
 	var entry:Dictionary={"body":body,"model":model,"species":species,"hp":hp,"max_hp":hp,"sector":key,"attack":0.0,"think":0.0,"direction":Vector3.ZERO,"phase":float(id),"hurt":0.0}
 	if visual_corpse:
 		_make_corpse(id,entry,true)
@@ -269,13 +297,13 @@ func target_name(body: Node3D) -> String:
 	var id:=int(body.get_meta("creature_id",-1))
 	if not creatures.has(id): return "—"
 	var entry: Dictionary=creatures[id]
-	return "%s %d/%d" % ["Coelho" if entry["species"]=="rabbit" else "Lobo",entry["hp"],entry["max_hp"]]+ (" • filhote" if entry.get("age",GROW_SECONDS)<GROW_SECONDS else (" • alimentado" if entry.get("fed",0.0)>0.0 else ""))
+	return "%s %d/%d" % [species_name(entry["species"]),entry["hp"],entry["max_hp"]]+ (" • filhote" if entry.get("age",GROW_SECONDS)<GROW_SECONDS else (" • alimentado" if entry.get("fed",0.0)>0.0 else ""))
 
 func occupies(cell: Vector3i) -> bool:
 	for entry: Dictionary in creatures.values():
 		var body: CharacterBody3D=entry["body"]
 		var radius:=.24*rabbit_scale(entry) if entry["species"]=="rabbit" else .34
-		var height:=.68*rabbit_scale(entry) if entry["species"]=="rabbit" else .94
+		var height:=.60 if entry["species"]==INFERNO_MOBS.EMBER_SPECIES else (.68*rabbit_scale(entry) if entry["species"]=="rabbit" else .94)
 		if AABB(body.position+Vector3(-radius,0,-radius),Vector3(radius*2.0,height,radius*2.0)).intersects(AABB(Vector3(cell),Vector3.ONE)): return true
 	return false
 
@@ -303,6 +331,8 @@ func _apply_creature_damage(body:Node3D,power:int,player_feedback:bool) -> bool:
 		if not game.call("drop_rabbit_hide",body.position): return false
 	if entry["species"]=="wolf" and int(entry["hp"])<=power and game.has_method("drop_wolf_hide"):
 		if not game.call("drop_wolf_hide",body.position): return false
+	if entry["species"]==INFERNO_MOBS.EMBER_SPECIES and int(entry["hp"])<=power:
+		if not game.has_method("drop_ember_charcoal") or not game.call("drop_ember_charcoal",body.position):return false
 	entry["hp"]=maxi(0,int(entry["hp"])-power)
 	if player_feedback:player_hit_timer=.45
 	entry["hurt"]=.22
@@ -313,7 +343,7 @@ func _apply_creature_damage(body:Node3D,power:int,player_feedback:bool) -> bool:
 	mat.emission_energy_multiplier=.65
 	if player_feedback:game.set("hit_text",target_name(body))
 	if int(entry["hp"])==0:
-		if player_feedback:game.set("hit_text","Coelho derrotado!" if entry["species"]=="rabbit" else "Lobo derrotado!")
+		if player_feedback:game.set("hit_text","Brasa derrotada!" if entry["species"]==INFERNO_MOBS.EMBER_SPECIES else ("Coelho derrotado!" if entry["species"]=="rabbit" else "Lobo derrotado!"))
 		remove_creature(id,true)
 	return true
 
@@ -324,17 +354,44 @@ func dry_spawn(key: Vector2i) -> Vector3:
 		var z:=key.y*16+3+(floori(float(salt)/16.0)+attempt*7)%10
 		var top: int=game.call("height_at",x,z)
 		var cell:=Vector3i(x,top+1,z)
-		if game.call("block_at",cell+Vector3i.DOWN)!=1 or game.call("block_at",cell)!=0 or game.call("block_at",cell+Vector3i.UP)!=0: continue
+		var floor_kind:int=game.call("block_at",cell+Vector3i.DOWN)
+		if floor_kind not in ([1,2,3,46,40,41] if inferno_active() else [1]) or game.call("block_at",cell)!=0 or game.call("block_at",cell+Vector3i.UP)!=0: continue
 		return Vector3(cell)+Vector3(.5,.03,.5)
 	return Vector3.INF
 
 func fill_population(player: CharacterBody3D) -> void:
 	fill_population_at(player.position)
 
+func fill_inferno_population(origin:Vector3,targets:Dictionary)->void:
+	if creatures.size()>=EMBER_CAP:return
+	var loaded:Dictionary=game.get("chunks")
+	var current:=mob_sector(origin)
+	var safety:Dictionary=game.goblin_spawn_safety()
+	var candidates:Array[Vector2i]=[]
+	for dx in range(-2,3):
+		for dz in range(-2,3):
+			var key:=current+Vector2i(dx,dz)
+			if key!=current and loaded.has(key) and not sector_members.has(key) and not respawn_at.has(key):candidates.append(key)
+	candidates.sort_custom(func(a:Vector2i,b:Vector2i):return a.distance_squared_to(current)<b.distance_squared_to(current))
+	for key:Vector2i in candidates:
+		var pos:=dry_spawn(key)
+		if not pos.is_finite() or pos.distance_to(origin)<10.0 or pos.distance_to(origin)>30.0:continue
+		var floor_cell:=Vector3i(floori(pos.x),floori(pos.y)-1,floori(pos.z))
+		if game.changes.has(floor_cell) or game.goblin_spawn_near_build(floor_cell,safety["built"]) or game.goblin_spawn_near_torch(pos,safety["torches"]):continue
+		var safe:=true
+		for p:Vector3 in targets.values():
+			if p.distance_to(pos)<8.0:safe=false
+		if safe:
+			create_creature(INFERNO_MOBS.EMBER_SPECIES,pos)
+			return
+
 func fill_population_at(origin: Vector3,targets: Dictionary={}) -> void:
 	var current:=mob_sector(origin)
 	for key: Vector2i in respawn_at.keys():
 		if float(respawn_at[key])<=clock or key.distance_to(current)>8.0: respawn_at.erase(key)
+	if inferno_active():
+		fill_inferno_population(origin,targets)
+		return
 	if creatures.size()>=WILD_CAP: return
 	var loaded: Dictionary=game.get("chunks")
 	var night:=float(game.get("day_clock"))>=1200.0
@@ -580,7 +637,7 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 	if authority and targets.is_empty(): return
 	if not authority: targets={1:player.position}
 	clock+=dt
-	_advance_family(dt,targets)
+	if not inferno_active():_advance_family(dt,targets)
 	_advance_corpses(dt)
 	player_hit_timer=maxf(0.0,player_hit_timer-dt)
 	population_tick+=dt
@@ -610,7 +667,8 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		var to_player:=target-body.position
 		to_player.y=0.0
 		var species: String=entry["species"]
-		var hostile:=species=="wolf" and distance<12.0
+		var ember:=species==INFERNO_MOBS.EMBER_SPECIES
+		var hostile:=(ember and distance<9.0) or (species=="wolf" and distance<12.0)
 		var lure_peer:=int(entry.get("lure_peer",0))
 		var lured:=false
 		if species=="rabbit" and lure_peer!=0:
@@ -652,9 +710,11 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		if hostile and distance<1.55:
 			direction=Vector3.ZERO
 			if float(entry["attack"])<=0.0 and (bool(game.call("lan_mob_clear_path",body.position+Vector3.UP*.45,target+Vector3.UP*.70)) if authority else clear_attack(body,player)):
-				entry["attack"]=1.35
-				if authority: game.call("lan_mob_damage_player",target_id,8,body.position,"Ataque de lobo")
-				else: game.call("apply_combat_damage",8,body.position,"Ataque de lobo")
+				entry["attack"]=1.8 if ember else 1.35
+				var amount:=6 if ember else 8
+				var reason:="Ataque da brasa" if ember else "Ataque de lobo"
+				if authority: game.call("lan_mob_damage_player",target_id,amount,body.position,reason)
+				else: game.call("apply_combat_damage",amount,body.position,reason)
 		var ahead:=body.position+direction*.55
 		var foot:=Vector3i(floori(ahead.x),floori(ahead.y+.08),floori(ahead.z))
 		var next_kind: int=game.call("block_at",foot)
@@ -667,14 +727,14 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		var step_up:=false
 		if grounded and direction.length_squared()>.01:
 			# A one-block descent is safe. Refuse deep holes and water.
-			var safe_down:=support_kind==0 and lower_kind not in [0,7]
+			var safe_down:=support_kind==0 and lower_kind not in [0,7,INFERNO_MOBS.LAVA]
 			var clear_above:=int(game.call("block_at",foot+Vector3i.UP))==0 and int(game.call("block_at",foot+Vector3i.UP*2))==0
 			# Do not turn fences, closed gates, or doors into parkour steps.
 			step_up=next_kind in [1,2,3,4,5,6,10,46,65] and clear_above
-			if next_kind==7 or (next_kind==0 and support_kind in [0,7] and not safe_down) or (next_kind not in [0,7] and not step_up):
+			if next_kind in [7,INFERNO_MOBS.LAVA] or (next_kind==0 and support_kind in [0,7,INFERNO_MOBS.LAVA] and not safe_down) or (next_kind not in [0,7] and not step_up):
 				direction=Vector3.ZERO
 				entry["think"]=0.0
-		var speed:=2.4 if hostile or fleeing else (2.75 if lured else (1.05 if species=="rabbit" else 1.30))
+		var speed:=(1.85 if ember else 2.4) if hostile or fleeing else (2.75 if lured else (1.05 if species=="rabbit" else 1.30))
 		# Catch up to an ordinary walking player across flat ground, but keep
 		# the existing step speed on jumps so the rabbit cannot launch over cliffs.
 		if lured and not fleeing and grounded and not step_up:
@@ -717,10 +777,10 @@ func sync_remote_rows(rows: Array) -> void:
 	var seen_dead:Dictionary={}
 	var accepted: Array=[]
 	for row in rows:
-		if not row is Array or row.size() not in [7,8,9] or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in ["rabbit","wolf"] or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
-		if row.size()==9 and (not row[7] is float or not is_finite(float(row[7])) or not row[8] is float or not is_finite(float(row[8])) or float(row[8])<0.0 or float(row[8])>GROW_SECONDS):continue
+		if not row is Array or row.size() not in [7,8,9] or not row[0] is int or row[0]<=0 or row[0]>2000000000 or str(row[1]) not in (["ember"] if inferno_active() else ["rabbit","wolf"]) or not row[2] is Vector3 or not row[2].is_finite() or not is_finite(float(row[3])): continue
+		if row.size()==9 and (row[1]!="rabbit" or not row[7] is float or not is_finite(float(row[7])) or not row[8] is float or not is_finite(float(row[8])) or float(row[8])<0.0 or float(row[8])>GROW_SECONDS):continue
 		var id:=int(row[0])
-		var maxhp:=30 if row[1]=="rabbit" else 70
+		var maxhp:=species_hp(str(row[1]))
 		if seen.has(id) or seen_dead.has(id): continue
 		var dead:bool=row.size()==8 or (row.size()==9 and float(row[7])>=0.0)
 		if dead:

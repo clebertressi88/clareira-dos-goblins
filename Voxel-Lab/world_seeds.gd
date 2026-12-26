@@ -3,6 +3,7 @@ extends RefCounted
 # old profiles retain original paths, descriptors and generation entirely.
 const PROFILE:=5
 const NEW_PROFILE:=10
+const INFERNO_PROFILE:=11
 const MAX_SEED:=2147483647
 const SOLO_PREFIX:="voxel_world_seed_"
 const LAN_PREFIX:="voxel_lan_seed_"
@@ -16,6 +17,8 @@ const SOLO_V5_PREFIX:="voxel_world_seed_v5_"
 const LAN_V5_PREFIX:="voxel_lan_seed_v5_"
 const SOLO_V6_PREFIX:="voxel_world_seed_v6_"
 const LAN_V6_PREFIX:="voxel_lan_seed_v6_"
+const SOLO_INFERNO_PREFIX:="voxel_inferno_seed_"
+const LAN_INFERNO_PREFIX:="voxel_lan_inferno_seed_"
 
 static func valid(seed:Variant)->bool:
 	return (seed is int or seed is float) and is_finite(float(seed)) and float(seed)>=1.0 and float(seed)<=float(MAX_SEED) and floorf(float(seed))==float(seed)
@@ -27,6 +30,7 @@ static func parse(raw:String)->int:
 	return result if valid(result) else 0
 
 static func prefix_for(lan:bool,profile:int)->String:
+	if profile==INFERNO_PROFILE:return LAN_INFERNO_PREFIX if lan else SOLO_INFERNO_PREFIX
 	if profile==10:return LAN_V6_PREFIX if lan else SOLO_V6_PREFIX
 	if profile==9:return LAN_V5_PREFIX if lan else SOLO_V5_PREFIX
 	if profile==8:return LAN_V4_PREFIX if lan else SOLO_V4_PREFIX
@@ -34,7 +38,7 @@ static func prefix_for(lan:bool,profile:int)->String:
 	if profile==6:return LAN_V2_PREFIX if lan else SOLO_V2_PREFIX
 	return LAN_PREFIX if lan else SOLO_PREFIX
 static func path_for(seed:int,lan:bool,profile:int=5)->String:
-	if not valid(seed) or profile not in [5,6,7,8,9,10]:return ""
+	if not valid(seed) or profile not in [5,6,7,8,9,10,INFERNO_PROFILE]:return ""
 	return "user://"+prefix_for(lan,profile)+str(seed)+".json"
 
 static func exists(path:String)->bool:
@@ -78,21 +82,25 @@ static func random_unused(lan:bool,profile:int=5)->int:
 
 # Explicit immutable profile routing; old seeds retain their original paths.
 static func world_tag(profile:int)->String:
+	if profile==INFERNO_PROFILE:return "inferno-v1"
 	if profile==10:return "unified-v6"
 	if profile==9:return "unified-v5"
 	return "unified-v4" if profile==8 else ("unified-v3" if profile==7 else ("unified-v2" if profile==6 else "unified-v1"))
 
 static func solo_arg(profile:int)->String:
+	if profile==INFERNO_PROFILE:return "--world-inferno"
 	if profile==10:return "--world-seed-v6"
 	if profile==9:return "--world-seed-v5"
 	return "--world-seed-v4" if profile==8 else ("--world-seed-v3" if profile==7 else ("--world-seed-v2" if profile==6 else "--world-seed"))
 
 static func host_arg(profile:int)->String:
+	if profile==INFERNO_PROFILE:return "--lan-host-inferno"
 	if profile==10:return "--lan-host-seed-v6"
 	if profile==9:return "--lan-host-seed-v5"
 	return "--lan-host-seed-v4" if profile==8 else ("--lan-host-seed-v3" if profile==7 else ("--lan-host-seed-v2" if profile==6 else "--lan-host-seed"))
 
 static func host_action(profile:int)->String:
+	if profile==INFERNO_PROFILE:return "host-inferno"
 	if profile==10:return "host-seed-v6"
 	if profile==9:return "host-seed-v5"
 	return "host-seed-v4" if profile==8 else ("host-seed-v3" if profile==7 else ("host-seed-v2" if profile==6 else "host-seed-legacy"))
