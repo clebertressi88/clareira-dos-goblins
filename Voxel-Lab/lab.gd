@@ -5058,15 +5058,16 @@ func make_menu(canvas: CanvasLayer) -> void:
 		lan_rules_button.hide()
 	menu_button(grid,"Local seguro","home",recover_player)
 	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
-	install_button=menu_button(grid,"Instalar atualização","download",func():updater.call("download_and_install"))
-	install_button.disabled=true
 	menu_button(grid,"Salvar e sair","exit",_save_and_quit)
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
 	_update_performance_button()
+	install_button=menu_button(box,"Instalar atualização","download",func():updater.call("download_and_install"))
+	install_button.disabled=true
 	update_label=Label.new()
 	update_label.custom_minimum_size.x=380
 	update_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-	update_label.text="Atualizações do Reino Goblin"
+	update_label.text="Instalada: " + str(ProjectSettings.get_setting("application/config/version", ""))
+	update_label.text+="\nAtualizações do Reino Goblin"
 	MENU_STYLE.label(update_label)
 	box.add_child(update_label)
 	if not lan_mode:
@@ -8915,7 +8916,8 @@ func lan_connection_lost(reason:String) -> void:
 	hud_update()
 
 func on_update_state(state: Dictionary) -> void:
-	update_label.text=str(state.get("message",""))
+	update_label.text=UPDATER.status_label(state)
+	install_button.text=UPDATER.install_button_label(state)
 	install_button.disabled=str(state.get("phase",""))!="ready"
 	fit_game_menus.call_deferred()
 
@@ -9767,6 +9769,7 @@ void fragment() {
 	add_child(updater)
 	updater.connect("status_changed",on_update_state)
 	updater.connect("install_ready",install_update)
+	on_update_state(updater.get_state())
 	if not OS.has_feature("headless"):
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 	hud_update()

@@ -106,6 +106,8 @@ var asset_sha256 := ""
 var asset_name := ZIP_NAME
 var asset_download_url := RELEASE_ZIP
 var release_commit := ""
+var release_version := ""
+var local_version_name := ""
 var local_commit := ""
 var api_request: HTTPRequest
 var zip_request: HTTPRequest
@@ -130,6 +132,8 @@ func _ready() -> void:
 	add_child(zip_request)
 	zip_request.request_completed.connect(_on_zip_finished)
 	local_commit = _local_version()
+	local_version_name = str(ProjectSettings.get_setting("application/config/version", ""))
+	_set_phase("idle", "Confira se há uma nova versão do jogo.")
 	if auto_check_enabled:
 		_periodic_timer = Timer.new()
 		_periodic_timer.name = "VerificadorAtualizacoes"
@@ -158,6 +162,7 @@ func _set_phase(phase_name: String,message: String,percent: int = 0) -> void:
 		update_available = false
 	state = {"phase":phase_name,"message":message,"percent":percent,
 		"local_commit":local_commit,"release_commit":release_commit,
+		"local_version":local_version_name,"release_version":release_version,
 		"bytes":asset_size,"update_available":update_available}
 	status_changed.emit(get_state())
 
@@ -184,12 +189,49 @@ func _valid_hex(value: String,length_required: int) -> bool:
 			return false
 	return true
 
+static func version_display(value: String) -> String:
+	return value if _is_version_number(value) else "versão não identificada"
+
+static func _is_version_number(value: String) -> bool:
+	# Título publicado pelo mesmo workflow que escolhe o ZIP imutável.
+	var fields := value.split(".")
+	if fields.size()!=3 or value.length()>24:
+		return false
+	for field in fields:
+		if field.is_empty():
+			return false
+		for c in field:
+			if not "0123456789".contains(c):
+				return false
+	return true
+
+static func _release_version_name(data: Dictionary) -> String:
+	var title := str(data.get("name", ""))
+	const PREFIX := "Reino Goblin "
+	if not title.begins_with(PREFIX):
+		return ""
+	var candidate := title.substr(PREFIX.length())
+	return candidate if _is_version_number(candidate) else ""
+
+static func install_button_label(update_state: Dictionary) -> String:
+	if str(update_state.get("phase", ""))!="ready":
+		return "Instalar atualização"
+	return "Baixar e atualizar para " + version_display(str(update_state.get("release_version", "")))
+
+static func status_label(update_state: Dictionary) -> String:
+	var result := "Instalada: " + version_display(str(update_state.get("local_version", "")))
+	var phase := str(update_state.get("phase", ""))
+	if phase in ["ready", "downloading", "verified", "installing", "current"]:
+		result += "   |   Disponível: " + version_display(str(update_state.get("release_version", "")))
+	return result + "\n" + str(update_state.get("message", ""))
+
 func _parse_release(data: Dictionary) -> bool:
 	asset_sha256 = ""
 	asset_size = 0
 	asset_name = ZIP_NAME
 	asset_download_url = RELEASE_ZIP
 	release_commit = ""
+	release_version = ""
 	if str(data.get("tag_name",""))!="laboratorio-voxel-escavavel":
 		return false
 	var body: String = str(data.get("body",""))
@@ -227,6 +269,7 @@ func _parse_release(data: Dictionary) -> bool:
 		asset_download_url = target_url
 		asset_sha256 = digest.substr(7).to_lower()
 		release_commit = possible
+		release_version = _release_version_name(data)
 		return true
 	return false
 
@@ -393,9 +436,17 @@ func _on_zip_finished(result: int,http_code: int,_headers: PackedStringArray,_bo
 	if str(state.get("phase",""))!="downloading":
 		return
 	if result!=HTTPRequest.RESULT_SUCCESS or http_code!=200:
-		if http_code in [401,403,404] and _try_authenticated_release():
-			_start_gh_download()
-			return
+		if http_code in [401,403,404]:
+			# A Release pode mudar entre consulta e download. Não instalar outra
+			# versão sem mostrar a nova escolha e aguardar outro clique.
+			var approved_commit := release_commit
+			var approved_digest := asset_sha256
+			var approved_version := release_version
+			var approved_size := asset_size
+			if _try_authenticated_release():
+				if str(state.get("phase", ""))=="ready" and approved_commit==release_commit and approved_digest==asset_sha256 and approved_version==release_version and approved_size==asset_size:
+					_start_gh_download()
+				return
 		_set_phase("error","Download indisponível (HTTP %d). Repositório privado: use uma conta GitHub autorizada." % http_code)
 		return
 	_verify_downloaded_zip()
