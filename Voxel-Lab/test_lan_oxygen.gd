@@ -56,6 +56,29 @@ func full_air_fixture(host:Node,identity:String)->void:
 	host.profiles[identity]["oxygen"]=100.0
 	host.profiles[identity]["drown_timer"]=0.0
 
+# Real normal-speed ENet pose delivery is unreliable ordered at 10 Hz.
+# Require a sample *after* the reset and use an actual wall deadline, not a
+# scheduler-dependent number of timer callbacks. The optional delayed-poll
+# fixture reproduces a missed 2-second sample without changing game time or
+# calling the oxygen authority manually.
+func wait_normal_air_sample(host:Node,guest:Node,id:int,identity:String,sample_before:int,seconds:float=5.0)->bool:
+	var started:=Time.get_ticks_msec()
+	var deadline:=started+ceili(seconds*1000.0)
+	var delayed:=OS.get_environment("OXYGEN_CI_DELAY_SAMPLE")=="1"
+	var previous_poll:=multiplayer_poll
+	if delayed:multiplayer_poll=false
+	var received:=false
+	while Time.get_ticks_msec()<deadline:
+		if delayed:
+			host.multiplayer.poll()
+			if Time.get_ticks_msec()-started>=2400:guest.multiplayer.poll()
+		if host.game.oxygen<99.9 and float(host.profiles[identity]["oxygen"])<99.9 and guest.game.oxygen<99.99 and guest.last_host_activity_ms>sample_before and guest.local_drown_serial==int(host.drown_serials.get(id,0)):
+			received=true
+			break
+		await create_timer(.05,true,false,true).timeout
+	multiplayer_poll=previous_poll
+	return received
+
 func run() -> void:
 	prefix="user://oxygen_ci_"+STORE.token()
 	var host:=peer(true)
@@ -87,8 +110,12 @@ func run() -> void:
 	# and emits a real guest HUD sample. Only the later exact long simulated
 	# intervals use a slower *test* game clock; ENet and AI/physics stay
 	# live, wall-time waits are unscaled, and nothing changes in production.
-	var natural_drain:bool=await wait_until(func():return host.game.oxygen<99.9 and float(host.profiles[identity]["oxygen"])<99.9 and guest.game.oxygen<99.99,2.0)
-	if not check(natural_drain and host.game.health==100 and guest.game.health==100,"actual normal-speed oxygen drain and ENet sample"):return
+	# Reset only the guest display fixture; a stale pre-reset HUD value cannot
+	# satisfy the assertion. Air still drains entirely through the live host clock.
+	guest.game.lan_set_oxygen(100.0)
+	var sample_before:int=guest.last_host_activity_ms
+	var natural_drain:bool=await wait_normal_air_sample(host,guest,id,identity,sample_before)
+	if not check(natural_drain and host.game.health==100 and guest.game.health==100 and int(host.profiles[identity]["health"])==100,"actual normal-speed oxygen drain and ENet sample hostair=%s authorityair=%s guestair=%s health=%s/%s/%s sample_age_ms=%s" % [host.game.oxygen,host.profiles[identity]["oxygen"],guest.game.oxygen,host.game.health,host.profiles[identity]["health"],guest.game.health,Time.get_ticks_msec()-guest.last_host_activity_ms]):return
 	# Normal-speed resurfacing must also restore air by real frame ticks,
 	# with no manually injected refill interval.
 	host.game.player.position=surface
