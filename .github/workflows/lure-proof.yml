@@ -136,13 +136,7 @@ jobs:
           $null = Run-Godot '--headless --path Voxel-Lab --import'
 
           foreach ($i in @(1,2,3,4,5,6)) {
-            $run = Start-Godot '--headless --path Voxel-Lab --script res://test_rabbit_lure.gd' (Join-Path $testRoot "probe-$i")
-            if (-not $run.Proc.WaitForExit(120000)) { $run.Proc.Kill(); throw 'Rabbit lure probe timed out.' }
-            $rc = $run.Proc.ExitCode
-            $out = $run.Stdout.GetAwaiter().GetResult() + "`n" + $run.Stderr.GetAwaiter().GetResult()
-            $run.Proc.Dispose()
-            Write-Host $out
-            Write-Host "LURE PROBE attempt=$i rc=$rc"
-            if ($out -match 'SCRIPT ERROR:|Parse Error') { throw 'Rabbit lure probe runtime error.' }
-            if ($rc -ne 0) { break }
+            $out = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_lure.gd' (Join-Path $testRoot "fixed-$i")
+            if ($out -notmatch 'LURE TEST ERRORS 0' -or $out -notmatch 'LURE OK: remote rabbit replicated' -or $out -notmatch 'LURE OK: guest right-click authoritative lure, no carrot consumed') { throw "Fixed rabbit lure failed: $i" }
+            Write-Host "FIXED WINDOWS LURE RUN $i PASS"
           }

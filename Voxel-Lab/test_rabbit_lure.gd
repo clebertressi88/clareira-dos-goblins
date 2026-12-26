@@ -27,6 +27,11 @@ func wait_ready(s:Node)->bool:
 		if s.ready_for_play:return true
 		await create_timer(.1).timeout
 	return false
+func wait_for(predicate:Callable,seconds:float=5.0)->bool:
+	for i in range(ceili(seconds*10.0)):
+		if predicate.call():return true
+		await create_timer(.1).timeout
+	return predicate.call()
 func find_pair(g:Node)->Array:
 	for x in range(-5,6):
 		for z in range(-5,6):
@@ -39,6 +44,17 @@ func aim(g:Node,pos:Vector3)->void:
 func settle()->void:
 	await physics_frame
 	await process_frame
+func aim_rabbit(g:Node,manager:Node,rid:int)->bool:
+	for i in range(50):
+		if manager.creatures.has(rid):
+			var body:Node=manager.creatures[rid]["body"]
+			if is_instance_valid(body) and body.visible and body.collision_layer!=0:
+				aim(g,body.position)
+				await settle()
+				var hit:Dictionary=g.mining_ray()
+				if not hit.is_empty() and hit.collider==body:return true
+		await create_timer(.1).timeout
+	return false
 func run()->void:
 	var g:Node=load("res://lab.tscn").instantiate()
 	root.add_child(g)
@@ -79,7 +95,8 @@ func run()->void:
 	prefix="user://rabbit_lure_"+STORE.token()
 	var host:=peer(true);var guest:=peer(false)
 	if host==null or guest==null:check(false,"LAN boot");quit(1);return
-	check(await wait_ready(guest),"real ENet ready")
+	if not await wait_ready(guest):check(false,"real ENet ready");quit(1);return
+	check(true,"real ENet ready")
 	var guest_id:int=guest.multiplayer.get_unique_id()
 	var hg:Node=host.game;var gg:Node=guest.game
 	host.set_physics_process(false)
@@ -93,28 +110,24 @@ func run()->void:
 	host.inventories[guest_id][45]=3
 	host.profiles[host.participants[guest_id]]["inventory"]=STORE.inventory_rows(host.inventories[guest_id])
 	host._send_stock(guest_id)
-	await create_timer(.3).timeout
-	gg.assign_slot(1,45);gg.selected=1
-	await create_timer(.5).timeout
+	if not await wait_for(func():return gg.stock(45)==3 and host.positions.has(guest_id) and Vector3(host.positions[guest_id]).distance_to(gg.player.position)<.1):
+		check(false,"guest carrot and pose acknowledged");quit(1);return
+	if not gg.assign_slot(1,45):check(false,"guest physical carrot slot assigned");quit(1);return
+	gg.selected=1
+	if not await wait_for(func():return not guest.hotbar_pending and host._selected_source(guest_id,45)==1):
+		check(false,"guest carrot selection acknowledged");quit(1);return
 	var r:Node=hm.create_creature("rabbit",pair[1])
 	var rid:int=r.get_meta("creature_id")
-	await create_timer(.5).timeout
+	# Mob snapshots are unreliable_ordered and a busy frame can delay the first
+	# packet beyond a fixed wall timer. Require the actual replicated actor.
 	var gm:Node=gg.mob_manager
-	var present:bool=gm.creatures.has(rid)
-	print("LURE PROBE at .5s present=",present," host row=",hg.lan_mob_rows()[1]," guest IDs=",gm.creatures.keys()," age=",gg.lan_mob_snapshot_age," ready=",guest.ready_for_play," host pose timer=",host.pose_timer," guest pos=",gg.player.position)
-	check(present,"remote rabbit replicated")
-	if not present:
-		var started:=Time.get_ticks_msec()
-		for i in range(50):
-			if gm.creatures.has(rid):break
-			await create_timer(.1).timeout
-		print("LURE PROBE later present=",gm.creatures.has(rid)," waited_ms=",Time.get_ticks_msec()-started," host row=",hg.lan_mob_rows()[1]," guest IDs=",gm.creatures.keys()," age=",gg.lan_mob_snapshot_age)
-		quit(1);return
-	aim(gg,gm.creatures[rid]["body"].position)
-	await settle()
+	var replicated:=await wait_for(func():return gm.creatures.has(rid))
+	check(replicated,"remote rabbit replicated")
+	if not replicated:quit(1);return
+	if not await aim_rabbit(gg,gm,rid):
+		check(false,"actual camera hits replicated rabbit");quit(1);return
 	gg.lan_right_click(false)
-	await create_timer(.4).timeout
-	check(int(hm.creatures[rid].get("lure_peer",0))==guest_id and gg.stock(45)==3,"guest right-click authoritative lure, no carrot consumed")
+	check(await wait_for(func():return int(hm.creatures[rid].get("lure_peer",0))==guest_id and gg.stock(45)==3),"guest right-click authoritative lure, no carrot consumed")
 	start=r.position.distance_to(gg.player.position)
 	for i in range(50):
 		await physics_frame
@@ -122,12 +135,12 @@ func run()->void:
 	check(r.position.distance_to(gg.player.position)<start-.3,"LAN rabbit follows guest not host")
 	check(not host._apply_rabbit_lure(1,rid),"unarmed host cannot steal follower")
 	gg.selected=2
-	await create_timer(.35).timeout
+	if not await wait_for(func():return host._selected_source(guest_id,45)==0):check(false,"guest deselection acknowledged");quit(1);return
 	await physics_frame;hm.advance(1.0/60.0,{1:hg.player.position,guest_id:gg.player.position})
 	check(not hm.creatures[rid].has("lure_peer"),"guest switch releases")
 	# Relure, then losing the guest from the authoritative targets must release.
 	gg.selected=1
-	await create_timer(.35).timeout
+	if not await wait_for(func():return host._selected_source(guest_id,45)==1):check(false,"guest reselection acknowledged");quit(1);return
 	check(host._apply_rabbit_lure(guest_id,rid),"guest can invite again")
 	await physics_frame;hm.advance(1.0/60.0,{1:hg.player.position})
 	check(not hm.creatures[rid].has("lure_peer"),"guest absent from active targets releases")
