@@ -32,6 +32,13 @@ func run() -> void:
 		print("DISCONNECT HOST READY")
 		if not check(await wait_for(func(): return l.participants.size()==4,30),"three actual guests connected"): return
 		if resume:
+			# Release the guests only after the host has observed everyone together.
+			# The reliable authoritative stone grant is a test-only barrier; dirt
+			# and pose restoration checks remain unchanged on each guest.
+			for id:int in l.participants:
+				if id!=1:
+					if not check(int(l.inventories[id].get(g.STONE,0))==0 and l._stock_add(id,g.STONE,1),"resume barrier grant"): return
+					l._send_stock(id)
 			if not check(await wait_for(func(): return l.participants.size()==1,30),"all guests disconnected after verification"): return
 			print("DISCONNECT RECONNECT HOST OK")
 			quit(0)
@@ -60,6 +67,7 @@ func run() -> void:
 	var identity_before:=FileAccess.get_file_as_string(LAN.DEVICE_SAVE)
 	if resume:
 		if not check(absf(g.player.position.y-20)<.1 and g.stock(g.DIRT)==7 and not l.disconnection_seen,"same profile restored after restarting"): return
+		if not check(await wait_for(func(): return g.stock(g.STONE)==1 and not l.disconnection_seen,35),"host observed all three guests before release"): return
 		l.begin_leave()
 		if not check(await wait_for(func(): return l.leave_finished,10) and l.leave_ok,"guest leaves with confirmed save"): return
 		print("DISCONNECT RECONNECT GUEST OK")
