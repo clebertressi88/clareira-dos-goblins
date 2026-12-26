@@ -220,6 +220,8 @@ func _run() -> void:
 	await check_recipe("Balde ferro V inferior",[0,0,0,43,0,43,0,43,0],63,1,20)
 	await check_recipe("Porta esquerda",[10,10,0,10,10,0,10,10,0],24,1)
 	await check_recipe("Porta direita",[0,10,10,0,10,10,0,10,10],24,1)
+	await check_recipe("Porta com janela esquerda",[47,47,0,10,10,0,10,10,0],79,1)
+	await check_recipe("Porta com janela direita",[0,47,47,0,10,10,0,10,10],79,1)
 	await check_recipe("Cerca superior",[10,11,10,10,11,10,0,0,0],26,3)
 	await check_recipe("Cerca inferior",[0,0,0,10,11,10,10,11,10],26,3)
 	await check_recipe("Portão superior",[11,10,11,11,10,11,0,0,0],27,1)
