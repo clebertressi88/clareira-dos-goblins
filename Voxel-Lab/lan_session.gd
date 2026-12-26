@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 28
+const PROTOCOL := 29
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -48,6 +48,9 @@ const DEVICE_SAVE := "user://voxel_lan_identity_v1.json"
 var game
 var ready_for_play := false
 var pvp := false
+var pvp_epoch:=0
+var restricted_miners:Dictionary={}
+var local_mining_allowed:=true
 var hosting := false
 var performance_logger:RefCounted
 var status := "LAN: desconectado"
@@ -180,6 +183,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			world_id=data["world_id"]
 			generation=int(data["generation"])
 			profiles=data["profiles"].duplicate(true)
+			for identity in data.get("restricted_miners",[]):restricted_miners[str(identity)]=true
 			host_recovered=String(recovered.get("source",""))!=""
 			if game.has_method("lan_load_tree_sapling_rows"): game.lan_load_tree_sapling_rows(data.get("sapling_sites",[]))
 			if game.has_method("load_grass_tuft_rows"):game.load_grass_tuft_rows(data.get("removed_grass_tufts",[]))
@@ -338,7 +342,7 @@ func _perf_save_now() -> bool:
 	var signs:Array=[]
 	for cell:Vector3i in shared_signs: signs.append([cell.x,cell.y,cell.z,str(shared_signs[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"chest_slot_layouts":chest_layout_rows,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows()}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"chest_slot_layouts":chest_layout_rows,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows(),"pvp":pvp,"restricted_miners":restricted_miners.keys()}
 	if game.has_method("lan_tree_sapling_rows"): data["sapling_sites"]=game.lan_tree_sapling_rows()
 	if game.has_method("grass_tuft_rows"):data["removed_grass_tufts"]=game.grass_tuft_rows()
 	if game.has_method("lan_sapling_rows"):
@@ -443,6 +447,54 @@ func _refresh_capacity() -> void:
 func _host_count_status() -> void:
 	if not save_failed:
 		status="LAN: %d/%d jogadores | PvP %s" % [participants.size(),MAX_PLAYERS,"ligado" if pvp else "desligado"]
+	if is_instance_valid(game) and game.has_method("refresh_lan_rules_menu"):game.refresh_lan_rules_menu()
+
+func can_break_blocks(id:int)->bool:
+	if not hosting:return local_mining_allowed if id==multiplayer.get_unique_id() else false
+	return id==1 or (participants.has(id) and not restricted_miners.has(participants[id]))
+
+func set_pvp_enabled(enabled:bool)->bool:
+	if not hosting or not ready_for_play or session_ending:return false
+	if pvp==enabled:return true
+	pvp=enabled
+	pvp_epoch+=1
+	if is_instance_valid(discovery):discovery.set_pvp(pvp)
+	_host_count_status()
+	for id:int in participants:
+		if id!=1:_send_rules(id)
+	# Existing atomic world save on the next process tick, not a new file.
+	save_timer=5.0
+	if game.has_method("lan_rules_changed"):game.lan_rules_changed(pvp,true)
+	return true
+
+func set_mining_allowed(id:int,allowed:bool)->bool:
+	if not hosting or not ready_for_play or session_ending or id==1 or not participants.has(id):return false
+	var identity:String=participants[id]
+	if can_break_blocks(id)==allowed:return true
+	if allowed:restricted_miners.erase(identity)
+	else:
+		restricted_miners[identity]=true
+		# Consume the active mining ticket before notifying the guest, so a
+		# queued finish cannot destroy a block or wear the tool.
+		if mine_tickets.has(id):
+			var ticket:Dictionary=mine_tickets[id]
+			mine_tickets.erase(id)
+			_send_mining_feedback(id,int(ticket["serial"]),"denied")
+	_send_rules(id)
+	save_timer=5.0
+	_host_count_status()
+	return true
+
+func _send_rules(id:int)->void:
+	if id!=1 and participants.has(id):_rules_sync.rpc_id(id,pvp,pvp_epoch,can_break_blocks(id))
+
+@rpc("authority","call_remote","reliable")
+func _rules_sync(enabled:bool,epoch:int,may_mine:bool)->void:
+	if hosting or not ready_for_play or terrain_descriptor_rejected or epoch<pvp_epoch:return
+	pvp=enabled
+	pvp_epoch=epoch
+	local_mining_allowed=may_mine
+	if game.has_method("lan_rules_changed"):game.lan_rules_changed(enabled,may_mine)
 
 func _allocate_slot(preferred: int=0) -> int:
 	if preferred>=2 and preferred<=MAX_PLAYERS and preferred not in participant_slots.values(): return preferred
@@ -527,6 +579,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	for cell:Vector3i in shared_signs: _sign_sync.rpc_id(id,cell,str(shared_signs[cell]))
 	_publish_ground_drops(ground_drops.keys(),[],id)
 	_snapshot_end.rpc_id(id,pvp,record,float(game.day_clock))
+	_send_rules(id)
 	for cell: Vector3i in chest_viewers.values():
 		for p: Vector3i in _chest_cells(cell): _chest_view_sync.rpc_id(id,p,true)
 	_host_count_status()
@@ -1459,7 +1512,7 @@ func _mining_feedback(serial:int,status:String,remaining:int) -> void:
 	mining_local_feedback={"serial":serial,"status":status,"ready_at":Time.get_ticks_msec()+clampi(remaining,0,6000)}
 
 func request_mining_begin(cell: Vector3i,kind: int) -> int:
-	if not ready_for_play or kind in [16,23]:return 0
+	if not ready_for_play or kind in [16,23] or (not hosting and not local_mining_allowed):return 0
 	mining_request_serial+=1
 	var serial:=mining_request_serial
 	mining_local_feedback={"serial":serial,"status":"pending","ready_at":0}
@@ -1506,7 +1559,7 @@ func _mining_begin(id: int,cell: Vector3i,tool: int,serial:int) -> void:
 		return
 	mine_latest_serial[id]=serial
 	mine_tickets.erase(id)
-	if not _within_reach(id,cell) or save_failed or not _valid_mining_tool(id,tool):
+	if not can_break_blocks(id) or not _within_reach(id,cell) or save_failed or not _valid_mining_tool(id,tool):
 		_send_mining_feedback(id,serial,"denied")
 		return
 	game.ensure_dynamic_tree(game.sector_at(cell))
@@ -1559,7 +1612,7 @@ func _mining_finish(id: int,cell: Vector3i,tool: int,serial:int) -> void:
 		_replay_mining_feedback(id,serial)
 		return
 	if int(ticket["serial"])!=serial or ticket["cell"]!=cell or int(ticket["tool"])!=tool:return
-	if not _within_reach(id,cell) or not _valid_mining_tool(id,tool) or save_failed or session_ending or Time.get_ticks_msec()-int(ticket["start"])>int(ticket["duration"])+5000:
+	if not can_break_blocks(id) or not _within_reach(id,cell) or not _valid_mining_tool(id,tool) or save_failed or session_ending or Time.get_ticks_msec()-int(ticket["start"])>int(ticket["duration"])+5000:
 		mine_tickets.erase(id)
 		_send_mining_feedback(id,serial,"denied")
 		return
@@ -1605,7 +1658,7 @@ func _wear_authoritative_tool(id: int,kind: int) -> void:
 	_send_tools(id)
 
 func request_block(placing: bool,cell: Vector3i,kind: int,mount: int=4) -> void:
-	if not ready_for_play: return
+	if not ready_for_play or (not placing and not hosting and not local_mining_allowed):return
 	if hosting: _apply_request(1,placing,cell,kind,-1,mount)
 	else: _block_request.rpc_id(1,placing,cell,kind,mount)
 
@@ -1907,7 +1960,7 @@ func _perf__advance_ground_drops(dt: float) -> void:
 	_publish_ground_drops(dirty.keys(),removed)
 
 func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: int=-1,mount: int=4) -> void:
-	if not placing and _mining_sword_equipped(id):return
+	if not placing and (not can_break_blocks(id) or _mining_sword_equipped(id)):return
 	if not _within_reach(id,cell) or not _rate_limit(id) or (not placing and kind in STORE.TOOL_IDS): return
 	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS: return
 	game.ensure_dynamic_tree(game.sector_at(cell))
@@ -1993,7 +2046,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 
 func _set_turn(cell: Vector3i,turn: int) -> void:
 	if turn<0: orientations.erase(cell)
-	else: orientations[cell]=turn if game.block_at(cell)==30 and STORE.chest_orientation_valid(turn) else clampi(turn,0,8 if game.block_at(cell)==32 else 3)
+	else: orientations[cell]=turn if game.block_at(cell)==30 and STORE.chest_orientation_valid(turn) else clampi(turn,0,8 if game.block_at(cell)==32 else (7 if game.block_at(cell)==STORE.ROOF else 3))
 	if game.has_method("lan_set_structure_orientation"): game.lan_set_structure_orientation(cell,turn)
 
 # Same full-height capsule envelope on host and guests; slight foot inset
@@ -2080,9 +2133,13 @@ func _valid_door(base: Vector3i) -> bool:
 	return kind in [24,25] and game.block_at(base+Vector3i.UP)==kind+9 and orientations.has(base) and orientations.has(base+Vector3i.UP) and orientations[base]==orientations[base+Vector3i.UP]
 
 func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old: int,mount: int=4) -> void:
+	if not placing and not can_break_blocks(id):return
 	if placing:
 		if old!=0 or game.crop_growth.has(cell) or _occupied(cell,id): return
 		var turn:=_turn_for(id)
+		if kind==STORE.ROOF:
+			if mount not in [STORE.ROOF_MOUNT_NORMAL,STORE.ROOF_MOUNT_INVERTED]:return
+			if mount==STORE.ROOF_MOUNT_INVERTED:turn+=4
 		if kind in [30,31]:
 			var placer: Vector3=game.player.position if id==1 else positions[id]
 			var yaw: float=game.player.rotation.y if id==1 else float(rotations.get(id,0.0))
@@ -3462,16 +3519,17 @@ func _mob_knockback(serial: int,source: Vector3,reason: String) -> void:
 	if game.has_method("lan_mob_knockback"): game.lan_mob_knockback(source,reason)
 
 func request_attack(target: int) -> void:
-	if not ready_for_play or not pvp: return
-	if hosting: _apply_attack(1,target)
-	else: _attack_request.rpc_id(1,target)
+	if not ready_for_play or not pvp:return
+	if hosting:_apply_attack(1,target)
+	else:_attack_request.rpc_id(1,target,pvp_epoch)
 
 @rpc("any_peer","call_remote","reliable")
-func _attack_request(target: int) -> void:
-	if multiplayer.is_server(): _apply_attack(multiplayer.get_remote_sender_id(),target)
+func _attack_request(target:int,epoch:int=-1)->void:
+	# A hit submitted before disable cannot become valid again on re-enable.
+	if multiplayer.is_server() and epoch==pvp_epoch:_apply_attack(multiplayer.get_remote_sender_id(),target)
 
 func _apply_attack(attacker: int,target: int) -> void:
-	if not pvp or attacker==target or not positions.has(attacker) or not positions.has(target): return
+	if not hosting or not pvp or attacker==target or not positions.has(attacker) or not positions.has(target): return
 	if sleep_votes.has(attacker): return
 	var start: Vector3=positions[attacker]+Vector3.UP
 	var end: Vector3=positions[target]+Vector3.UP

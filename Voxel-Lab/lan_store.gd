@@ -18,6 +18,9 @@ const MAX_STOCK := 1000000
 const MAX_GROUND_ITEMS := 4096
 const GROUND_STACK := 64
 const GROUND_MAGNET_RADIUS := 1.35
+const ROOF := 49
+const ROOF_MOUNT_NORMAL := 4
+const ROOF_MOUNT_INVERTED := 9
 const BED_HAY := 37
 const BED_HAY_HEAD := 38
 const BED_LEATHER := 77
@@ -821,6 +824,13 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 	var crops: Variant=data.get("crops",null)
 	var profiles: Variant=data.get("profiles",null)
 	if not edits is Array or edits.size()>MAX_EDITS or not crops is Array or crops.size()>MAX_CROPS or not profiles is Dictionary or profiles.size()>MAX_PROFILES or not profiles.has("host"): return false
+	if data.has("pvp") and not data["pvp"] is bool:return false
+	var restricted:Variant=data.get("restricted_miners",[])
+	if not restricted is Array or restricted.size()>MAX_PROFILES-1:return false
+	var restricted_seen:Dictionary={}
+	for identity in restricted:
+		if not valid_token(identity) or identity=="host" or not profiles.has(identity) or restricted_seen.has(identity):return false
+		restricted_seen[identity]=true
 	var seen: Dictionary={}
 	for row in edits:
 		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,BED_LEATHER_HEAD): return false
@@ -840,6 +850,8 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 			if not chest_orientation_valid(int(row[3])): return false
 		elif int(seen.get(cell,0))==32:
 			if int(row[3])<4 or int(row[3])>8: return false
+		elif int(seen.get(cell,0))==ROOF:
+			if int(row[3])>7:return false
 		elif int(row[3])>3: return false
 		if turns.has(cell) or int(seen.get(cell,0)) not in ORIENTED: return false
 		turns[cell]=int(row[3])

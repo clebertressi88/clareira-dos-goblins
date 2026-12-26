@@ -579,6 +579,10 @@ const HOTBAR = preload("res://hotbar.gd")
 var pause_panel: PanelContainer
 var menu_subtitle:Label
 var resume_menu_button:Button
+var lan_rules_button:Button
+var lan_rules_panel:PanelContainer
+var lan_rules_pvp_button:Button
+var lan_rules_players:VBoxContainer
 var session_boot_args:=PackedStringArray()
 var update_label: Label
 var install_button: Button
@@ -2994,8 +2998,15 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 	return 5 if skip_top else 6
 
 func roof_face(st: SurfaceTool,p: Vector3i,points: Array[Vector3],normal: Vector3,turn: int) -> void:
-	var yaw:=float(turn)*PI*.5
+	var yaw:=float(posmod(turn,4))*PI*.5
 	var outward:=normal.normalized()
+	if turn>=4:
+		# Mirror all vertices and normals through the mid-height plane.
+		# Recompute the winding below, preserving front faces and collider.
+		var mirrored:Array[Vector3]=[]
+		for point:Vector3 in points:mirrored.append(Vector3(point.x,1.0-point.y,point.z))
+		points=mirrored
+		outward.y=-outward.y
 	st.set_color(Color.WHITE)
 	st.set_normal(outward.rotated(Vector3.UP,yaw))
 	for i in range(1,points.size()-1):
@@ -3024,6 +3035,18 @@ func append_roof_mesh(st: SurfaceTool,p: Vector3i,turn: int) -> int:
 	roof_face(st,p,[d,c,g,h],Vector3.BACK,turn)
 	roof_face(st,p,[e,h,g,f],Vector3(0,1,-.88),turn)
 	return 6
+
+# The clicked half of the supporting block selects the roof's vertical
+# orientation. A top/bottom face naturally belongs to its upper/lower half.
+# Inward bias identifies the hit cell even at an exact block boundary.
+func placement_mount(kind:int,hit_position:Vector3,normal:Vector3,shift:bool=false)->int:
+	if kind==TORCH:return TORCH_RULES.torch_mount_for(normal)
+	if kind==CHEST and shift:return 12
+	if kind==WOOD_ROOF:
+		var inside:=hit_position-normal*.015
+		var local_y:=hit_position.y-float(floori(inside.y))
+		return TORCH_RULES.ROOF_MOUNT_INVERTED if local_y>=.5 else TORCH_RULES.ROOF_MOUNT_NORMAL
+	return 4
 
 func build_target(hit_position:Vector3,normal:Vector3) -> Vector3i:
 	var outside:=hit_position+normal*.015
@@ -4395,6 +4418,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
 	if kind==TORCH and not torch_mount_supported(p,mount): return false
+	if kind==WOOD_ROOF and mount not in [TORCH_RULES.ROOF_MOUNT_NORMAL,TORCH_RULES.ROOF_MOUNT_INVERTED]:return false
 	if kind==CHEST:
 		var turn:=TORCH_RULES.chest_turn_toward(p,player.position,player.rotation.y) if is_instance_valid(player) else 0
 		if mount==12: turn+=12
@@ -4442,6 +4466,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		grass_after_edit(top)
 	if kind in STRUCTURE_BLOCKS:
 		structure_orientation[p]=TORCH_RULES.chest_turn_toward(p,player.position,player.rotation.y)+(12 if kind==CHEST and mount==12 else 0) if kind in [CHEST,FURNACE] and is_instance_valid(player) else structure_turn(kind)
+		if kind==WOOD_ROOF and mount==TORCH_RULES.ROOF_MOUNT_INVERTED:structure_orientation[p]+=4
 		if kind==TORCH:
 			structure_orientation[p]=mount
 			torch_cells[p]=true
@@ -4633,7 +4658,7 @@ func open_sign_editor(cell:Vector3i) -> void:
 
 func lan_set_structure_orientation(cell: Vector3i,turn: int) -> void:
 	if turn<0: structure_orientation.erase(cell)
-	else: structure_orientation[cell]=turn if block_at(cell)==CHEST and TORCH_RULES.chest_orientation_valid(turn) else clampi(turn,0,8 if block_at(cell)==TORCH else 3)
+	else: structure_orientation[cell]=turn if block_at(cell)==CHEST and TORCH_RULES.chest_orientation_valid(turn) else clampi(turn,0,8 if block_at(cell)==TORCH else (7 if block_at(cell)==WOOD_ROOF else 3))
 
 func lan_update_torch_cell(cell: Vector3i,kind: int) -> void:
 	if kind==TORCH:
@@ -4908,10 +4933,11 @@ func suffocation_solid_point(pos: Vector3) -> bool:
 	var local:=pos-Vector3(cell)
 	if kind==FURNACE: return local.x>.025 and local.x<.975 and local.z>.025 and local.z<.975
 	if kind==WOOD_SLAB: return local.y<.5
-	var yaw:=float(int(structure_orientation.get(cell,0)))*PI*.5
+	var turn:=int(structure_orientation.get(cell,0))
+	var yaw:=float(posmod(turn,4))*PI*.5
 	local=(local-Vector3(.5,0,.5)).rotated(Vector3.UP,-yaw)+Vector3(.5,0,.5)
 	if kind==WOOD_STAIRS: return local.y<.5 or local.z>.5
-	return local.y<.12+.88*local.z # closed sloping roof mesh
+	return (1.0-local.y if turn>=4 else local.y)<.12+.88*local.z # closed sloping roof mesh
 
 func head_embedded_in_solid(head: Vector3) -> bool:
 	if not head.is_finite() or head.y<MIN_Y or head.y>MAX_Y+1: return false
@@ -5006,7 +5032,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.95"
+	title.text="Reino Goblin 0.1.96"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5028,6 +5054,8 @@ func make_menu(canvas: CanvasLayer) -> void:
 		menu_button(grid,"Entrar LAN","join",show_lan_menu.bind(false))
 	else:
 		menu_button(grid,"Voltar ao solo","back",func():call_deferred("leave_lan_session",true))
+		lan_rules_button=menu_button(grid,"Regras da partida","gear",show_lan_rules)
+		lan_rules_button.hide()
 	menu_button(grid,"Local seguro","home",recover_player)
 	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
 	install_button=menu_button(grid,"Instalar atualização","download",func():updater.call("download_and_install"))
@@ -5047,6 +5075,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 			else: unsaved_exit_button.text="Confirmar sair sem salvar")
 		unsaved_exit_button.hide()
 	pause_panel.hide()
+	if lan_mode:make_lan_rules_menu(root)
 	if not lan_mode:
 		make_world_menu(root)
 		make_lan_menu(root)
@@ -5055,6 +5084,81 @@ func make_menu(canvas: CanvasLayer) -> void:
 	make_storage_panel(root)
 	get_viewport().size_changed.connect(fit_game_menus)
 	fit_game_menus.call_deferred()
+
+func make_lan_rules_menu(root:Control)->void:
+	lan_rules_panel=PanelContainer.new()
+	root.add_child(lan_rules_panel)
+	lan_rules_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	MENU_STYLE.panel(lan_rules_panel)
+	var box:=VBoxContainer.new()
+	box.add_theme_constant_override("separation",8)
+	lan_rules_panel.add_child(box)
+	var title:=Label.new()
+	title.text="Regras da partida"
+	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	MENU_STYLE.label(title,true)
+	box.add_child(title)
+	lan_rules_pvp_button=menu_button(box,"PvP","gear",toggle_lan_pvp)
+	var label:=Label.new()
+	label.text="Quebra de blocos por jogador"
+	MENU_STYLE.label(label)
+	box.add_child(label)
+	var scroll:=ScrollContainer.new()
+	scroll.custom_minimum_size=Vector2(400,230)
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	box.add_child(scroll)
+	lan_rules_players=VBoxContainer.new()
+	lan_rules_players.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	scroll.add_child(lan_rules_players)
+	menu_button(box,"Voltar","back",func():set_menu(true))
+	lan_rules_panel.hide()
+
+func show_lan_rules()->void:
+	if not lan_mode or not is_instance_valid(lan) or not lan.hosting or not lan.ready_for_play:return
+	pause_panel.hide()
+	lan_rules_panel.show()
+	refresh_lan_rules_menu()
+	fit_game_menus.call_deferred()
+
+func toggle_lan_pvp()->void:
+	if not is_instance_valid(lan) or not lan.hosting:return
+	lan.set_pvp_enabled(not lan.pvp)
+	refresh_lan_rules_menu()
+
+func toggle_guest_mining(id:int)->void:
+	if not is_instance_valid(lan) or not lan.hosting:return
+	lan.set_mining_allowed(id,not lan.can_break_blocks(id))
+	refresh_lan_rules_menu()
+
+func refresh_lan_rules_menu()->void:
+	if not is_instance_valid(lan_rules_button) or not is_instance_valid(lan):return
+	lan_rules_button.visible=lan.hosting and lan.ready_for_play
+	lan_rules_button.text="Regras · PvP "+("ligado" if lan.pvp else "desligado")
+	if not is_instance_valid(lan_rules_panel) or not lan_rules_panel.visible:return
+	lan_rules_pvp_button.text="Desligar PvP" if lan.pvp else "Ligar PvP"
+	for child:Node in lan_rules_players.get_children():
+		lan_rules_players.remove_child(child)
+		child.queue_free()
+	var ids:Array=lan.participants.keys()
+	ids.sort_custom(func(a:int,b:int):return int(lan.participant_slots.get(a,0))<int(lan.participant_slots.get(b,0)))
+	for id:int in ids:
+		if id==1:continue
+		var label:String=lan._slot_label(int(lan.participant_slots.get(id,0)),str(lan.participant_names.get(id,"")))
+		var allowed:bool=lan.can_break_blocks(id)
+		var button:=menu_button(lan_rules_players,label+" · "+("Bloquear quebra" if allowed else "Desbloquear quebra"),"gear",toggle_guest_mining.bind(id))
+		button.tooltip_text="Pode quebrar blocos" if allowed else "Quebra de blocos bloqueada"
+	if lan_rules_players.get_child_count()==0:
+		var empty:=Label.new()
+		empty.text="Nenhum convidado conectado."
+		lan_rules_players.add_child(empty)
+
+func lan_rules_changed(pvp_enabled:bool,may_mine:bool)->void:
+	if not may_mine:cancel_mining()
+	hit_text="PvP "+("ligado" if pvp_enabled else "desligado")
+	if not may_mine:hit_text+=" · Quebra de blocos bloqueada pelo anfitrião."
+	refresh_lan_rules_menu()
+	hud_update()
 
 func update_menu_subtitle()->void:
 	if is_instance_valid(menu_subtitle):menu_subtitle.text="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
@@ -5073,6 +5177,7 @@ func fit_game_menus()->void:
 	fit_menu_panel(pause_panel,Vector2(584,460))
 	fit_menu_panel(world_menu,Vector2(600,470))
 	fit_menu_panel(lan_menu,Vector2(600,460))
+	fit_menu_panel(lan_rules_panel,Vector2(584,460))
 
 func menu_button(box:Container,text:String,icon_name:String,action:Callable)->Button:
 	var result:=Button.new()
@@ -5253,7 +5358,8 @@ func make_lan_menu(root: Control) -> void:
 	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true,6)))
 	lan_world_choice.item_selected.connect(func(_index:int):
 		var data:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
-		lan_seed_row.visible=int(data["profile"])==6 and int(data["seed"])==0)
+		lan_seed_row.visible=int(data["profile"])==6 and int(data["seed"])==0
+		refresh_lan_pvp_choice())
 	refresh_lan_world_choices()
 	lan_pvp_option=CheckBox.new()
 	lan_pvp_option.text="Permitir combate entre jogadores (PvP)"
@@ -5367,6 +5473,16 @@ func refresh_lan_world_choices()->void:
 		if SEEDS.exists(old[1]):append_world_choice(lan_world_choice,old[2],old[0])
 	lan_world_choice.select(0)
 	lan_seed_row.show()
+	refresh_lan_pvp_choice()
+
+func refresh_lan_pvp_choice()->void:
+	if not is_instance_valid(lan_pvp_option) or lan_world_choice.selected<0:return
+	var info:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
+	var profile:=int(info["profile"])
+	var seed:=int(info["seed"])
+	var path: String=SEEDS.path_for(seed,true,profile) if profile in [5,6] and seed>0 else ([LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else "")
+	var recovered:=LAN_SESSION.STORE.load_recovery(path,false,profile,seed) if not path.is_empty() else {}
+	lan_pvp_option.button_pressed=bool(recovered.get("data",{}).get("pvp",false))
 
 func start_lan_from_menu() -> void:
 	if lan_address_list.selected<0 or lan_world_choice.selected<0:return
@@ -8756,7 +8872,9 @@ func set_menu(open: bool) -> void:
 	if is_instance_valid(lan_menu) and lan_menu.visible: close_lan_menu()
 	if is_instance_valid(world_menu) and world_menu.visible:close_world_menu()
 	menu_open=open
+	if is_instance_valid(lan_rules_panel):lan_rules_panel.hide()
 	pause_panel.visible=open
+	refresh_lan_rules_menu()
 	if open:
 		fit_game_menus.call_deferred()
 		if is_instance_valid(resume_menu_button):resume_menu_button.grab_focus()
@@ -8779,6 +8897,7 @@ func lan_connection_lost(reason:String) -> void:
 	if is_instance_valid(hotbar): hotbar.hide()
 	menu_open=true
 	pause_panel.hide()
+	if is_instance_valid(lan_rules_panel):lan_rules_panel.hide()
 	player.velocity=Vector3.ZERO
 	var root:Control=pause_panel.get_parent()
 	var backdrop:=ColorRect.new()
@@ -9351,7 +9470,7 @@ func load_lab(force_headless: bool=false) -> void:
 		for row in orientations:
 			if row is Array and row.size()==4:
 				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=int(row[3]) if int(changes.get(cell,AIR))==CHEST and TORCH_RULES.chest_orientation_valid(int(row[3])) else clampi(int(row[3]),0,8 if int(changes.get(cell,AIR))==TORCH else 3)
+				if int(changes.get(cell,AIR)) in STRUCTURE_BLOCKS: structure_orientation[cell]=int(row[3]) if int(changes.get(cell,AIR))==CHEST and TORCH_RULES.chest_orientation_valid(int(row[3])) else clampi(int(row[3]),0,8 if int(changes.get(cell,AIR))==TORCH else (7 if int(changes.get(cell,AIR))==WOOD_ROOF else 3))
 	for row in data.get("signs",[]):
 		if row is Array and row.size()==4:
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
@@ -9498,7 +9617,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.95"
+	get_window().title = "Reino Goblin 0.1.96"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -11547,6 +11666,7 @@ func mining_seconds(kind: int,tool: int) -> float:
 	return LAN_SESSION.mining_duration(kind,tool if tool_remaining(tool)>0 else 0)
 
 func mining_target_allowed(p: Vector3i,kind: int) -> bool:
+	if lan_mode and is_instance_valid(lan) and not lan.hosting and not lan.local_mining_allowed:return false
 	if selected_material() in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]: return false
 	if kind in [AIR,BEDROCK,WATER]: return false
 	if lan_mode and kind not in LAN_SESSION.BLOCKS: return false
@@ -11566,6 +11686,11 @@ func arm_mining_hold() -> void:
 	reset_mining_retry()
 
 func start_mining(p: Vector3i) -> bool:
+	if lan_mode and is_instance_valid(lan) and not lan.hosting and not lan.local_mining_allowed:
+		cancel_mining()
+		hit_text="O anfitrião bloqueou sua quebra de blocos."
+		hud_update()
+		return false
 	if selected_material() in [ITEM_WOOD_SWORD,ITEM_STONE_SWORD]:
 		cancel_mining()
 		hit_text="Espada serve para combate, não para quebrar blocos."
@@ -12010,7 +12135,7 @@ func lan_right_click(shift: bool) -> void:
 	if held in [ITEM_WATER_BUCKET,ITEM_IRON_WATER_BUCKET]: place_water(destination,held)
 	elif held in CROP_SEEDS: lan.call("request_crop",true,destination,held)
 	elif held==ITEM_SAPLING: lan.call("request_sapling",true,destination)
-	elif held in LAN_SESSION.BLOCKS: lan.call("request_block",true,destination,held,TORCH_RULES.torch_mount_for(hit.normal) if held==TORCH else (12 if held==CHEST and shift else 4))
+	elif held in LAN_SESSION.BLOCKS: lan.call("request_block",true,destination,held,placement_mount(held,hit.position,hit.normal,shift))
 
 func _unhandled_input(event: InputEvent) -> void:
 	if lan_disconnected: return
@@ -12178,7 +12303,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif kind==ITEM_SAPLING:
 					if plant_sapling(p): last_place_tick=tick
 				else:
-					if place_block(p,kind,TORCH_RULES.torch_mount_for(hit.normal) if kind==TORCH else (12 if kind==CHEST and Input.is_physical_key_pressed(KEY_SHIFT) else 4)):
+					if place_block(p,kind,placement_mount(kind,hit.position,hit.normal,Input.is_physical_key_pressed(KEY_SHIFT))):
 						last_place_tick=tick
 						hit_text="Bloco colocado!"
 					else: hit_text="Sem material ou espaço para colocar"
@@ -12206,7 +12331,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.95 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.96 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

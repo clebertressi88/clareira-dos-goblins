@@ -3,7 +3,7 @@ extends Node
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 28
+const PROTOCOL := 29
 const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000
@@ -73,6 +73,12 @@ func set_available(available: bool,players: int=1,capacity: int=MAX_PLAYERS) -> 
 	advert_players=clampi(players,1,MAX_PLAYERS)
 	advert_capacity=MAX_PLAYERS
 	advert_ready=available and valid
+
+func set_pvp(enabled:bool)->void:
+	if advert_pvp==enabled:return
+	advert_pvp=enabled
+	advert_timer=0.0
+	broadcast_now()
 
 func broadcast_now() -> void:
 	if sender==null or not advertising or not advert_ready: return

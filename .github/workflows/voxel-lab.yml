@@ -280,6 +280,10 @@ jobs:
           if ($extra -notmatch 'DOUBLE DOOR SOLO OK') { throw 'Falhou: test_double_doors.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_empty_hand.gd' (Join-Path $testRoot 'test_lan_empty_hand')
           if ($extra -notmatch 'LAN EMPTY HAND OK') { throw 'Falhou: test_lan_empty_hand.' }
+          $roofInverted = Run-Godot '--headless --path Voxel-Lab --script res://test_roof_inverted.gd' (Join-Path $testRoot 'roof-inverted')
+          if ($roofInverted -notmatch 'ROOF INVERT errors=0') { throw 'Telhado invertido falhou.' }
+          $lanRules = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_admin_rules.gd' (Join-Path $testRoot 'lan-admin-rules')
+          if ($lanRules -notmatch 'RULES TEST ERRORS 0') { throw 'Regras administrativas LAN falharam.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_v2.gd' (Join-Path $testRoot 'test_cavern_v2')
           if ($extra -notmatch 'CAVERN V2 OK') { throw 'Falhou: test_cavern_v2.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_lan_guards.gd' (Join-Path $testRoot 'test_cavern_lan_guards')
