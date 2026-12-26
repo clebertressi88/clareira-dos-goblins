@@ -688,6 +688,14 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 			kinds[int(item[0])]=true
 			occupied+=ceili(float(item[1])/CHEST_STACK)
 		if occupied>CHEST_SAVE_MAX_SLOTS: return false
+	var physical_chest_rows:Variant=data.get("chest_slot_layouts",[])
+	if not physical_chest_rows is Array or physical_chest_rows.size()>MAX_CHESTS:return false
+	var physical_chest_seen:Dictionary={}
+	for row in physical_chest_rows:
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not row[3] is Array or row[3].size()>4096:return false
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if not chest_seen.has(cell) or physical_chest_seen.has(cell):return false
+		physical_chest_seen[cell]=true
 	var furnace_rows: Variant=data.get("furnaces",[])
 	if not furnace_rows is Array or furnace_rows.size()>MAX_FURNACES: return false
 	var furnace_seen: Dictionary={}

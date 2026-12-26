@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 25
+const PROTOCOL := 26
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -23,6 +23,8 @@ var orientations: Dictionary={}
 # Cosmetic only: one active chest per admitted participant, never persisted.
 var chest_viewers: Dictionary={}
 var chest_view_actions: Dictionary={}
+const CHEST_LAYOUT=preload("res://chest_slots.gd")
+var shared_chest_slots:Dictionary={}
 var shared_chests: Dictionary={}
 var shared_furnaces: Dictionary={}
 var furnace_request_seen: Dictionary={}
@@ -181,8 +183,12 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			if game.has_method("lan_resume_tree_decay"): game.lan_resume_tree_decay()
 			for row in data.get("orientations",[]):
 				_set_turn(Vector3i(int(row[0]),int(row[1]),int(row[2])),int(row[3]))
+			var chest_layout_rows:Dictionary={}
+			for row in data.get("chest_slot_layouts",[]):
+				if row is Array and row.size()==4 and row[3] is Array:chest_layout_rows[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=row[3]
 			for row in data.get("chests",[]):
-				_chest_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),row[3])
+				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+				_chest_sync(cell,row[3],chest_layout_rows.get(cell,[]))
 			for row in data.get("furnaces",[]):
 				_furnace_sync(Vector3i(int(row[0]),int(row[1]),int(row[2])),FURNACE_QUEUE.wire(FURNACE_QUEUE.from_wire(row.slice(3))))
 			for row in data.get("signs",[]):
@@ -303,8 +309,11 @@ func save_now() -> bool:
 	for cell: Vector3i in game.crop_growth: crops.append([cell.x,cell.y,cell.z,float(game.crop_growth[cell]),int(game.crop_kinds.get(cell,44))])
 	var turns: Array=[]
 	for cell: Vector3i in orientations: turns.append([cell.x,cell.y,cell.z,int(orientations[cell])])
-	var chests: Array=[]
-	for cell: Vector3i in shared_chests: chests.append([cell.x,cell.y,cell.z,STORE.inventory_rows(shared_chests[cell])])
+	var chests:Array=[]
+	var chest_layout_rows:Array=[]
+	for cell:Vector3i in shared_chests:
+		chests.append([cell.x,cell.y,cell.z,STORE.inventory_rows(shared_chests[cell])])
+		chest_layout_rows.append([cell.x,cell.y,cell.z,_chest_slots_at(cell)])
 	var furnaces: Array=[]
 	for cell: Vector3i in shared_furnaces:
 		var f:Dictionary=shared_furnaces[cell]
@@ -312,7 +321,7 @@ func save_now() -> bool:
 	var signs:Array=[]
 	for cell:Vector3i in shared_signs: signs.append([cell.x,cell.y,cell.z,str(shared_signs[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows()}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"chest_slot_layouts":chest_layout_rows,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows()}
 	if game.has_method("lan_tree_sapling_rows"): data["sapling_sites"]=game.lan_tree_sapling_rows()
 	if game.has_method("grass_tuft_rows"):data["removed_grass_tufts"]=game.grass_tuft_rows()
 	if game.has_method("lan_sapling_rows"):
@@ -494,7 +503,7 @@ func _hello(protocol: int,identity: String,nickname: String) -> void:
 	if game.has_method("lan_water_rows"):
 		var water: Array=game.lan_water_rows()
 		_water_sync.rpc_id(id,water[0],water[1])
-	for cell: Vector3i in shared_chests: _chest_sync.rpc_id(id,cell,STORE.inventory_rows(shared_chests[cell]))
+	for cell:Vector3i in shared_chests:_chest_sync.rpc_id(id,cell,STORE.inventory_rows(shared_chests[cell]),_chest_slots_at(cell))
 	for cell: Vector3i in shared_furnaces:
 		_furnace_sync.rpc_id(id,cell,FURNACE_QUEUE.wire(shared_furnaces[cell]))
 	for cell:Vector3i in shared_signs: _sign_sync.rpc_id(id,cell,str(shared_signs[cell]))
@@ -2273,68 +2282,102 @@ func _broadcast_chest_view(cell: Vector3i,opened: bool) -> void:
 func _chest_view_sync(cell: Vector3i,opened: bool) -> void:
 	if game.has_method("lan_chest_view_sync"): game.lan_chest_view_sync(cell,opened)
 
-func request_chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i=Vector3i(0,-999,0),hotbar_source:int=0) -> void:
-	if not ready_for_play: return
-	if hosting: _apply_chest_transfer(1,cell,kind,deposit,amount,source,hotbar_source)
-	else: _chest_request.rpc_id(1,cell,kind,deposit,amount,source,hotbar_source)
+func _chest_slots_at(cell:Vector3i)->Array:
+	var rows:=CHEST_LAYOUT.reconcile(shared_chests.get(cell,{}),shared_chest_slots.get(cell,[]))
+	shared_chest_slots[cell]=rows
+	return rows
+
+func request_chest_transfer(cell:Vector3i,kind:int,deposit:bool,amount:int,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->void:
+	if not ready_for_play:return
+	if hosting:_apply_chest_transfer(1,cell,kind,deposit,amount,source,hotbar_source,target,target_slot,source_slot)
+	else:_chest_request.rpc_id(1,cell,kind,deposit,amount,source,hotbar_source,target,target_slot,source_slot)
 
 @rpc("any_peer","call_remote","reliable")
-func _chest_request(cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i,hotbar_source:int=0) -> void:
-	if multiplayer.is_server(): _apply_chest_transfer(multiplayer.get_remote_sender_id(),cell,kind,deposit,amount,source,hotbar_source)
+func _chest_request(cell:Vector3i,kind:int,deposit:bool,amount:int,source:Vector3i,hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->void:
+	if multiplayer.is_server():_apply_chest_transfer(multiplayer.get_remote_sender_id(),cell,kind,deposit,amount,source,hotbar_source,target,target_slot,source_slot)
 
-func _apply_chest_transfer(id: int,cell: Vector3i,kind: int,deposit: bool,amount: int,source: Vector3i=Vector3i(0,-999,0),hotbar_source:int=0) -> void:
-	if not _within_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or kind in STORE.TOOL_IDS or amount<1 or amount>STORE.CHEST_STACK: return
+func _apply_chest_transfer(id:int,cell:Vector3i,kind:int,deposit:bool,amount:int,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->void:
+	if not participants.has(id) or not inventories.has(id) or save_failed or session_ending or not _chest_reach(id,cell) or not _rate_limit(id) or game.block_at(cell)!=30 or kind not in ITEMS or kind in STORE.TOOL_IDS or amount<1 or amount>STORE.CHEST_STACK:return
+	if hotbar_source<0 or hotbar_source>6 or target_slot<-1 or source_slot<-1:return
 	var group:=_chest_cells(cell)
-	if not deposit and source.y!=-999:
-		if source not in group: return
+	if deposit:
+		for p:Vector3i in group:
+			if _chest_slots_at(p).size()>STORE.CHEST_SLOTS:return
+		if target_slot>=0:
+			if target not in group or target_slot>=STORE.CHEST_SLOTS:return
+			group=[target]
+	elif source.y!=-999:
+		if source not in group:return
 		group=[source]
+	elif source_slot>=0:return
 	var own:=int(inventories[id].get(kind,0))
+	var layout:=_profile_hotbar(id)
 	if hotbar_source>0:
-		var layout:=_profile_hotbar(id)
-		if not deposit or hotbar_source>6 or int(layout["slots"][hotbar_source-1])!=kind:return
+		if not deposit or int(layout["slots"][hotbar_source-1])!=kind:return
 		own=int(layout["amounts"][hotbar_source-1])
+	elif deposit:own=int(layout["backpack"].get(kind,0))
 	var requested:=mini(own,amount) if deposit else mini(_inventory_room(id,kind),amount)
 	var moved:=0
 	var changes:Dictionary={}
 	var new_records:=0
-	if deposit:
-		for p: Vector3i in group:
-			if STORE.chest_occupied_slots(shared_chests.get(p,{}))>STORE.CHEST_SLOTS: return
-	for p: Vector3i in group:
-		var items:Dictionary=shared_chests.get(p,{}).duplicate()
-		var current:=int(items.get(kind,0))
-		var count:=0
-		if deposit:
-			if not shared_chests.has(p) and shared_chests.size()+new_records>=STORE.MAX_CHESTS: continue
-			count=mini(requested-moved,STORE.chest_room(items,kind))
-			if count>0:
-				if not shared_chests.has(p): new_records+=1
-				items[kind]=current+count
-		else:
-			count=mini(requested-moved,current)
-			if count>0:
-				if count==current: items.erase(kind)
-				else: items[kind]=current-count
-		if count>0:
-			changes[p]=items
-			moved+=count
-		if moved>=requested: break
-	if moved<=0 or not _stock_add(id,kind,-moved if deposit else moved,false,false,hotbar_source): return
-	# No await, one authoritative stock debit/credit, both records atomically planned.
-	for p: Vector3i in changes:
-		var rows:=STORE.inventory_rows(changes[p])
-		_chest_sync(p,rows)
-		for peer: int in participants:
-			if peer!=1: _chest_sync.rpc_id(peer,p,rows)
+	for p:Vector3i in group:
+		var rows:=_chest_slots_at(p)
+		if deposit and not shared_chests.has(p) and shared_chests.size()+new_records>=STORE.MAX_CHESTS:continue
+		var change:=CHEST_LAYOUT.deposit(rows,kind,requested-moved,[],target_slot) if deposit else CHEST_LAYOUT.withdraw(rows,kind,requested-moved,0,source_slot)
+		if change.is_empty():continue
+		if deposit and not shared_chests.has(p):new_records+=1
+		changes[p]=change["rows"]
+		moved+=int(change["moved"])
+		if moved>=requested:break
+	if moved<=0 or not _stock_add(id,kind,-moved if deposit else moved,false,false,hotbar_source):return
+	for p:Vector3i in changes:_publish_chest_slots(p,changes[p])
 	_send_stock(id)
 
+func request_chest_reposition(cell:Vector3i,source:Vector3i,source_slot:int,target:Vector3i,target_slot:int,kind:int,amount:int)->void:
+	if not ready_for_play:return
+	if hosting:_apply_chest_reposition(1,cell,source,source_slot,target,target_slot,kind,amount)
+	else:_chest_reposition_request.rpc_id(1,cell,source,source_slot,target,target_slot,kind,amount)
+
+@rpc("any_peer","call_remote","reliable")
+func _chest_reposition_request(cell:Vector3i,source:Vector3i,source_slot:int,target:Vector3i,target_slot:int,kind:int,amount:int)->void:
+	if multiplayer.is_server():_apply_chest_reposition(multiplayer.get_remote_sender_id(),cell,source,source_slot,target,target_slot,kind,amount)
+
+func _apply_chest_reposition(id:int,cell:Vector3i,source:Vector3i,source_slot:int,target:Vector3i,target_slot:int,kind:int,amount:int)->bool:
+	if not participants.has(id) or save_failed or session_ending or game.block_at(cell)!=30 or not _chest_reach(id,cell) or not _rate_limit(id) or kind not in ITEMS or kind in STORE.TOOL_IDS:return false
+	var group:=_chest_cells(cell)
+	if source not in group or target not in group:return false
+	var change:=CHEST_LAYOUT.reposition(_chest_slots_at(source),source_slot,_chest_slots_at(target),target_slot,source==target,kind,amount)
+	if change.is_empty():return false
+	# Both halves are planned before one authority mutation. No yield or
+	# second inventory operation may interleave with this swap.
+	var resulting_count:=shared_chests.size()
+	for p:Vector3i in ([source] if source==target else [source,target]):
+		var rows:Array=change["source"] if p==source else change["target"]
+		if shared_chests.has(p) and CHEST_LAYOUT.occupied(rows)==0:resulting_count-=1
+		elif not shared_chests.has(p) and CHEST_LAYOUT.occupied(rows)>0:resulting_count+=1
+	if resulting_count>STORE.MAX_CHESTS:return false
+	_publish_chest_slots(source,change["source"])
+	if target!=source:_publish_chest_slots(target,change["target"])
+	return true
+
+func _publish_chest_slots(cell:Vector3i,slots:Array)->void:
+	var rows:=STORE.inventory_rows(CHEST_LAYOUT.counts(slots))
+	_chest_sync(cell,rows,slots)
+	for peer:int in participants:
+		if peer!=1:_chest_sync.rpc_id(peer,cell,rows,slots)
+
 @rpc("authority","call_remote","reliable")
-func _chest_sync(cell: Vector3i,rows: Array) -> void:
-	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
+func _chest_sync(cell:Vector3i,rows:Array,slots:Array=[])->void:
+	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected):return
 	var items:=STORE.inventory_from_rows(rows)
-	if items.is_empty(): shared_chests.erase(cell)
-	else: shared_chests[cell]=items
-	if game.has_method("lan_apply_chest_state"): game.lan_apply_chest_state(cell,rows)
+	if items.is_empty():
+		shared_chests.erase(cell);shared_chest_slots.erase(cell)
+	else:
+		shared_chests[cell]=items
+		shared_chest_slots[cell]=CHEST_LAYOUT.reconcile(items,slots)
+	if game.has_method("lan_apply_chest_state"):
+		if game.has_method("chest_slots_at"):game.lan_apply_chest_state(cell,rows,shared_chest_slots.get(cell,[]))
+		else:game.lan_apply_chest_state(cell,rows) # isolated legacy test facade
 
 # Retain the old one-pair API for callers/tools and compatibility tests.
 # The visual furnace uses the stack-transfer API below.
@@ -2598,7 +2641,9 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 	if kind==0 and game.has_method("lan_clear_blocked_placement"): game.lan_clear_blocked_placement(cell)
 	if delta<0 and kind!=old and kind not in [0,7,32] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47,65])
 	if hosting and kind==0 and game.has_method("lan_queue_tree_decay_after_edit"): game.lan_queue_tree_decay_after_edit(cell)
-	if kind==0 and game.has_method("lan_chest_removed"): game.lan_chest_removed(cell)
+	if kind==0:
+		shared_chest_slots.erase(cell)
+		if game.has_method("lan_chest_removed"):game.lan_chest_removed(cell)
 	if game.has_method("lan_update_torch_cell"): game.lan_update_torch_cell(cell,kind)
 	game.rebuild_around(cell)
 	if old_chest_pair!=cell: game.rebuild_around(old_chest_pair)
