@@ -12,6 +12,10 @@ func check(ok:bool,msg:String)->bool:
 	if not ok:errors+=1;printerr("WOOD REGISTRY FAIL: "+msg)
 	else:print("WOOD REGISTRY OK: "+msg)
 	return ok
+func fixture_check(ok:bool,msg:String)->bool:
+	if not ok:return check(false,msg)
+	print("WOOD FIXTURE OK: "+msg)
+	return true
 func scene()->Node:
 	n+=1
 	var g:Node=load("res://lab.tscn").instantiate()
@@ -186,15 +190,18 @@ func run()->void:
 	check(choose(gg,11),"guest mixed generic book")
 	check(await wait_for(func():return not guest.craft_pending and gg.stock(11)==4),"guest crafted sticks")
 	check(gg.stock(10)==0 and gg.stock(85)+gg.stock(89)==2,"no oak stock consumed/granted")
-	var typed_cells:Array[Vector3i]=[Vector3i(-2,20,1),Vector3i(-1,20,1),Vector3i(2,20,-1),Vector3i(2,20,1),Vector3i(-2,20,0),Vector3i(-1,20,0)]
+	# Keep every fixture cell outside the conservative remote pose envelope.
+	# The former (-1,20,1) clips the guest's padded corner when a pose is stale.
+	var typed_cells:Array[Vector3i]=[Vector3i(-2,20,1),Vector3i(-3,20,0),Vector3i(2,20,-1),Vector3i(2,20,1),Vector3i(-2,20,0),Vector3i(-1,20,0)]
 	for i in range(SPECIES.EXTRA_FULL_BLOCKS.size()):
 		var kind:int=SPECIES.EXTRA_FULL_BLOCKS[i];var cell:Vector3i=typed_cells[i]
 		var before:int=gg.stock(kind)
-		grant(host,gid,kind,1)
-		await wait_for(func():return gg.stock(kind)==before+1)
-		gg.assign_slot(3,kind)
-		await wait_for(func():return host._selected_source(gid,kind)==3)
+		fixture_check(grant(host,gid,kind,1),"LAN fixture grants typed block "+str(kind))
+		fixture_check(await wait_for(func():return gg.stock(kind)==before+1),"LAN typed stock acknowledged "+str(kind))
+		fixture_check(gg.assign_slot(3,kind),"LAN assigns typed block to physical slot "+str(kind))
+		fixture_check(await wait_for(func():return not guest.hotbar_pending and host._selected_source(gid,kind)==3),"LAN typed hotbar acknowledged "+str(kind))
 		await create_timer(.2).timeout
+		fixture_check(hg.block_at(cell)==0 and gg.block_at(cell)==0 and og.block_at(cell)==0 and host._within_reach(gid,cell) and not host._occupied(cell,gid),"LAN typed placement fixture clear "+str(kind))
 		guest.request_block(true,cell,kind)
 		check(await wait_for(func():return hg.block_at(cell)==kind and og.block_at(cell)==kind and gg.stock(kind)==before),"LAN placed full typed block "+str(kind))
 		await create_timer(.2).timeout
