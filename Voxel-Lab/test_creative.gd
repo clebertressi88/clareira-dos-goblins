@@ -36,6 +36,7 @@ func run()->void:
 		game.creative_palette_show(true)
 		check(game.creative_palette.visible,"palette")
 		game.creative_palette_show(false)
+		await create_timer(.5).timeout
 		var event:=InputEventKey.new()
 		event.keycode=KEY_SPACE
 		event.physical_keycode=KEY_SPACE
@@ -57,6 +58,7 @@ func run()->void:
 		if not check(await wait_for(func():return seen("guest-ready") and lan.positions[id].distance_to(Vector3(8.5,20,5.5))<.2),"guest position"):quit(1);return
 		check(not lan._apply_creative_edit(id,CELL,true,3),"unauthorized edit denied")
 		check(lan.admin_creative_mode(true,"id:"+str(id))=="" and lan.is_creative(id),"host grants")
+		check(not lan._apply_creative_edit(id,CELL,true,game.ITEM_IRON_PICK),"host rejects non-block catalog item")
 		check(await wait_for(func():return seen("guest-placed") and game.block_at(CELL)==3),"guest free placement synced")
 		check(await wait_for(func():return seen("guest-broke") and game.block_at(CELL)==0),"guest instant break synced")
 		check(lan.admin_creative_mode(false,"id:"+str(id))=="" and not lan.is_creative(id),"host revokes")
@@ -69,7 +71,11 @@ func run()->void:
 		check(game.execute_command("/gamemode creative")!="" and not game.creative_mode,"guest cannot grant")
 		mark("guest-ready")
 		if not check(await wait_for(func():return game.creative_mode),"granted via host"):quit(1);return
-		lan.request_creative_edit(CELL,true,3)
+		game.creative_palette_show(true)
+		check(game.creative_assign_item(game.STONE,4) and game.hotbar.item_ids[3]==game.STONE,"guest catalog slot")
+		game.creative_palette_show(false)
+		await create_timer(.5).timeout
+		lan.request_creative_edit(CELL,true,game.creative_kind)
 		check(await wait_for(func():return game.block_at(CELL)==3),"place confirmed")
 		check(game.stock(3)==stock,"no stock change")
 		mark("guest-placed")
@@ -80,6 +86,7 @@ func run()->void:
 		mark("guest-broke")
 		check(await wait_for(func():return not game.creative_mode),"revoke received")
 		check(game.position_is_clear(game.player.position) and game.has_support(game.player.position),"safe guest landing")
+		check(not game.hotbar.creative_display and game.stock(3)==stock,"guest inventory restored")
 		mark("guest-revoked")
 	print("CREATIVE LAN ",("host" if host else "guest")," errors=",errors)
 	quit(0 if errors==0 else 1)
