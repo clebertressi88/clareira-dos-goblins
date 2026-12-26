@@ -5,19 +5,27 @@ on:
     paths: ['Voxel-Lab/**', '.github/workflows/voxel-lab.yml']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: ${{ github.ref_name == 'lab/terreno-voxel-mina' && 'clareira-voxel-lab' || 'clareira-voxel-lab-085-areia' }}
+  cancel-in-progress: true
 jobs:
-  lab:
-    runs-on: windows-latest # fallback temporario: runner proprio indisponivel
+  test:
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: [core, systems, network, persistence, world, physical]
+    runs-on: windows-latest
     timeout-minutes: 55
-    concurrency:
-      group: ${{ github.ref_name == 'lab/terreno-voxel-mina' && 'clareira-voxel-lab' || 'clareira-voxel-lab-085-areia' }}
-      cancel-in-progress: true
     defaults:
       run:
         shell: powershell
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/cache@v4
         if: runner.environment == 'github-hosted'
         with:
@@ -134,6 +142,8 @@ jobs:
           function Run-Godot([string]$arguments, [string]$profile='') { return (Wait-Godot (Start-Godot $arguments $profile)) }
           $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
           $null = Run-Godot '--headless --path Voxel-Lab --import'
+          switch ('${{ matrix.shard }}') {
+          'core' {
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
           if ($test -notmatch 'SIGN VISUAL OK' -or $test -notmatch 'ROOF VISUAL OK' -or $test -notmatch 'GLASS VISUAL OK' -or $test -notmatch 'BUILD VISUAL OK' -or $test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
@@ -292,6 +302,8 @@ jobs:
           if ($updaterTarget -notmatch 'UPDATER TARGET TEST errors=0') { throw 'Versao alvo do atualizador falhou.' }
           $rabbits = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_breeding.gd' (Join-Path $testRoot 'rabbit-family')
           if ($rabbits -notmatch 'RABBIT FAMILY ERRORS 0') { throw 'Familia de coelhos falhou.' }
+          }
+          'systems' {
           $trees = Run-Godot '--headless --path Voxel-Lab --script res://test_tree_soil_profile.gd' (Join-Path $testRoot 'tree-soil-profile')
           if ($trees -notmatch 'TREE SOIL totals.*errors=0') { throw 'Arvores e solo do perfil 7 falharam.' }
           $glassShatter = Run-Godot '--headless --path Voxel-Lab --script res://test_glass_shatter.gd' (Join-Path $testRoot 'glass-shatter')
@@ -444,6 +456,8 @@ jobs:
               foreach ($task in @($hostJob,$guestJob)) { try { if ($null -ne $task -and -not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          }
+          'network' {
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_v2.gd' (Join-Path $testRoot 'test_cavern_v2')
           if ($extra -notmatch 'CAVERN V2 OK') { throw 'Falhou: test_cavern_v2.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_cavern_lan_guards.gd' (Join-Path $testRoot 'test_cavern_lan_guards')
@@ -705,6 +719,8 @@ jobs:
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          }
+          'persistence' {
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_held_items.gd' (Join-Path $testRoot 'held-solo')
           if ($extra -notmatch 'HELD SOLO OK') { throw 'Itens nas maos solo falharam.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_qdrop_solo.gd' (Join-Path $testRoot 'qdrop-solo')
@@ -809,6 +825,8 @@ jobs:
               foreach ($task in $jobs) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+          }
+          'world' {
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_grass_solo.gd' (Join-Path $testRoot 'grass-solo')
           if ($extra -notmatch 'SOLO GRASS OK') { throw 'Crescimento de grama solo falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_grass_lan.gd' (Join-Path $testRoot 'grass-lan')
@@ -959,6 +977,8 @@ jobs:
           } finally {
             foreach ($task in @($hostJob,$guestA,$guestB)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
           }
+          }
+          'physical' {
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_time_command_solo.gd' (Join-Path $testRoot 'time-command-solo')
           if ($extra -notmatch 'TIME COMMAND SOLO OK') { throw 'Comandos de tempo solo falharam.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_time_command_lan.gd' (Join-Path $testRoot 'time-command-lan')
@@ -1101,6 +1121,137 @@ jobs:
           } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
           $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
           if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
+          }
+          default { throw 'Shard de testes desconhecido.' }
+          }
+          Write-Host "ALL GATES PASS shard=${{ matrix.shard }} commit=$env:GITHUB_SHA"
+  export:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Importar testar e exportar laboratorio independente
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Start-Godot([string]$arguments, [string]$profile='') {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            if ($profile) {
+              New-Item -ItemType Directory -Path $profile -Force | Out-Null
+              $proc.StartInfo.EnvironmentVariables['APPDATA'] = $profile
+              $proc.StartInfo.EnvironmentVariables['LOCALAPPDATA'] = $profile
+            }
+            [void]$proc.Start()
+            return @{ Proc=$proc; Stdout=$proc.StandardOutput.ReadToEndAsync(); Stderr=$proc.StandardError.ReadToEndAsync() }
+          }
+          function Wait-Godot($running) {
+            $proc = $running.Proc
+            $stdout = $running.Stdout
+            $stderr = $running.Stderr
+            if (-not $proc.WaitForExit(180000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot timeout.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host $output
+            if ($rc -ne 0 -or $output -match 'SCRIPT ERROR:|Parse Error') { throw "Godot falhou: $rc" }
+            return $output
+          }
+          function Run-Godot([string]$arguments, [string]$profile='') { return (Wait-Godot (Start-Godot $arguments $profile)) }
+          $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
+          $null = Run-Godot '--headless --path Voxel-Lab --import'
           $brandIcon = Run-Godot '--headless --path Voxel-Lab --script res://test_brand_icon.gd' (Join-Path $testRoot 'brand-icon')
           if ($brandIcon -notmatch 'REINO ICON TEST ERRORS 0') { throw 'Identidade visual Reino Goblin invalida.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
@@ -1115,11 +1266,76 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Clareira-Voxel-Lab.exe" | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
           Compress-Archive -Path (Join-Path $dist '*') -DestinationPath 'Clareira-Voxel-Lab-Windows.zip' -Force
+          $versionLine = Get-Content -LiteralPath 'Voxel-Lab/project.godot' | Where-Object { $_ -match '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$' } | Select-Object -First 1
+          if (-not $versionLine -or $versionLine -notmatch '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$') { throw 'Versao do projeto nao localizada.' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Checkout divergente do commit compilado.' }
+          $zip = Get-Item -LiteralPath 'Clareira-Voxel-Lab-Windows.zip'
+          $meta = @{ commit=$env:GITHUB_SHA; run_id=$env:GITHUB_RUN_ID; version=$Matches[1]; zip_bytes=$zip.Length; zip_sha256=(Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); exe_sha256=$hash }
+          $meta | ConvertTo-Json -Compress | Set-Content -LiteralPath 'release-artifact-manifest.json' -Encoding ascii
+      - name: Guardar somente artefato exato deste commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: reino-goblin-${{ github.sha }}-${{ github.run_id }}
+          path: |
+            Clareira-Voxel-Lab-Windows.zip
+            release-artifact-manifest.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+  publish:
+    needs: [test, export]
+    if: github.ref == 'refs/heads/lab/terreno-voxel-mina' && needs.test.result == 'success' && needs.export.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: reino-goblin-${{ github.sha }}-${{ github.run_id }}
+          path: release-artifact
+      - name: Verificar identidade e integridade do pacote
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Checkout divergente do commit aprovado.' }
+          $meta = Get-Content -LiteralPath 'release-artifact/release-artifact-manifest.json' -Raw | ConvertFrom-Json
+          $zip = Get-Item -LiteralPath 'release-artifact/Clareira-Voxel-Lab-Windows.zip'
+          $versionLine = Get-Content -LiteralPath 'Voxel-Lab/project.godot' | Where-Object { $_ -match '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$' } | Select-Object -First 1
+          if (-not $versionLine -or $versionLine -notmatch '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$') { throw 'Versao do projeto nao localizada.' }
+          $version = $Matches[1]
+          if ($meta.commit -cne $env:GITHUB_SHA -or [string]$meta.run_id -cne $env:GITHUB_RUN_ID -or $meta.version -cne $version) { throw 'Artefato de outro commit, run ou versao.' }
+          if ($zip.Length -ne [long]$meta.zip_bytes -or (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $meta.zip_sha256) { throw 'Digest ou tamanho do pacote divergiu.' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            foreach ($entry in $archive.Entries) {
+              if ([IO.Path]::IsPathRooted($entry.FullName) -or ($entry.FullName -split '[\\/]') -contains '..') { throw 'Entrada invalida no pacote.' }
+            }
+          } finally { $archive.Dispose() }
+          $verifyDir = Join-Path $env:RUNNER_TEMP ('reino-verify-' + [guid]::NewGuid().ToString('N'))
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $verifyDir
+          $exe = Join-Path $verifyDir 'Clareira-Voxel-Lab.exe'
+          $commit = (Get-Content -LiteralPath (Join-Path $verifyDir 'versao-github.txt') -Raw).Trim()
+          $checksum = (Get-Content -LiteralPath (Join-Path $verifyDir 'SHA256SUMS.txt') -Raw).Trim()
+          $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($commit -cne $env:GITHUB_SHA -or $exeHash -cne $meta.exe_sha256 -or $checksum -cne "$exeHash  Clareira-Voxel-Lab.exe") { throw 'EXE, manifest ou checksum interno divergiu.' }
+          Copy-Item -LiteralPath $zip.FullName -Destination 'Clareira-Voxel-Lab-Windows.zip'
+          Write-Host "ARTIFACT VERIFIED commit=$env:GITHUB_SHA version=$version sha256=$($meta.zip_sha256)"
       - name: Publicar somente prototipo
-        if: github.ref == 'refs/heads/lab/terreno-voxel-mina'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $current = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/lab/terreno-voxel-mina" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $current.Trim() -cne $env:GITHUB_SHA) { throw 'Branch oficial avancou; nao publicar artefato antigo.' }
           $tag = 'laboratorio-voxel-escavavel'
           $versionLine = Get-Content -LiteralPath 'Voxel-Lab/project.godot' | Where-Object { $_ -match '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$' } | Select-Object -First 1
           if (-not $versionLine -or $versionLine -notmatch '^config/version="([0-9]+\.[0-9]+\.[0-9]+)"$') { throw 'Versao do projeto nao localizada.' }
@@ -1151,5 +1367,3 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Erro na publicacao.' }
           gh release view $tag --json assets --jq '.assets[].name'
           if ($LASTEXITCODE -ne 0) { throw 'Erro ao verificar release.' }
-
-
