@@ -139,9 +139,9 @@ jobs:
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
           if ($craftAudit -notmatch 'CRAFT AUDIT: 66 recipe cases, 69 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $inventoryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_tools.gd' (Join-Path $testRoot 'inventory-ui')
-          if ($inventoryAudit -notmatch 'INVENTORY AUDIT:.*0 errors') { throw 'Auditoria de inventario falhou.' }
+          if ($inventoryAudit -notmatch 'INVENTORY AUDIT: search, preserved stock, missing ingredients, 55 solo recipe previews, authoritative LAN catalog, 0 errors') { throw 'Auditoria de inventario falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
-          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 67 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
+          if ($lifeAudit -notmatch 'ITEM LIFECYCLE AUDIT: 69 types, nine furnace recipes, 0 errors') { throw 'Auditoria de ciclo dos itens falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_clothing.gd' (Join-Path $testRoot 'test_wolf_clothing')
           if ($extra -notmatch 'WOLF TEST ERRORS 0') { throw 'Falhou: test_wolf_clothing.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_iron_pickaxe.gd' (Join-Path $testRoot 'test_iron_pickaxe')
@@ -298,6 +298,14 @@ jobs:
           if ($glassShatter -notmatch 'GLASS SHATTER ERRORS 0') { throw 'Vidro estilhacado falhou.' }
           $rabbitRug = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_rug.gd' (Join-Path $testRoot 'rabbit-rug')
           if ($rabbitRug -notmatch 'RUG ERRORS 0') { throw 'Tapete de coelho, colocacao, suporte e persistencia LAN falharam.' }
+          $recipeParity = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_parity.gd' (Join-Path $testRoot 'recipe-parity')
+          if ($recipeParity -notmatch 'RECIPE PARITY total catalog entries 55, errors 0') { throw 'Paridade de todas as receitas solo e LAN falhou.' }
+          $bowLan = Run-Godot '--headless --path Voxel-Lab --script res://test_bow_lan.gd' (Join-Path $testRoot 'bow-lan')
+          if ($bowLan -notmatch 'BOW LAN ERRORS 0') { throw 'Arco, flechas e escudo em combate LAN falharam.' }
+          $shieldLan = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_shield.gd' (Join-Path $testRoot 'shield-lan')
+          if ($shieldLan -notmatch 'LAN SHIELD TEST errors=0') { throw 'Escudo LAN e durabilidade falharam.' }
+          $recipeStructures = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_structures.gd' (Join-Path $testRoot 'recipe-structures')
+          if ($recipeStructures -notmatch 'RECIPE STRUCTURES ERRORS 0') { throw 'Escadas, degraus e persistencia LAN falharam.' }
           $lanSwords = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_swords.gd' (Join-Path $testRoot 'lan-swords')
           if ($lanSwords -notmatch 'LAN SWORDS TEST errors=0') { throw 'Espadas LAN falharam.' }
           $ironArmor = Run-Godot '--headless --path Voxel-Lab --script res://test_iron_armor_lan.gd' (Join-Path $testRoot 'iron-armor')

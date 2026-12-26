@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 35
+const PROTOCOL := 36
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -73,6 +73,11 @@ var contact_forces:Dictionary={}
 var recent_placements: Dictionary={} # Host only; short-lived, never persisted.
 var rotations: Dictionary = {}
 var crouch_states: Dictionary={} # Cosmetic, never persisted.
+# Transient guest intent, bound to its last accepted host-owned hotbar slot.
+# Stance never enters the save or grants stock; damage and wear remain authoritative.
+var shield_stances:Dictionary={}
+const SHIELD_KIND:=54
+const SHIELD_POSE_FRESH_MS:=450
 var inventories: Dictionary = {}
 var mine_tickets: Dictionary={}
 # One monotonic gesture token per participant, not persisted and never tied to
@@ -82,6 +87,14 @@ var mine_last_feedback: Dictionary={}
 var mining_request_serial:=0
 var mining_local_feedback: Dictionary={}
 var last_actions: Dictionary = {}
+# Server-created, bounded virtual arrows. Clients send aim only.
+const BOW_REACH:=16.0
+const BOW_SPEED:=25.0
+const BOW_COOLDOWN_MS:=750
+const BOW_MAX_SHOTS:=8
+var bow_shots:Dictionary={}
+var bow_last_fire:Dictionary={}
+var next_bow_shot:=1
 var last_hits: Dictionary = {}
 # Water exposure and damage are calculated exclusively by the host.
 var eye_offsets: Dictionary={}
@@ -313,6 +326,7 @@ func _capture_host() -> void:
 	var blocked:Variant=record.get("blocked_placement",null)
 	record.erase("blocked_placement")
 	record.erase("crouching")
+	record.erase("shield_block")
 	record["inventory"]=STORE.inventory_rows(inventories[1])
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
 	record["wolf_armor"]=profiles["host"].get("wolf_armor",[]).duplicate(true)
@@ -624,6 +638,7 @@ func _peer_left(id: int) -> void:
 	hunger_pose_ms.erase(id)
 	regeneration_elapsed.erase(id)
 	crouch_states.erase(id)
+	shield_stances.erase(id)
 	hunger_activity.erase(id)
 	eye_offsets.erase(id)
 	drown_serials.erase(id)
@@ -650,6 +665,9 @@ func _peer_left(id: int) -> void:
 	rotations.erase(id)
 	last_actions.erase(id)
 	last_hits.erase(id)
+	bow_last_fire.erase(id)
+	for shot_id:int in bow_shots.keys():
+		if int(bow_shots[shot_id]["owner"])==id:_finish_bow_shot(shot_id)
 	_remove_avatar(id)
 	if hosting:
 		_host_count_status()
@@ -732,6 +750,7 @@ func _perf__physics_process(dt: float) -> void:
 		var pos: Vector3=game.player.position if id==1 else positions[id]
 		if game.chunks.has(game.sector_at(Vector3i(floori(pos.x),0,floori(pos.z)))): targets[id]=pos
 	game.lan_advance_mobs(dt,targets)
+	_advance_bow_authority(dt)
 
 func _process(dt: float) -> void:
 	if performance_logger==null or not performance_logger.enabled:
@@ -973,7 +992,9 @@ func _apply_survival_damage(id: int,amount: int,reason: String) -> void:
 	var record: Dictionary=profiles[participants[id]]
 	var hp:=int(game.health) if id==1 else int(record["health"])
 	var dead:=hp<=amount
-	if dead: suffocation_elapsed.erase(id)
+	if dead:
+		suffocation_elapsed.erase(id)
+		shield_stances.erase(id)
 	if id==1:
 		game.apply_damage(amount,reason)
 		_capture_host()
@@ -1139,6 +1160,7 @@ func admin_teleport_player(selector:String,cell:Vector3i)->String:
 	pose_motion.erase(id)
 	contact_forces.erase(id)
 	crouch_states[id]=false
+	shield_stances.erase(id)
 	hunger_activity[id]=HUNGER_RULES.IDLE
 	hunger_pose_ms[id]=Time.get_ticks_msec()
 	suffocation_elapsed.erase(id)
@@ -1208,6 +1230,10 @@ func _accept_profile(id: int,record: Dictionary) -> void:
 	rotations[id]=float(pose[3])
 	crouch_states[id]=not bool(drown_pending.get(id,false)) and _valid_crouch_report(pos,record.get("crouching",false))
 	profiles[participants[id]]=trusted
+	var shield_report:Variant=record.get("shield_block",false)
+	var shield_slot:=_shield_source(id) if shield_report is bool and shield_report and not sleep_votes.has(id) and not bool(drown_pending.get(id,false)) else 0
+	if shield_slot>0:shield_stances[id]=shield_slot
+	else:shield_stances.erase(id)
 	var blocked:Variant=record.get("blocked_placement",null)
 	if blocked is Vector3i and not bool(drown_pending.get(id,false)): _try_trapped_rollback(id,blocked,pos,previous_pos,elapsed)
 
@@ -1541,6 +1567,7 @@ func _apply_hotbar_move(id:int,source:int,target:int,kind:int,amount:int,serial:
 			record["hotbar_amounts"]=proposed["amounts"]
 			record["backpack_slots"]=proposed["bag_rows"]
 			record["tools"]=STORE.tool_rows(ordered)
+			shield_stances.erase(id) # A new physical allocation needs a fresh stance.
 	_send_stock(id)
 	if ok:_send_tools(id)
 	if id==1:_hotbar_move_response(serial,ok)
@@ -1651,7 +1678,7 @@ func _mining_feedback(serial:int,status:String,remaining:int) -> void:
 	mining_local_feedback={"serial":serial,"status":status,"ready_at":Time.get_ticks_msec()+clampi(remaining,0,6000)}
 
 func request_mining_begin(cell: Vector3i,kind: int) -> int:
-	if not ready_for_play or kind in [16,23] or (not hosting and not local_mining_allowed):return 0
+	if not ready_for_play or kind in [16,23,55] or (not hosting and not local_mining_allowed):return 0
 	mining_request_serial+=1
 	var serial:=mining_request_serial
 	mining_local_feedback={"serial":serial,"status":"pending","ready_at":0}
@@ -1666,7 +1693,7 @@ func _mine_begin_request(cell: Vector3i,tool: int,serial:int) -> void:
 
 func _mining_sword_equipped(id:int)->bool:
 	var held:=int(game.selected_material()) if id==1 and game.has_method("selected_material") else _held_item_kind(id)
-	return held in [16,23]
+	return held in [16,23,55]
 
 func _valid_mining_tool(id: int,tool: int) -> bool:
 	if _mining_sword_equipped(id):return false
@@ -1792,8 +1819,10 @@ func _wear_authoritative_tool(id: int,kind: int) -> void:
 		if uses.is_empty(): inventories[id].erase(kind)
 		else: inventories[id][kind]=uses.size()
 		record["inventory"]=STORE.inventory_rows(inventories[id])
+		if kind==SHIELD_KIND:shield_stances.erase(id)
+		record["tools"]=STORE.tool_rows(tools)
 		_send_stock(id)
-	record["tools"]=STORE.tool_rows(tools)
+	else:record["tools"]=STORE.tool_rows(tools)
 	_send_tools(id)
 
 func request_block(placing: bool,cell: Vector3i,kind: int,mount: int=4) -> void:
@@ -1870,6 +1899,7 @@ func _apply_drop_request(id: int,kind: int) -> void:
 			inventories[id][kind]=held.size()
 		profile["tools"]=STORE.tool_rows(tools)
 		profile["inventory"]=STORE.inventory_rows(inventories[id])
+		if kind==SHIELD_KIND:shield_stances.erase(id)
 	elif not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 	if next_ground_drop_id>2000000000: next_ground_drop_id=1
 	while ground_drops.has(next_ground_drop_id): next_ground_drop_id+=1
@@ -2152,7 +2182,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 		_commit_structure_rows([[cell,32,mount]],id,32,-1)
 		return
-	if (placing and kind in STORE.DOOR_ITEMS+[27,30,31,37,49,57,STORE.BED_LEATHER]) or (not placing and old in ORIENTED and old not in [30,31,32]):
+	if (placing and kind in STORE.DOOR_ITEMS+[27,29,30,31,35,37,49,57,STORE.BED_LEATHER]) or (not placing and old in ORIENTED and old not in [30,31,32]):
 		_apply_structure_request(id,placing,cell,kind,old,mount)
 		return
 	if placing and kind in ORIENTED: return
@@ -2345,7 +2375,7 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 	else:
 		var base:=_door_base(cell,old)
 		var rows:Array=[[base,0,-1]]
-		var item:=old if old in [49,57] else 27
+		var item:=old if old in [29,35,49,57] else 27
 		if old in STORE.DOOR_PARTS:
 			if not _valid_door(base): return
 			rows.append([base+Vector3i.UP,0,-1])
@@ -2421,6 +2451,7 @@ func _apply_bed(id: int,cell: Vector3i) -> void:
 			_bed_message(id,row,"Esta cama está ocupada. Procure outra.",false)
 			return
 		sleep_votes[id]=base
+		shield_stances.erase(id)
 		_refresh_host_sleep_count()
 		message+=" Aguardando os outros jogadores dormirem. Ande para levantar."
 		_bed_message(id,row,message,true)
@@ -3168,6 +3199,8 @@ static func craft_preview(cells: Array) -> Vector2i:
 			if cells==WOLF.PATTERNS[k]:return Vector2i(k,1)
 		for k:int in EQUIP.IRON:
 			if cells==EQUIP.IRON_PATTERNS[k]:return Vector2i(k,1)
+		for k:int in STORE.RANGED_PATTERNS:
+			if cells==STORE.RANGED_PATTERNS[k]:return Vector2i(k,4 if k==56 else 1)
 	var cols:=2 if n==4 else 3
 	var filled:=0
 	var wood:=0
@@ -3188,6 +3221,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	if cooking.x!=0:return cooking
 	if filled==1 and wood==1: return Vector2i(10,4)
 	if filled==1 and stones==1: return Vector2i(46,2)
+	if n==4 and filled==3 and planks==3:return Vector2i(12,1)
 	if filled==2 and planks==2:
 		for index in range(n-cols):
 			if cells[index]==10 and cells[index+cols]==10: return Vector2i(11,4)
@@ -3207,6 +3241,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 				var off:=row*3
 				if cells.slice(off,off+6)==[material,material,material,10,10,10]: return Vector2i(STORE.BED_LEATHER if material==66 else STORE.BED_HAY,1)
 	if n==9 and filled==6 and planks==6:
+		if cells in [[10,0,0,10,10,0,10,10,10],[0,0,10,0,10,10,10,10,10]]:return Vector2i(35,4)
 		for col in range(2):
 			if cells[col]==10 and cells[col+1]==10 and cells[col+3]==10 and cells[col+4]==10 and cells[col+6]==10 and cells[col+7]==10: return Vector2i(24,1)
 	if n==9 and filled==6 and planks==2 and sticks==4:
@@ -3230,6 +3265,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 			if cells.slice(row*3,row*3+3)==[10,10,10]: return Vector2i(48,6)
 		if cells[0]==10 and cells[4]==10 and cells[8]==10: return Vector2i(49,3)
 		if cells[2]==10 and cells[4]==10 and cells[6]==10: return Vector2i(49,3)
+	if n==9 and filled==7 and sticks==7 and cells[1]==0 and cells[7]==0:return Vector2i(29,3)
 	if n==9 and filled==7 and planks==6 and sticks==1 and cells==[10,10,10,10,10,10,0,11,0]: return Vector2i(57,3)
 	if n==9 and cells==[43,43,43,0,11,0,0,11,0]:return Vector2i(72,1)
 	if n==9:
@@ -3279,7 +3315,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,76,STORE.WINDOW_DOOR,STORE.RABBIT_RUG]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,29,35,54,55,56,76,STORE.WINDOW_DOOR,STORE.RABBIT_RUG]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -3632,6 +3668,108 @@ func _rabbit_lure_feedback(action:String)->void:
 	game.rabbit_feedback(action)
 	game.hud_update()
 
+func request_bow_fire(yaw:float,pitch:float)->bool:
+	if not ready_for_play or not is_finite(yaw) or not is_finite(pitch):return false
+	if hosting:return _apply_bow_fire(1,yaw,pitch)
+	_bow_fire_request.rpc_id(1,yaw,pitch)
+	return true
+
+@rpc("any_peer","call_remote","reliable")
+func _bow_fire_request(yaw:float,pitch:float)->void:
+	if multiplayer.is_server():_apply_bow_fire(multiplayer.get_remote_sender_id(),yaw,pitch)
+
+func _apply_bow_fire(id:int,yaw:float,pitch:float)->bool:
+	if not hosting or not ready_for_play or session_ending or save_failed or not participants.has(id) or not positions.has(id) or sleep_votes.has(id):return false
+	if not is_finite(yaw) or absf(yaw)>1000000.0 or not is_finite(pitch) or absf(pitch)>1.52:return false
+	if bow_shots.size()>=BOW_MAX_SHOTS or not game.has_method("lan_bow_trace"):return false
+	var now:=Time.get_ticks_msec()
+	if now-int(bow_last_fire.get(id,-10000))<BOW_COOLDOWN_MS:return false
+	var source:=_selected_source(id,55)
+	if source<=0 or int(inventories[id].get(55,0))<=0 or int(inventories[id].get(56,0))<=0:return false
+	var layout:=_profile_hotbar(id)
+	var tools:=STORE.tools_from_rows(profiles[participants[id]].get("tools",[]))
+	var uses:Array=tools.get(55,[])
+	var index:=STORE.hotbar_tool_index(layout["slots"],source,55)
+	if index<0 or index>=uses.size() or int(uses[index])<=0 or uses.size()!=int(inventories[id].get(55,0)):return false
+	# Reported angles are input only; host derives origin, range, speed and
+	# damage from its own state, never accepts client origin/target or result.
+	var eye:Vector3=game.camera.global_position-game.player.global_position if id==1 else eye_offsets.get(id,Vector3(0,1.52,0))
+	if not eye.is_finite() or Vector2(eye.x,eye.z).length()>.34 or eye.y<1.30 or eye.y>1.58:eye=Vector3(0,1.52,0)
+	var feet:Vector3=game.player.position if id==1 else positions[id]
+	var dir:=Vector3.FORWARD.rotated(Vector3.RIGHT,pitch).rotated(Vector3.UP,yaw).normalized()
+	var origin:=feet+eye
+	if not origin.is_finite() or not dir.is_finite() or not _rate_limit(id):return false
+	if not _stock_add(id,56,-1):return false
+	_wear_authoritative_tool(id,55)
+	_send_stock(id)
+	bow_last_fire[id]=now
+	var shot_id:=next_bow_shot
+	next_bow_shot=1 if next_bow_shot>=2000000000 else next_bow_shot+1
+	bow_shots[shot_id]={"owner":id,"pos":origin+dir*.15,"origin":origin,"dir":dir,"distance":0.0,"pvp_epoch":pvp_epoch if pvp else -1}
+	_bow_spawn_visual(shot_id,origin+dir*.15,dir)
+	for peer:int in participants:
+		if peer!=1:_bow_spawn_visual.rpc_id(peer,shot_id,origin+dir*.15,dir)
+	return true
+
+@rpc("authority","call_remote","reliable")
+func _bow_spawn_visual(shot_id:int,pos:Vector3,dir:Vector3)->void:
+	if not ready_for_play or shot_id<=0 or not pos.is_finite() or not dir.is_finite() or absf(dir.length()-1.0)>.05:return
+	if game.has_method("lan_bow_visual_spawn"):game.lan_bow_visual_spawn(shot_id,pos,dir)
+
+@rpc("authority","call_remote","reliable")
+func _bow_end_visual(shot_id:int)->void:
+	if game.has_method("lan_bow_visual_remove"):game.lan_bow_visual_remove(shot_id)
+
+func _finish_bow_shot(shot_id:int)->void:
+	if not bow_shots.has(shot_id):return
+	bow_shots.erase(shot_id)
+	_bow_end_visual(shot_id)
+	for peer:int in participants:
+		if peer!=1:_bow_end_visual.rpc_id(peer,shot_id)
+
+func _advance_bow_authority(dt:float)->void:
+	if not hosting or not ready_for_play or session_ending or not game.has_method("lan_bow_trace"):return
+	# Exclude interpolated player bodies from the ray; their authoritative
+	# body positions below are compared against the exact same segment.
+	var exclude:Array[RID]=[game.player.get_rid()]
+	for avatar:Node3D in avatars.values():
+		if is_instance_valid(avatar):exclude.append(avatar.get_rid())
+	for shot_id:int in bow_shots.keys():
+		var shot:Dictionary=bow_shots[shot_id]
+		var owner:=int(shot["owner"])
+		if not participants.has(owner):_finish_bow_shot(shot_id);continue
+		var start:Vector3=shot["pos"]
+		var distance:=minf(BOW_REACH-float(shot["distance"]),BOW_SPEED*dt)
+		if distance<=.0001:_finish_bow_shot(shot_id);continue
+		var end:=start+Vector3(shot["dir"])*distance
+		var hit:Dictionary=game.lan_bow_trace(start,end,exclude)
+		var first_distance:=float(hit.get("distance",INF))
+		var target:=0
+		for peer:int in participants:
+			if peer==owner or not positions.has(peer):continue
+			var pos:Vector3=game.player.position if peer==1 else positions[peer]
+			var body:=AABB(pos+Vector3(-.30,0,-.30),Vector3(.60,1.65,.60))
+			var intersection:Variant=start if body.has_point(start) else body.intersects_segment(start,end)
+			if intersection is Vector3:
+				var along:=start.distance_to(intersection)
+				if along<first_distance:
+					first_distance=along
+					target=peer
+		if target!=0:
+			# Epoch invalidates an arrow shot before a PvP toggle, just like
+			# in-flight reliable melee requests. Friendly bodies stop arrows.
+			if pvp and int(shot["pvp_epoch"])==pvp_epoch:
+				mob_damage_player(target,28,shot["origin"],"Flecha de jogador")
+			_finish_bow_shot(shot_id)
+		elif not hit.is_empty():
+			if hit.has("mob"):game.lan_mob_hit(int(hit["mob"]),28,shot["origin"])
+			_finish_bow_shot(shot_id)
+		else:
+			shot["pos"]=end
+			shot["distance"]=float(shot["distance"])+distance
+			if game.has_method("lan_bow_visual_move"):game.lan_bow_visual_move(shot_id,end)
+			if float(shot["distance"])>=BOW_REACH:_finish_bow_shot(shot_id)
+
 func request_mob_attack(target: int) -> void:
 	if not ready_for_play: return
 	if hosting: _apply_mob_attack(1,target)
@@ -3653,6 +3791,7 @@ func _apply_mob_attack(id: int,target: int) -> void:
 	if now-int(last_hits.get(id,-1000))<450: return
 	var record: Dictionary=profiles[participants[id]]
 	var kind:=int(game.selected_material()) if id==1 and game.has_method("selected_material") else _held_item_kind(id)
+	if kind==55:return
 	var tools:=STORE.tools_from_rows(record.get("tools",[]))
 	var held: Array=tools.get(kind,[])
 	var armed:=kind in [14,16,23] or kind in STORE.MINING_TOOL_IDS
@@ -3714,10 +3853,40 @@ func _wolf_armor_damage(id:int,amount:int)->int:
 	_send_wolf_armor(id)
 	return maxi(1,ceili(float(amount)*(1.0-float(rating)/100.0)))
 
+# Validate the actual physical selected shield, not a claimed held kind or
+# client-supplied durability. Both local and remote use the same inventory.
+func _shield_source(id:int)->int:
+	if not participants.has(id) or not inventories.has(id):return 0
+	var source:=_selected_source(id,SHIELD_KIND)
+	if source<=0:return 0
+	var record:Dictionary=profiles[participants[id]]
+	var uses:Array=STORE.tools_from_rows(record.get("tools",[])).get(SHIELD_KIND,[])
+	var index:=STORE.hotbar_tool_index(record.get("slots",[]),source,SHIELD_KIND)
+	return source if index>=0 and index<uses.size() and uses.size()==int(inventories[id].get(SHIELD_KIND,0)) and int(uses[index])>0 else 0
+
+func _shield_active(id:int)->bool:
+	if not hosting or not ready_for_play or session_ending or sleep_votes.has(id) or bool(drown_pending.get(id,false)):return false
+	var slot:=_shield_source(id)
+	if slot<=0:return false
+	if id==1:return game.has_method("shield_is_held") and bool(game.shield_is_held())
+	return int(shield_stances.get(id,0))==slot and Time.get_ticks_msec()-int(hunger_pose_ms.get(id,0))<=SHIELD_POSE_FRESH_MS
+
+# Mirror solo: only attacks from the forward arc, 70% reduction rounded up,
+# one wear per actual blocked hit, then armor. No survival damage uses this.
+func _shield_damage(id:int,amount:int,attacker:Vector3)->int:
+	if amount<=0 or not attacker.is_finite() or not _shield_active(id):return amount
+	var feet:Vector3=game.player.position if id==1 else positions.get(id,Vector3.INF)
+	var yaw:float=game.player.rotation.y if id==1 else float(rotations.get(id,0.0))
+	var toward:=attacker-feet
+	toward.y=0.0
+	if toward.length_squared()<=.001 or Vector3.FORWARD.rotated(Vector3.UP,yaw).dot(toward.normalized())<.35:return amount
+	_wear_authoritative_tool(id,SHIELD_KIND)
+	return maxi(1,ceili(float(amount)*.30))
+
 func mob_damage_player(id: int,amount: int,source: Vector3,reason: String) -> void:
 	if not hosting or not participants.has(id) or not positions.has(id) or not source.is_finite(): return
 	var hp:=int(game.health) if id==1 else int(profiles[participants[id]]["health"])
-	amount=_wolf_armor_damage(id,amount)
+	amount=_wolf_armor_damage(id,_shield_damage(id,amount,source))
 	_apply_survival_damage(id,amount,reason)
 	if hp<=amount or reason!="Ataque do goblin": return
 	if id==1:
@@ -3753,11 +3922,13 @@ func _apply_attack(attacker: int,target: int) -> void:
 	if now-int(last_hits.get(attacker,-1000))<450: return
 	# Preserve normal PvP hit damage; swords match their already-defined solo damage.
 	var kind:=int(game.selected_material()) if attacker==1 and game.has_method("selected_material") else _held_item_kind(attacker)
+	if kind==55:return
 	var uses:Array=STORE.tools_from_rows(profiles[participants[attacker]].get("tools",[])).get(kind,[])
 	var sword:=kind in [16,23] and not uses.is_empty() and uses.size()==int(inventories[attacker].get(kind,0)) and _selected_source(attacker,kind)>0
 	var damage:=35 if sword and kind==23 else (25 if sword else 20)
 	last_hits[attacker]=now
-	_apply_survival_damage(target,_wolf_armor_damage(target,damage),"Golpe de jogador")
+	var source:Vector3=game.player.position if attacker==1 else positions[attacker]
+	_apply_survival_damage(target,_wolf_armor_damage(target,_shield_damage(target,damage,source)),"Golpe de jogador")
 	if sword:_wear_authoritative_tool(attacker,kind)
 
 @rpc("authority","call_remote","reliable")
