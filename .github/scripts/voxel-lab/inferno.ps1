@@ -88,3 +88,31 @@
               if ($h -notmatch 'INFERNO LIGHT render .* errors=0 role=host' -or $g -notmatch 'INFERNO LIGHT render .* errors=0 role=guest') { throw 'Iluminacao Inferno LAN falhou.' }
             } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
           } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
+
+          $dryPure=Run-Godot '--headless --path Voxel-Lab --script res://test_inferno_drytrees.gd' (Join-Path $testRoot 'dry-tree-pure')
+          if ($dryPure -notmatch 'DRY TREES PURE .* errors=0') { throw 'Arvores secas deterministicas falharam.' }
+          foreach ($profile in @(11,12)) {
+            $worldArg=if ($profile -eq 11) {'--world-inferno'} else {'--world-inferno-v2'}
+            $drySolo=Run-Godot "--headless --path Voxel-Lab --script res://test_inferno_drytrees.gd -- $worldArg 987654" (Join-Path $testRoot "dry-tree-solo-$profile")
+            if ($drySolo -notmatch "DRY TREES WORLD profile=$profile errors=0 role=solo") { throw "Arvores Inferno solo perfil $profile falharam." }
+          }
+          $dryStarter=''
+          foreach ($phase in @('fresh','resume')) {
+            $marker="drytree-ready-$phase"
+            Remove-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "Voxel-Lab/.godot/$marker") -Force -ErrorAction SilentlyContinue
+            $hostJob=Start-Godot "--headless --path Voxel-Lab --script res://test_inferno_drytrees.gd -- --lan-host-inferno-v2 127.0.0.1 987654 $phase" (Join-Path $testRoot 'dry-tree-host')
+            try {
+              Wait-InfernoReady $hostJob $marker
+              $guestJob=Start-Godot "--headless --path Voxel-Lab --script res://test_inferno_drytrees.gd -- --lan-join 127.0.0.1 --inferno-only $phase" (Join-Path $testRoot 'dry-tree-guest')
+              try {
+                $h=Wait-Godot $hostJob
+                $g=Wait-Godot $guestJob
+                if ($h -notmatch 'DRY TREES WORLD profile=12 errors=0 role=host' -or $g -notmatch 'DRY TREES WORLD profile=12 errors=0 role=guest') { throw "Arvores secas LAN $phase falharam." }
+                $hf=[regex]::Match($h,'DRY TREES STARTER (-?\d+)')
+                $gf=[regex]::Match($g,'DRY TREES STARTER (-?\d+)')
+                if (-not $hf.Success -or -not $gf.Success -or $hf.Value -ne $gf.Value) { throw 'Arvores iniciais divergem entre host e convidado.' }
+                if ($phase -eq 'fresh') {$dryStarter=$hf.Value}
+                elseif ($hf.Value -ne $dryStarter) {throw 'Arvores iniciais mudaram no retorno.'}
+              } finally {try {if (-not $guestJob.Proc.HasExited) {$guestJob.Proc.Kill()}} catch {}}
+            } finally {try {if (-not $hostJob.Proc.HasExited) {$hostJob.Proc.Kill()}} catch {}}
+          }
