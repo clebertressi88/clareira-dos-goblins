@@ -22,8 +22,20 @@ func fingerprint(game:Node)->Dictionary:
 			heights.append(game.height_at(x,z))
 			biomes.append(game.biome_at(x,z))
 			for y in range(-11,-3):blocks.append(game.solid_at(Vector3i(x,y,z)))
-	var water:Array=game.biome_water_beds.keys()
-	water.sort()
+	var water:Array=[]
+	# Profile 9 has distributed water; a dry spawn says nothing about the seed.
+	# Sample immutable natural geometry in fixed macroregions, not active cache.
+	if game.terrain_generation>=9:
+		for x in range(-4,5):
+			for z in range(-4,5):
+				var plan:Dictionary=game.distributed_water.geometry(Vector2i(x,z))
+				var keys:Array=plan["levels"].keys()
+				keys.sort()
+				for pos:Vector2i in keys:
+					water.append([pos,plan["levels"][pos],plan["beds"][pos]])
+	else:
+		water=game.biome_water_beds.keys()
+		water.sort()
 	return {"height":hash(heights),"biomes":hash(biomes),"caves":hash(blocks),"water":hash(water)}
 func initial(args:PackedStringArray)->Node:
 	root.set_meta("reino_world_boot_args",args)

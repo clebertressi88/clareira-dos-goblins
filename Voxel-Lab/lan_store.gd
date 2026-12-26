@@ -64,6 +64,8 @@ const TOOL_IDS := [12,13,14,16,17,18,19,20,21,22,23,50,51,52,53,54,55,63,64,68,6
 const MAX_WATER_SOURCES := 32
 const BIOME_WATER=preload("res://biome_water.gd")
 const RIVER_VALLEYS=preload("res://river_valleys.gd")
+const DISTRIBUTED_WATER=preload("res://distributed_water.gd")
+static var distributed_water_validation:RefCounted
 static var cached_valley_seed:=0
 static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
@@ -800,10 +802,11 @@ static func valid_profile(record: Variant) -> bool:
 	return EQUIP.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
-	if terrain_generation not in [1,2,3,4,5,6,7,8] or (terrain_generation in [5,6,7,8] and not SEEDS.valid(seed)): return false
-	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6,7,8] else 0)
+	if terrain_generation not in [1,2,3,4,5,6,7,8,9] or (terrain_generation in [5,6,7,8,9] and not SEEDS.valid(seed)): return false
+	var removal_limit:int=DISTRIBUTED_WATER.REMOVED_LIMIT if terrain_generation==9 else 81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6,7,8] else 0)
 	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
 	var valley_levels:Dictionary={}
+	if terrain_generation==9 and not removed.is_empty() and (distributed_water_validation==null or distributed_water_validation.seed!=seed):distributed_water_validation=DISTRIBUTED_WATER.new(seed)
 	if terrain_generation in [6,7,8] and not removed.is_empty():
 		if cached_valley_seed!=seed:
 			cached_valley_seed=seed
@@ -820,6 +823,7 @@ static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation
 			if index==1:
 				var pond_ok:=cell.y==0 and Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8
 				var river_ok:=int(valley_levels.get(Vector2i(cell.x,cell.z),-999))==cell.y if terrain_generation in [6,7,8] else (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0))
+				if terrain_generation==9:river_ok=distributed_water_validation!=null and distributed_water_validation.natural_source(cell)
 				if not pond_ok and not river_ok:return false
 	return true
 
@@ -842,10 +846,10 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2,3,4,5,6,7,8] or not whole(data.get("terrain_generation",1),1,8) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation not in [1,2,3,4,5,6,7,8,9] or not whole(data.get("terrain_generation",1),1,9) or int(data.get("terrain_generation",1))!=terrain_generation: return false
 	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
 	if terrain_generation==4 and not whole(data.get("terrain_seed",null),BIOME_V4.SEED,BIOME_V4.SEED): return false
-	if terrain_generation in [5,6,7,8] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
+	if terrain_generation in [5,6,7,8,9] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
 	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed): return false
 	if not TUFTS.valid_rows(data.get("removed_grass_tufts",[])):return false
 	if not RABBIT_SAVE.valid_rows(data.get("rabbit_families",[])):return false
