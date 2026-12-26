@@ -41,6 +41,7 @@ func latest_rows(path:String)->Array:
 		rows.append(d)
 	return rows
 func run()->void:
+	Engine.max_fps=60
 	var p:=PERF.new()
 	var path:="user://performance_unit_"+STORE.token()+".csv"
 	p.record_frame(1000000,"host","chest",true)
@@ -122,7 +123,7 @@ func run()->void:
 	var host:=make_peer(true,prefix)
 	var guest:=make_peer(false,prefix)
 	var guest2:=make_peer(false,prefix,"Two")
-	if not check(host!=null and guest!=null and guest2!=null and await wait_until(func():return guest.ready_for_play and guest2.ready_for_play and host.participants.size()==3),"actual 3 ENet peers"):quit(1);return
+	if not check(host!=null and guest!=null and guest2!=null and await wait_until(func():return guest.ready_for_play and guest2.ready_for_play and host.participants.size()==3 and guest.avatars.size()==2 and guest2.avatars.size()==2 and host.avatars.size()==2),"actual 3 ENet peers"):quit(1);return
 	var hostpath:="user://performance_host_test.csv"
 	var guestpath:="user://performance_guest_test.csv"
 	check(host.game.performance_logger.start(hostpath) and guest.game.performance_logger.start(guestpath),"enable each local logger")
