@@ -200,6 +200,7 @@ func _run() -> void:
 	await check_recipe("Gravetos 3x3 cima",[0,10,0,0,10,0,0,0,0],11,4)
 	await check_recipe("Gravetos 3x3 baixo",[0,0,0,0,0,10,0,0,10],11,4)
 	await check_recipe("Bancada 3x3 canto",[0,0,0,0,10,10,0,10,10],15,1)
+	await check_recipe("Enxada de madeira",[10,10,0,0,11,0,0,11,0],76,1,30)
 	# Old plank+stick recipe is deliberately invalid, without changing stock.
 	game.call("set_inventory",true,false)
 	var obsolete_before:=snapshot()

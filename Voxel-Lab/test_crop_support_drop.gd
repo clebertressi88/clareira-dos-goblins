@@ -66,14 +66,14 @@ func run()->void:
 		var ripe:=i<3
 		var soil:=plant+Vector3i.DOWN
 		cells.append(plant)
-		solo.changes[soil]=2
+		solo.changes[soil]=75
 		solo.changes[soil+Vector3i.DOWN]=3
 		solo.changes[plant]=0
 		solo.change_stock(seed,1)
 		solo.player.position=Vector3(plant)+Vector3(2.5,0,.5)
 		check(solo.plant_seed(plant,seed),"solo planting "+str(i))
 		if ripe:solo.crop_growth[plant]=40.0
-		check(solo.player_dig_block(soil)==2,"solo player digs support "+str(i))
+		check(solo.player_dig_block(soil)==75,"solo player digs support "+str(i))
 		check(not solo.crop_growth.has(plant) and not solo.crop_kinds.has(plant),"solo crop removed immediately")
 		verify_yield(seed,ripe,solo_count(solo,plant,seed),solo_count(solo,plant,int(STORE.CROP_FOOD[seed])),"solo "+str(i))
 		var before:=solo_count(solo,plant,seed)
@@ -110,10 +110,10 @@ func run()->void:
 		var seed:int=SEEDS[i%3]
 		var ripe:=i<3
 		var soil:=plant+Vector3i.DOWN
-		host._apply_block(soil,2,0,0,0)
+		host._apply_block(soil,75,0,0,0)
 		host._apply_block(soil+Vector3i.DOWN,3,0,0,0)
 		host._commit_block.rpc_id(id,soil+Vector3i.DOWN,3,0,0,0)
-		host._commit_block.rpc_id(id,soil,2,0,0,0)
+		host._commit_block.rpc_id(id,soil,75,0,0,0)
 		host._apply_block(plant,0,0,0,0)
 		host._commit_block.rpc_id(id,plant,0,0,0,0)
 		check(host._stock_add(id,seed,1),"LAN seed stock")
@@ -124,7 +124,7 @@ func run()->void:
 		check(await wait_for(func():return host.game.crop_growth.has(plant) and guest.game.crop_growth.has(plant)),"LAN actual guest planting "+str(i))
 		if ripe:host._send_crop(plant,40.0,seed)
 		await create_timer(.12).timeout
-		guest.request_block(false,soil,2)
+		guest.request_block(false,soil,75)
 		check(await wait_for(func():return host.game.block_at(soil)==0 and guest.game.block_at(soil)==0 and not host.game.crop_growth.has(plant) and not guest.game.crop_growth.has(plant)),"LAN guest digs soil and crop disappears both "+str(i))
 		verify_yield(seed,ripe,lan_count(host,plant,seed),lan_count(host,plant,int(STORE.CROP_FOOD[seed])),"LAN "+str(i))
 		var before:=lan_count(host,plant,seed)
@@ -146,6 +146,12 @@ func run()->void:
 	check(await wait_for(func():return not host.game.plantings.has(sapling) and not guest.game.plantings.has(sapling)),"LAN sapling detached")
 	host._advance_saplings(1.0)
 	check(lan_count(host,sapling,9)==1,"LAN sapling exactly once")
+	var seed_start:int=host.inventories[id].get(44,0)
+	var food_start:int=host.inventories[id].get(45,0)
+	guest.game.player.position=Vector3(cells[0])+Vector3(.5,0,.5)
+	await create_timer(.35).timeout
+	for _i in range(20):host._advance_ground_drops(.10)
+	check(await wait_for(func():return host.inventories[id].get(44,0)==seed_start+2 and host.inventories[id].get(45,0)==food_start+1 and guest.game.stock(44)==seed_start+2 and guest.game.stock(45)==food_start+1),"LAN actual pickup +2 carrot seeds/+1 carrot on host and guest")
 	check(host.save_now(),"LAN world saved")
 	await close_peer(guest)
 	await close_peer(host)

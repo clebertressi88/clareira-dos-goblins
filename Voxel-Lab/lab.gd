@@ -15,6 +15,9 @@ const MIN_Y := -12
 const MAX_Y := 24
 const AIR := 0
 const GRASS := 1
+const GRASS_TUFT_RULES=preload("res://grass_tufts.gd")
+var removed_grass_tufts:Dictionary={}
+var grass_tuft_material:=StandardMaterial3D.new()
 const DIRT := 2
 const STONE := 3
 const BEDROCK := 4
@@ -43,6 +46,9 @@ const HAY_BLOCK := 65
 const ITEM_RABBIT_HIDE := 66
 const WOLF=preload("res://wolf_clothing.gd")
 const ITEM_WOLF_HIDE:=67
+const FARMLAND:=75
+const ITEM_WOOD_HOE:=76
+const FARMLAND_HEIGHT:=.875
 const WOLF_ARMOR_ITEMS:=[68,69,70,71]
 const BUCKET_ITEMS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET]
 const CROP_SEEDS := [ITEM_SEED,ITEM_WHEAT_SEED,ITEM_POTATO_SEED]
@@ -212,7 +218,7 @@ var torch_cells: Dictionary={}
 var torch_lights: Dictionary={}
 var torch_timer:=0.0
 var dropped_structure_meshes: Dictionary={}
-const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]+WOLF_ARMOR_ITEMS
+const NEW_TOOLS := [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
 var tool_durability: Dictionary={}
 var dropped_tool_meshes: Dictionary={}
 var dropped_tool_material:=StandardMaterial3D.new()
@@ -243,7 +249,7 @@ var mining_retry_cooldown:=0.0
 # Local-only cosmetic feedback. These nodes never own collision or inventory.
 const CRACK_STAGES := 5
 const MINING_VIEW_IDLE := Vector3(.43,-.56,-.78)
-const VISIBLE_MINING_TOOLS := [ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
+const VISIBLE_MINING_TOOLS := [ITEM_WOOD_HOE,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_WOOD_SWORD,ITEM_STONE_SWORD,ITEM_CLUB]
 var crack_meshes: Array[ArrayMesh]=[]
 var crack_overlay: MeshInstance3D
 var crack_stage: int=-1
@@ -342,9 +348,17 @@ var leaf_tree_owner: Dictionary = {}
 var trunk_tree_owner: Dictionary = {}
 var suppressed_trees: Dictionary = {}
 var dynamic_trees: Dictionary = {}
+# Separate 1.3s cadence per tree; the flat queue is a compatibility view.
+const LEAF_DECAY_INTERVAL:=1.3
+const LEAF_DECAY_PER_FRAME:=3
+const LEAF_DECAY_SCAN_LIMIT:=32
 var decay_queue: Array[Vector3i] = []
 var decay_marked: Dictionary = {}
 var decay_timer := 0.0
+var decay_groups:Dictionary={}
+var decay_order:Array[Vector2i]=[]
+var decay_cursor:=0
+var decay_clock:=0.0
 var grass_timer := 0.0
 var health := 100
 var hunger := 100.0
@@ -955,13 +969,20 @@ func remove_tree_record(pos: Vector2i) -> void:
 			feature_blocks.erase(p)
 	tree_records.erase(pos)
 
+func _queue_decay_cell(origin:Vector2i,p:Vector3i)->void:
+	if changes.has(p) or decay_marked.has(p):return
+	if not decay_groups.has(origin):
+		decay_groups[origin]={"cells":[],"due":decay_clock+LEAF_DECAY_INTERVAL}
+		decay_order.append(origin)
+	decay_groups[origin]["cells"].append(p)
+	decay_marked[p]=true
+	decay_queue.append(p)
+
 func queue_tree_decay(pos: Vector2i) -> void:
 	if not tree_records.has(pos) or tree_has_live_trunk(pos): return
 	var record: Dictionary=tree_records[pos]
 	for p: Vector3i in record["leaves"]:
-		if leaf_tree_owner.get(p)==pos and not changes.has(p) and not decay_marked.has(p):
-			decay_marked[p]=true
-			decay_queue.append(p)
+		if leaf_tree_owner.get(p)==pos:_queue_decay_cell(pos,p)
 
 # LAN edits are authoritative. If a canopy overlaps a living neighbour, its
 # natural leaves belong to the combined canopy until that neighbour is cut too.
@@ -1004,8 +1025,8 @@ func lan_queue_tree_decay_after_edit(cell: Vector3i) -> void:
 				if not tree_canopy_contains(origin,leaf) or not leaf_tree_owner.has(leaf) or changes.has(leaf) or decay_marked.has(leaf): continue
 				if int(feature_blocks.get(leaf,AIR))!=LEAVES: continue
 				if tree_has_live_trunk(leaf_tree_owner[leaf]): continue
-				decay_marked[leaf]=true
-				decay_queue.append(leaf)
+				# The last supporting trunk starts this canopy’s own cadence.
+				_queue_decay_cell(origin,leaf)
 
 func lan_resume_tree_decay() -> void:
 	# Saved world edits have now all been loaded. No new save schema is needed:
@@ -1013,19 +1034,44 @@ func lan_resume_tree_decay() -> void:
 	for origin: Vector2i in tree_records.keys():
 		queue_tree_decay(origin)
 
+func _remove_decay_group(origin:Vector2i,index:int)->void:
+	decay_groups.erase(origin)
+	decay_order.remove_at(index)
+	if index<decay_cursor:decay_cursor-=1
+	if decay_cursor>=decay_order.size():decay_cursor=0
+
 func lan_next_leaf_decay(dt: float) -> Variant:
-	if decay_queue.is_empty(): return null
-	decay_timer+=dt
-	if decay_timer<1.3: return null
-	decay_timer=0.0
-	var p: Vector3i=decay_queue.pop_front()
-	# The host may be far away from the guest that cut the tree. Recreate the
-	# deterministic tree record if its unloaded sector is still in the queue.
-	ensure_dynamic_tree(sector_at(p))
-	decay_marked.erase(p)
-	if not leaf_tree_owner.has(p) or changes.has(p) or int(feature_blocks.get(p,AIR))!=LEAVES: return null
-	if tree_has_live_trunk(leaf_tree_owner[p]) or lan_leaf_supported(p): return null
-	return p
+	decay_clock+=maxf(0.0,dt)
+	# Round robin even when deadlines coincide. No lag catch-up bursts.
+	var attempts:=mini(LEAF_DECAY_SCAN_LIMIT,decay_order.size())
+	for i in range(attempts):
+		if decay_order.is_empty():return null
+		decay_cursor=posmod(decay_cursor,decay_order.size())
+		var index:=decay_cursor
+		var origin:Vector2i=decay_order[index]
+		decay_cursor=(index+1)%decay_order.size()
+		var group:Dictionary=decay_groups.get(origin,{})
+		var cells:Array=group.get("cells",[])
+		if cells.is_empty():
+			_remove_decay_group(origin,index)
+			continue
+		if decay_clock<float(group["due"]):continue
+		var p:Vector3i=cells.pop_front()
+		group["due"]=decay_clock+LEAF_DECAY_INTERVAL
+		if cells.is_empty():_remove_decay_group(origin,index)
+		if not decay_marked.has(p):continue
+		# Recreate missing origin and neighbouring support sectors as needed.
+		ensure_dynamic_tree(sector_at(Vector3i(origin.x,0,origin.y)))
+		var nearby:Dictionary={}
+		for dx:int in [-2,2]:
+			for dz:int in [-2,2]:nearby[sector_at(p+Vector3i(dx,0,dz))]=true
+		for key:Vector2i in nearby:ensure_dynamic_tree(key)
+		decay_marked.erase(p)
+		decay_queue.erase(p)
+		if not leaf_tree_owner.has(p) or changes.has(p) or int(feature_blocks.get(p,AIR))!=LEAVES:return null
+		if tree_has_live_trunk(leaf_tree_owner[p]) or lan_leaf_supported(p):return null
+		return p
+	return null
 
 func tree_sapling_selection(origin:Vector2i) -> Dictionary:
 	if sapling_tree_sites.has(origin): return sapling_tree_sites[origin]
@@ -1558,6 +1604,9 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 			tool_box(st,Vector3(0,.223,0),Vector3(.22,.025,.085),Color("#f3fafc"))
 	elif kind in [ITEM_WOOD_AXE,ITEM_STONE_AXE]:
 		tool_box(st,Vector3(.1,.15,0),Vector3(.23,.18,.07),head_color)
+	elif kind==ITEM_WOOD_HOE:
+		tool_box(st,Vector3(.10,.16,0),Vector3(.26,.07,.09),head_color)
+		tool_box(st,Vector3(.20,.105,0),Vector3(.10,.13,.115),head_color.darkened(.18))
 	elif kind in [ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL]:
 		tool_box(st,Vector3(0,.21,0),Vector3(.16,.18,.07),head_color)
 	else:
@@ -1940,6 +1989,7 @@ func plant_sapling(p: Vector3i) -> bool:
 	if sapling_count<=0 or crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p):
 		hit_text="A muda precisa de terra/grama, tronco livre e sem parede ao lado."
 		return false
+	cover_grass_tuft(p)
 	plantings[p]=25.0
 	sapling_count-=1
 	hit_text="Muda plantada!"
@@ -2095,6 +2145,7 @@ func lan_apply_sapling_state(p:Vector3i,remaining:float,shape:Variant=null) -> v
 			lan_install_planted_tree(p,true,shape if shape is Array else dense_canopy_rows(p))
 			hit_text="Uma árvore cresceu!"
 	else:
+		cover_grass_tuft(p)
 		plantings[p]=clampf(remaining,0.0,25.0)
 	lan_render_saplings()
 
@@ -2293,9 +2344,10 @@ func make_variant_crop_mesh(seed: int) -> ArrayMesh:
 func plant_seed(p: Vector3i,kind: int=ITEM_SEED) -> bool:
 	if kind not in CROP_SEEDS or stock(kind)<=0 or crop_growth.has(p) or plantings.has(p) or crop_growth.size()>=256 or p.y>=MAX_Y or p.y<=MIN_Y or absi(p.x)>=MAX_X or absi(p.z)>=MAX_Z:
 		return false
-	if block_at(p)!=AIR or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]:
-		hit_text="Semente precisa de terra/grama livre."
+	if block_at(p)!=AIR or solid_at(p+Vector3i.DOWN)!=FARMLAND:
+		hit_text="Use uma enxada para preparar a terra antes de plantar."
 		return false
+	cover_grass_tuft(p)
 	crop_growth[p]=0.0
 	crop_kinds[p]=kind
 	_selected_hotbar_debit(kind)
@@ -2357,7 +2409,7 @@ func advance_crops(dt: float) -> void:
 		if not chunks.has(sector_at(p)):
 			remove_crop_node(p)
 			continue
-		if block_at(p)!=AIR or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT]:
+		if block_at(p)!=AIR or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT,FARMLAND]:
 			drop_detached_crop(p)
 			continue
 		if not crop_nodes.has(p):
@@ -2368,7 +2420,7 @@ func advance_crops(dt: float) -> void:
 			node.material_override=crop_material
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
-			node.position=Vector3(p)+Vector3(.5,.02,.5)
+			node.position=Vector3(p)+Vector3(.5,.02-(1.0-FARMLAND_HEIGHT if solid_at(p+Vector3i.DOWN)==FARMLAND else 0.0),.5)
 			var selection:=StaticBody3D.new()
 			selection.collision_layer=4
 			selection.collision_mask=0
@@ -2426,16 +2478,10 @@ func eat_apple() -> bool:
 	return true
 
 func advance_decay(dt: float) -> void:
-	if decay_queue.is_empty(): return
-	decay_timer+=dt
-	if decay_timer<1.3: return
-	decay_timer=0
-	var p: Vector3i=decay_queue.pop_front()
-	decay_marked.erase(p)
-	if not leaf_tree_owner.has(p): return
-	var owner: Vector2i=leaf_tree_owner[p]
-	if tree_has_live_trunk(owner) or lan_leaf_supported(p):return
-	if not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES:
+	for i in range(LEAF_DECAY_PER_FRAME):
+		var candidate:Variant=lan_next_leaf_decay(dt if i==0 else 0.0)
+		if not candidate is Vector3i:continue
+		var p:Vector3i=candidate
 		changes[p]=AIR
 		maybe_drop_apple(p)
 		rebuild_around(p)
@@ -2862,6 +2908,7 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 
 func voxel_texture_kind(kind: int,n: Vector3i) -> int:
 	match kind:
+		FARMLAND:return DIRT
 		SAND: return 13
 		HAY_BLOCK: return 14
 		COAL_ORE: return 11
@@ -2932,7 +2979,7 @@ func build_target(hit_position:Vector3,normal:Vector3) -> Vector3i:
 	var outside:=hit_position+normal*.015
 	var inside:=hit_position-normal*.015
 	var cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
-	if block_at(cell) in [WOOD_SLAB,WOOD_ROOF]:
+	if block_at(cell) in [WOOD_SLAB,WOOD_ROOF,FARMLAND]:
 		var axis:=Vector3i.ZERO
 		if absf(normal.y)>=absf(normal.x) and absf(normal.y)>=absf(normal.z): axis.y=1 if normal.y>0 else -1
 		elif absf(normal.x)>=absf(normal.z): axis.x=1 if normal.x>0 else -1
@@ -3059,6 +3106,25 @@ func append_furnace_mesh(st: SurfaceTool,p: Vector3i,turn: int) -> int:
 	faces+=structure_polygon(st,p,[Vector3(.32,.755,.021),Vector3(.68,.755,.021),Vector3(.68,.81,.021),Vector3(.32,.81,.021)],Vector3.FORWARD,4,turn,Color("#625348"))
 	return faces
 
+# Recessed soil uses the actual collider mesh. Alternating dark/light
+# furrows read by shape and luminance rather than red/green color alone.
+func append_farmland_mesh(st:SurfaceTool,p:Vector3i)->int:
+	var faces:=structure_box(st,p,Vector3.ZERO,Vector3(1,FARMLAND_HEIGHT,1),DIRT,0,Color("#a59a84"),Transform3D.IDENTITY,true)
+	var strip_count:=10
+	for i in range(strip_count):
+		var a:=float(i)/strip_count
+		var b:=float(i+1)/strip_count
+		var points:=[Vector3(a,FARMLAND_HEIGHT,1),Vector3(b,FARMLAND_HEIGHT,1),Vector3(b,FARMLAND_HEIGHT,0),Vector3(a,FARMLAND_HEIGHT,0)]
+		var coords:=[Vector2(a,1),Vector2(b,1),Vector2(b,0),Vector2(a,0)]
+		st.set_normal(Vector3.UP)
+		st.set_color(Color("#cdbfa5") if i%2==0 else Color("#655342"))
+		for j in [0,2,1,0,3,2]:
+			var uv:Vector2=coords[j]
+			st.set_uv(Vector2((32.5+uv.x*31.0)/float(ATLAS_WIDTH),(.5+uv.y*31.0)/32.0))
+			st.add_vertex(Vector3(p)+points[j])
+			faces+=1
+	return faces
+
 func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world_neighbors: bool=false) -> int:
 	var faces:=0
 	if kind in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
@@ -3163,7 +3229,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					for face: Array in FACE_DATA:
 						var n:Vector3i=face[0]
 						var neighbor:=block_at(p+n)
-						if neighbor==GLASS or (neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS): continue
+						if neighbor==GLASS or (neighbor!=AIR and neighbor!=WATER and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND): continue
 						var normal:=Vector3(n)
 						var u:Vector3=face[1]
 						var v:Vector3=face[2]
@@ -3179,6 +3245,9 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 				if kind==TORCH:
 					torch_faces+=append_structure_mesh(torch,p,kind,int(structure_orientation.get(p,0)),true)
 					continue
+				if kind==FARMLAND:
+					faces+=append_farmland_mesh(st,p)
+					continue
 				if kind in STRUCTURE_BLOCKS:
 					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)),true)
 					continue
@@ -3186,7 +3255,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 				for face: Array in FACE_DATA:
 					var n: Vector3i = face[0]
 					var neighbor:=block_at(p+n)
-					if neighbor!=AIR and neighbor!=WATER and neighbor!=GLASS and neighbor not in STRUCTURE_BLOCKS:
+					if neighbor!=AIR and neighbor!=WATER and neighbor!=GLASS and neighbor not in STRUCTURE_BLOCKS and neighbor!=FARMLAND:
 						continue
 					var normal := Vector3(n)
 					var u: Vector3 = face[1]
@@ -3263,6 +3332,113 @@ func finish_sector(key: Vector2i,st: SurfaceTool,glass: SurfaceTool,torch: Surfa
 	body.set_meta("faces",counts.x+counts.y+counts.z)
 	body.set_meta("glass_faces",counts.y)
 
+
+# Tufts are independent from voxel geometry: standing/walking never collides.
+func grass_tuft_available(p:Vector3i)->bool:
+	if terrain_generation==0 or p.y<=MIN_Y or p.y>=MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z:return false
+	if p.y!=height_at(p.x,p.z)+1 or not GRASS_TUFT_RULES.candidate(p.x,p.z,terrain_seed,terrain_generation):return false
+	var soil:=p+Vector3i.DOWN
+	if removed_grass_tufts.has(p) or changes.has(soil) or changes.has(p) or feature_blocks.has(soil) or crop_growth.has(p) or plantings.has(p):return false
+	if solid_at(soil)!=GRASS or block_at(p)!=AIR or water_target.has(p) or custom_water_sources.has(p):return false
+	# Don't put decorative vegetation inside built rooms or under roofs.
+	for dy in range(1,5):
+		if block_at(p+Vector3i(0,dy,0)) not in [AIR,LEAVES]:return false
+	return true
+
+func grass_tuft_cells(key:Vector2i)->Array[Vector3i]:
+	var cells:Array[Vector3i]=[]
+	for z in range(key.y*SIZE,(key.y+1)*SIZE):
+		for x in range(key.x*SIZE,(key.x+1)*SIZE):
+			if not GRASS_TUFT_RULES.candidate(x,z,terrain_seed,terrain_generation):continue
+			var p:=Vector3i(x,height_at(x,z)+1,z)
+			if grass_tuft_available(p):cells.append(p)
+	return cells
+
+func grass_tuft_rows()->Array:
+	var rows:Array=[]
+	for p:Vector3i in removed_grass_tufts:rows.append([p.x,p.y,p.z])
+	return rows
+
+func load_grass_tuft_rows(rows:Array)->void:
+	removed_grass_tufts.clear()
+	for row in rows:
+		removed_grass_tufts[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=true
+
+func mark_grass_tuft_removed(p:Vector3i,refresh:bool=true)->void:
+	removed_grass_tufts[p]=true
+	if refresh and chunks.has(sector_at(p)):build_grass_tuft_sector(sector_at(p))
+
+func cover_grass_tuft(p:Vector3i)->void:
+	if removed_grass_tufts.size()<GRASS_TUFT_RULES.MAX_REMOVED and grass_tuft_available(p):mark_grass_tuft_removed(p)
+
+func break_grass_tuft(p:Vector3i)->bool:
+	if lan_mode or removed_grass_tufts.size()>=GRASS_TUFT_RULES.MAX_REMOVED or not grass_tuft_available(p):return false
+	mark_grass_tuft_removed(p)
+	var seed:=GRASS_TUFT_RULES.roll_seed()
+	if seed!=0:drop_mined(p,seed)
+	return true
+
+func grass_tuft_triangle(st:SurfaceTool,a:Vector3,b:Vector3,c:Vector3,tint:Color)->void:
+	st.set_color(tint)
+	st.add_vertex(a)
+	st.add_vertex(b)
+	st.add_vertex(c)
+
+func build_grass_tuft_sector(key:Vector2i)->void:
+	if not chunks.has(key):return
+	var body:StaticBody3D=chunks[key]
+	var old:StaticBody3D=body.get_node_or_null("GrassTufts")
+	var cells:=grass_tuft_cells(key)
+	if old!=null:
+		if old.get_meta("tuft_cells",[])==cells:return
+		body.remove_child(old)
+		old.queue_free()
+	if cells.is_empty():return
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pick_mesh:=SurfaceTool.new()
+	pick_mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for cell:Vector3i in cells:
+		var pos:=Vector3(cell)+Vector3(.5,.025,.5)
+		var yaw:=float(posmod(hash(cell),360))*PI/180.0
+		for i in range(5):
+			var angle:=yaw+float(i)*TAU/5.0
+			var direction:=Vector3(cos(angle),0,sin(angle))
+			var lateral:=Vector3(-direction.z,0,direction.x)*.042
+			var tip:=pos+direction*(.14+.035*float(i%2))+Vector3.UP*(.26+.055*float(i%3))
+			var middle:=pos+direction*.08+Vector3.UP*.14
+			var tint:=Color("#658c3a") if i%2==0 else Color("#83a64f")
+			grass_tuft_triangle(st,pos-lateral,pos+lateral,middle+lateral,tint)
+			grass_tuft_triangle(st,pos-lateral,middle+lateral,middle-lateral,tint)
+			grass_tuft_triangle(st,middle-lateral,middle+lateral,tip,tint.lightened(.10))
+		# Two broad crossing pick planes; selection only, no motion collision.
+		for axis:Vector3 in [Vector3.RIGHT,Vector3.BACK]:
+			var a:=pos-axis*.25
+			var b:=pos+axis*.25
+			var c:=b+Vector3.UP*.38
+			var d:=a+Vector3.UP*.38
+			for v:Vector3 in [a,b,c,a,c,d]:pick_mesh.add_vertex(v)
+	var selection:=StaticBody3D.new()
+	selection.name="GrassTufts"
+	selection.collision_layer=4
+	selection.collision_mask=0
+	selection.set_meta("grass_tuft_sector",key)
+	selection.set_meta("tuft_cells",cells)
+	body.add_child(selection)
+	var visual:=MeshInstance3D.new()
+	visual.mesh=st.commit()
+	visual.material_override=grass_tuft_material
+	visual.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	selection.add_child(visual)
+	var shape:=CollisionShape3D.new()
+	var ray_shape:=pick_mesh.commit().create_trimesh_shape()
+	ray_shape.backface_collision=true
+	shape.shape=ray_shape
+	selection.add_child(shape)
+
+func grass_tuft_hit_cell(hit:Dictionary)->Vector3i:
+	var p:Vector3=hit.position
+	return Vector3i(floori(p.x),floori(p.y),floori(p.z))
 
 func build_sector(key: Vector2i) -> void:
 	if terrain_generation==0: return
@@ -3345,6 +3521,7 @@ func build_water_sector(key: Vector2i) -> void:
 		water_node.mesh=wt.commit()
 	elif water_meshes.has(key):
 		water_meshes[key].mesh=null
+	build_grass_tuft_sector(key)
 
 func unload_sector(key: Vector2i) -> void:
 	for p:Vector3i in sand_visuals.keys():
@@ -3989,11 +4166,6 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 		return AIR
 	if kind in STRUCTURE_BLOCKS: return dig_structure(p,kind,to_ground)
 	var natural_leaf:=kind==LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES
-	if kind==GRASS and not changes.has(p):
-		for rule in [[ITEM_SEED,Vector3i(67,0,-43),5],[ITEM_WHEAT_SEED,Vector3i(89,3,19),7],[ITEM_POTATO_SEED,Vector3i(-57,7,41),9]]:
-			if absi(hash(p+Vector3i(rule[1])))%int(rule[2])!=0: continue
-			if to_ground or inventory_room(int(rule[0]))<1: drop_mined(p,int(rule[0]))
-			else: change_stock(int(rule[0]),1)
 	changes[p]=AIR
 	detach_solo_torches(p)
 	drop_detached_crop(p+Vector3i.UP)
@@ -4003,9 +4175,10 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 	rebuild_around(p)
 	if kind==WOOD and trunk_tree_owner.has(p):lan_queue_tree_decay_after_edit(p)
 	# Without shears, manual leaf removal only rolls natural apples/saplings.
-	if yield_material and kind in [DIRT,STONE,GRASS,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]:
-		if to_ground or inventory_room(kind)<1: drop_mined(p,kind)
-		else: change_stock(kind,1)
+	if yield_material and kind in [DIRT,STONE,GRASS,FARMLAND,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]:
+		var material:=DIRT if kind in [GRASS,FARMLAND] else kind
+		if to_ground or inventory_room(material)<1: drop_mined(p,material)
+		else: change_stock(material,1)
 	return kind
 
 func stock(kind: int) -> int:
@@ -4547,6 +4720,7 @@ func reset_survival() -> void:
 func suffocation_solid_point(pos: Vector3) -> bool:
 	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 	var kind:=solid_at(cell)
+	if kind==FARMLAND:return pos.y-float(cell.y)<FARMLAND_HEIGHT
 	if kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]: return true
 	if kind not in [FURNACE,WOOD_SLAB,WOOD_STAIRS,WOOD_ROOF]: return false
 	var local:=pos-Vector3(cell)
@@ -4650,7 +4824,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.91"
+	title.text="Reino Goblin 0.1.92"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5060,6 +5234,8 @@ func item_name(kind: int) -> String:
 	if kind==HAY_BLOCK: return "Bloco de palha"
 	if kind==ITEM_RABBIT_HIDE: return "Couro de coelho"
 	if kind==ITEM_WOLF_HIDE:return "Couro de lobo"
+	if kind==FARMLAND:return "Terra arada"
+	if kind==ITEM_WOOD_HOE:return "Enxada de madeira"
 	if kind in WOLF_ARMOR_ITEMS:return ["Gorro de couro de lobo","Jaqueta de couro de lobo","Calça de couro de lobo","Botas de couro de lobo"][kind-68]
 	if kind==SAND: return "Areia"
 	if kind==GLASS: return "Vidro"
@@ -5083,7 +5259,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -7146,6 +7322,7 @@ func craft_grid_result() -> Vector2i:
 				if craft_cells[index]==PLANKS and craft_cells[index+1]==PLANKS and craft_cells[index+columns]==PLANKS and craft_cells[index+columns+1]==PLANKS: return Vector2i(WORKBENCH,1)
 	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
 	if craft_at_bench:
+		if craft_cells in [[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0],[0,PLANKS,PLANKS,0,ITEM_STICK,0,0,ITEM_STICK,0]]:return Vector2i(ITEM_WOOD_HOE,1)
 		if filled==7 and craft_cells==[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]: return Vector2i(WOOD_SIGN,3)
 		if filled==3 and int(counts.get(PLANKS,0))==3:
 			for row in range(3):
@@ -7223,6 +7400,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		if not lan_mode: basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
 		return basic
 	var options: Array=[
+		[ITEM_WOOD_HOE,[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0]],
 		[PLANKS,[WOOD,0,0,0,0,0,0,0,0]],
 		[ITEM_STICK,[PLANKS,0,0,PLANKS,0,0,0,0,0]],
 		[WORKBENCH,[PLANKS,PLANKS,0,PLANKS,PLANKS,0,0,0,0]],
@@ -7459,6 +7637,7 @@ func refresh_inventory() -> void:
 
 func _direct_craft_plan(item:int)->Dictionary:
 	match item:
+		ITEM_WOOD_HOE:return {"needs":{PLANKS:2,ITEM_STICK:2},"amount":1}
 		HAY_BLOCK:return {"needs":{ITEM_WHEAT:9},"amount":1}
 		ITEM_BREAD:return {"needs":{ITEM_WHEAT:3},"amount":1}
 		ITEM_WOOD_BOWL:return {"needs":{PLANKS:3},"amount":1}
@@ -7586,6 +7765,11 @@ func craft_recipe(item: int) -> bool:
 		else:
 			grant_tool(item,tool_max(item))
 			amount=1
+	elif item==ITEM_WOOD_HOE and craft_at_bench:
+		change_stock(PLANKS,-2)
+		change_stock(ITEM_STICK,-2)
+		grant_tool(item,tool_max(item))
+		amount=1
 	elif item in NEW_TOOLS and craft_at_bench and item not in GEAR_ITEMS:
 		var material_count:=3 if item in [ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE] else (2 if item==ITEM_STONE_SWORD else 1)
 		var handle_count:=1 if item==ITEM_STONE_SWORD else 2
@@ -8384,7 +8568,7 @@ func lan_render_crops() -> void:
 			node.material_override=crop_material
 			node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(node)
-			node.position=Vector3(p)+Vector3(.5,.02,.5)
+			node.position=Vector3(p)+Vector3(.5,.02-(1.0-FARMLAND_HEIGHT if solid_at(p+Vector3i.DOWN)==FARMLAND else 0.0),.5)
 			var selection:=StaticBody3D.new()
 			selection.collision_layer=4
 			selection.collision_mask=0
@@ -8501,7 +8685,9 @@ func position_is_clear(pos: Vector3) -> bool:
 	for x in range(floori(pos.x-.29),floori(pos.x+.29)+1):
 		for z in range(floori(pos.z-.29),floori(pos.z+.29)+1):
 			for y in range(floori(pos.y+.06),floori(pos.y+1.60)+1):
-				if solid_at(Vector3i(x,y,z)) not in [AIR,TORCH]: return false
+				var kind:=solid_at(Vector3i(x,y,z))
+				if kind==FARMLAND and pos.y>=float(y)+FARMLAND_HEIGHT-.04:continue
+				if kind not in [AIR,TORCH]: return false
 	return true
 
 func restored_player_position() -> Vector3:
@@ -8554,6 +8740,7 @@ func save_lab() -> bool:
 	var signs:Array=[]
 	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
 	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"wolf_hide_count":wolf_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"hotbar_amounts":slot_amounts,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	payload["removed_grass_tufts"]=grass_tuft_rows()
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
@@ -8577,6 +8764,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if not bool(recovery.get("exists",false)): return
 	var data: Dictionary=recovery["data"]
 	lan_load_tree_sapling_rows(data.get("sapling_sites",[]))
+	load_grass_tuft_rows(data.get("removed_grass_tufts",[]))
 	if recovery.get("source","")!=active_save_path(): solo_save_notice="Mundo recuperado de uma cópia de segurança."
 	if world_biomes:
 		if data.get("world_profile","")!=("unified-v2" if terrain_generation==6 else ("unified-v1" if terrain_generation==5 else "biomes-v1")):
@@ -8622,7 +8810,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -8723,9 +8911,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
-			if not TORCH_RULES.whole(saved_slots[i],0,74): continue
+			if not TORCH_RULES.whole(saved_slots[i],0,76): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
 	if data.get("hotbar_amounts",[]) is Array and data.get("hotbar_amounts",[]).size()==6:
 		slot_amounts.assign(data["hotbar_amounts"])
 		_reconcile_hotbar()
@@ -8750,7 +8938,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -8802,7 +8990,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.91"
+	get_window().title = "Reino Goblin 0.1.92"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -8824,6 +9012,9 @@ func _ready() -> void:
 	crop_variant_meshes[ITEM_SEED]=crop_mesh
 	crop_variant_meshes[ITEM_WHEAT_SEED]=wheat_stage_meshes[3]
 	crop_variant_meshes[ITEM_POTATO_SEED]=potato_stage_meshes[3]
+	grass_tuft_material.vertex_color_use_as_albedo=true
+	grass_tuft_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+	grass_tuft_material.cull_mode=BaseMaterial3D.CULL_DISABLED
 	crop_material.vertex_color_use_as_albedo=true
 	crop_material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 	crop_material.cull_mode=BaseMaterial3D.CULL_DISABLED
@@ -10973,7 +11164,7 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 			mining_gap_elapsed+=maxf(0.0,dt)
 			if mining_gap_elapsed>float(MINING_RAY_GRACE_MS)*.001 or not mining_rebuild_gap(mining_cell,mining_kind):cancel_mining(false)
 		return
-	if not is_instance_valid(hit.get("collider")) or hit.collider==goblin or hit.collider.has_meta("lan_peer") or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id"):
+	if not is_instance_valid(hit.get("collider")) or hit.collider==goblin or hit.collider.has_meta("lan_peer") or hit.collider.has_meta("sapling_cell") or hit.collider.has_meta("crop_cell") or hit.collider.has_meta("creature_id") or hit.collider.has_meta("grass_tuft_sector"):
 		# Another actor can cross the ray during a held mining gesture; only
 		# pause the mining ticket. Never turn a held click into combat/harvest.
 		if lan_mode:
@@ -11121,11 +11312,42 @@ func try_carrot_lure()->bool:
 func lan_rabbit_lure(id:int,peer:int,pos:Vector3)->bool:
 	return lan_mode and is_instance_valid(lan) and lan.hosting and is_instance_valid(mob_manager) and mob_manager.invite_rabbit(id,peer,pos)
 
+func can_till(cell:Vector3i)->bool:
+	if cell.y<=MIN_Y or cell.y>=MAX_Y or absi(cell.x)>=MAX_X or absi(cell.z)>=MAX_Z:return false
+	var above:=cell+Vector3i.UP
+	return solid_at(cell) in [GRASS,DIRT] and block_at(above)==AIR and not crop_growth.has(above) and not plantings.has(above)
+
+func till_soil(cell:Vector3i)->bool:
+	if lan_mode or selected_material()!=ITEM_WOOD_HOE or tool_remaining(ITEM_WOOD_HOE)<=0 or not can_till(cell):return false
+	if (Vector3(cell)+Vector3(.5,1,.5)).distance_to(player.position+Vector3.UP)>5.0:return false
+	changes[cell]=FARMLAND
+	grass_after_edit(cell)
+	rebuild_around(cell)
+	wear_tool(ITEM_WOOD_HOE)
+	hit_text="Terra arada! Pode plantar."
+	hud_update()
+	return true
+
+func try_till_soil()->bool:
+	if selected_material()!=ITEM_WOOD_HOE or stock(ITEM_WOOD_HOE)<=0:return false
+	var origin:=camera.global_position
+	var ray:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
+	var hit:=get_world_3d().direct_space_state.intersect_ray(ray)
+	if hit.is_empty():return true
+	var inside:Vector3=hit.position-hit.normal*.015
+	var cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
+	if hit.normal.y>.65:
+		if lan_mode:
+			if is_instance_valid(lan):lan.request_till(cell)
+		else:till_soil(cell)
+	return true
+
 func lan_right_click(shift: bool) -> void:
 	if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")): return
 	if sleep_phase!=0:
 		cancel_sleep_presentation()
 		return
+	if try_till_soil():return
 	if try_carrot_lure():return
 	var origin:=camera.global_position
 	var query:=PhysicsRayQueryParameters3D.create(origin,origin-camera.global_transform.basis.z*5.0,1,[player.get_rid()])
@@ -11261,6 +11483,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if hit_lan.collider.has_meta("lan_peer"):
 				lan.call("request_attack",int(hit_lan.collider.get_meta("lan_peer")))
 				return
+			if hit_lan.collider.has_meta("grass_tuft_sector"):
+				lan.call("request_grass_tuft",grass_tuft_hit_cell(hit_lan))
+				return
 			if hit_lan.collider.has_meta("crop_cell"):
 				lan.call("request_crop",false,hit_lan.collider.get_meta("crop_cell"))
 				return
@@ -11288,6 +11513,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			toggle_armor(gear_selected)
 			return
 		if event.button_index==MOUSE_BUTTON_RIGHT and gear_selected==ITEM_SHIELD and stock(ITEM_SHIELD)>0: return
+		if event.button_index==MOUSE_BUTTON_RIGHT and try_till_soil():return
 		if event.button_index==MOUSE_BUTTON_RIGHT and try_carrot_lure():return
 		if event.button_index==MOUSE_BUTTON_RIGHT and (try_toggle_structure() or try_open_bench()): return
 		if event.button_index==MOUSE_BUTTON_RIGHT and bucket_is_empty(selected_material()):
@@ -11317,6 +11543,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider==goblin:
 				if from.distance_to(hit.position)<=3.0 and goblin_player_hit_timer<=0.0:
 					if player_attack_goblin(): goblin_player_hit_timer=.45
+				return
+			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider.has_meta("grass_tuft_sector"):
+				break_grass_tuft(grass_tuft_hit_cell(hit))
 				return
 			if event.button_index==MOUSE_BUTTON_LEFT and hit.collider.has_meta("crop_cell"):
 				harvest_crop(hit.collider.get_meta("crop_cell"))
@@ -11358,7 +11587,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.91 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.92 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

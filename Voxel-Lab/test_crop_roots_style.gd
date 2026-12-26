@@ -26,7 +26,7 @@ func run()->void:
 		if seed==game.ITEM_SEED and not check(colors.has(Color("#f2983f")) and not (meshes[2].surface_get_arrays(0)[Mesh.ARRAY_COLOR] as PackedColorArray).has(Color("#f2983f")),"mature exposed root shoulder"): return
 		if seed==game.ITEM_POTATO_SEED and not check(not colors.has(Color("#bd9acb")) and meshes[3].get_aabb().size.x>meshes[3].get_aabb().size.y,"broad leaves, no flower"): return
 		var cell:=Vector3i(12 if seed==game.ITEM_SEED else 13,12,12)
-		game.changes[cell+Vector3i.DOWN]=game.DIRT
+		game.changes[cell+Vector3i.DOWN]=game.FARMLAND
 		game.player.position=Vector3(cell)+Vector3(.5,0,-3.0)
 		game.ensure_near(game.player.position)
 		game.rebuild_around(cell)

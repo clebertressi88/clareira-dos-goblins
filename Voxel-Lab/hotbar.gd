@@ -333,6 +333,13 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),NAMES[item],HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 
+	elif item==76 and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_line(p+Vector2(-15,18),p+Vector2(9,-11),Color("#634127"),7,true)
+		draw_line(p+Vector2(-13,15),p+Vector2(9,-11),Color("#ad7c49"),4,true)
+		draw_polyline(PackedVector2Array([p+Vector2(-3,-20),p+Vector2(21,-5),p+Vector2(17,3)]),Color("#c8a572"),7,true)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name:draw_string(font,center+Vector2(-38,54),"Enxada",HORIZONTAL_ALIGNMENT_CENTER,76,14,Color.WHITE)
 	elif (item>=17 and item<=22 or item==72) and amount>0:
 		var p:=center+Vector2(0,-1)
 		var head:=Color("#effaff") if item==72 else (Color("#a2a7ac") if item in [18,20,22] else Color("#c8a572"))
