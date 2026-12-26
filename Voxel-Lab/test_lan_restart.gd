@@ -82,15 +82,23 @@ func run() -> void:
 		if host:
 			var host_prior: Vector3=game.player.position
 			lan.call("request_block",false,host_cell,1)
-			if game.call("block_at",host_cell)!=0 or int(game.call("stock",1))!=0:
+			if game.call("block_at",host_cell)!=0 or int(game.call("stock",2))!=0 or int(game.call("stock",1))!=0:
 				fail("host excavation not committed as a ground drop")
+				return
+			# .92 rules: breaking grass yields dirt, not a grass block.
+			var dirt_drop:=0
+			for record in lan.ground_drops.values():
+				if int(record["kind"])==2 and Vector3(record["pos"]).distance_to(Vector3(host_cell)+Vector3(.5,.65,.5))<.1:
+					dirt_drop+=int(record["amount"])
+			if dirt_drop!=1:
+				fail("host excavation must leave exactly one dirt item on ground")
 				return
 			game.player.position=Vector3(host_cell)+Vector3(.5,.2,.5)
 			for i in range(25):
-				if int(game.call("stock",1))>=1: break
+				if int(game.call("stock",2))==1: break
 				await create_timer(.1).timeout
-			if int(game.call("stock",1))<1:
-				fail("host walking pickup failed")
+			if int(game.call("stock",2))!=1 or int(game.call("stock",1))!=0:
+				fail("host walking pickup failed: expected 1 dirt/0 grass, got %s/%s; drops=%s" % [game.stock(2),game.stock(1),lan.ground_drops])
 				return
 			game.player.position=host_prior
 			await create_timer(.25).timeout
@@ -179,6 +187,12 @@ func run() -> void:
 				fail("new crop fixture stock")
 				return
 			lan.call("_send_stock",1)
+			# Cultivation requires prepared farmland since .92. Model the prepared
+			# fixture on the server before sending the real planting requests.
+			for soil:Vector3i in [wheat_cell+Vector3i.DOWN,potato_cell+Vector3i.DOWN]:
+				lan._apply_block(soil,75,0,0,0)
+				for peer:int in lan.participants:
+					if peer!=1:lan._commit_block.rpc_id(peer,soil,75,0,0,0)
 			lan.call("request_crop",true,wheat_cell,58)
 			await create_timer(.2).timeout
 			lan.call("request_crop",true,potato_cell,60)
@@ -225,7 +239,7 @@ func run() -> void:
 				var profiles: Dictionary=lan.get("profiles")
 				var done:=false
 				for id in profiles:
-					if id!="host" and int(profiles[id]["selected"])==4 and int(profiles[id]["health"])==76 and STORE.inventory_from_rows(profiles[id]["inventory"]).get(1,0)>=1:
+					if id!="host" and int(profiles[id]["selected"])==4 and int(profiles[id]["health"])==76 and STORE.inventory_from_rows(profiles[id]["inventory"]).get(2,0)==1:
 						done=true
 						break
 				if done and game.call("block_at",guest_cell)==0: break
@@ -248,15 +262,15 @@ func run() -> void:
 			for i in range(30):
 				if game.call("block_at",guest_cell)==0: break
 				await create_timer(.1).timeout
-			if game.call("block_at",guest_cell)!=0 or int(game.call("stock",1))!=0:
+			if game.call("block_at",guest_cell)!=0 or int(game.call("stock",2))!=0 or int(game.call("stock",1))!=0:
 				fail("visitor edit and uncollected material not confirmed")
 				return
 			game.player.position=Vector3(guest_cell)+Vector3(.5,.2,.5)
 			for i in range(25):
-				if int(game.call("stock",1))>=1: break
+				if int(game.call("stock",2))==1: break
 				await create_timer(.1).timeout
-			if int(game.call("stock",1))<1:
-				fail("visitor pickup not confirmed")
+			if int(game.call("stock",2))!=1 or int(game.call("stock",1))!=0:
+				fail("visitor pickup not confirmed: expected 1 dirt/0 grass, got %s/%s" % [game.stock(2),game.stock(1)])
 				return
 			game.player.position=guest_pose
 			await create_timer(.25).timeout
@@ -296,13 +310,13 @@ func run() -> void:
 		if game.call("block_at",sign_cell)!=57 or game.get("sign_texts").get(sign_cell)!="Base do Davi":
 			fail("sign lost on actual restart")
 			return
-		if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60:
-			fail("new crop species lost on actual restart")
+		if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60 or game.call("block_at",wheat_cell+Vector3i.DOWN)!=75 or game.call("block_at",potato_cell+Vector3i.DOWN)!=75:
+			fail("new crop species or farmland lost on actual restart")
 			return
 		if host and int(game.call("stock",62))!=1:
 			fail("new food stock lost on restart")
 			return
-		if int(game.call("stock",1))<1:
+		if int(game.call("stock",2))!=1 or int(game.call("stock",1))!=0:
 			fail("own inventory lost after restart")
 			return
 		if game.call("block_at",tool_cell)!=0:
