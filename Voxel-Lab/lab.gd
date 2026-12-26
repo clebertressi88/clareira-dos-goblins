@@ -6319,7 +6319,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.114"
+	title.text="Reino Goblin 0.1.115"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -10587,12 +10587,15 @@ func _input(event: InputEvent) -> void:
 			creative_select_slot(event.keycode-KEY_1+1)
 			get_viewport().set_input_as_handled()
 			return
-		if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT and is_instance_valid(hotbar):
+		if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT] and is_instance_valid(hotbar):
 			var slot:=hotbar_slot_at(event.position-hotbar.get_global_rect().position)
 			if slot>0 and hotbar.get_global_rect().has_point(event.position):
-				creative_assign_item(AIR,slot)
-				get_viewport().set_input_as_handled()
-				return
+				if event.button_index==MOUSE_BUTTON_RIGHT:
+					creative_assign_item(AIR,slot)
+					get_viewport().set_input_as_handled()
+					return
+				creative_select_slot(slot)
+				# Keep the left press unhandled for normal Control drag initiation.
 	if lan_disconnected:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE: get_viewport().set_input_as_handled()
 		return
@@ -11430,7 +11433,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10,SEEDS.INFERNO_PROFILE,SEEDS.INFERNO_NEW_PROFILE] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.114"
+	get_window().title = "Reino Goblin 0.1.115"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -14493,7 +14496,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.114 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | F5: câmera | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.115 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | F5: câmera | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if creative_mode:hud.text+="\nCRIATIVO | "+creative_item_description(creative_kind)+" | "+("VOANDO" if creative_flying else "Espaço 2x: voar")+" | E: catálogo"
 	if lan_mode:
@@ -14513,11 +14516,12 @@ func _perf_hud_update() -> void:
 			if not biome_save_compatible: hud.text+="\nSave de biomas incompatível: gravação bloqueada."
 	if not lan_mode and not solo_save_notice.is_empty(): hud.text+="\n"+solo_save_notice
 	if armor_protection()>0: hud.text+="\nArmadura: %d%% de proteção" % armor_protection()
-	if selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
-	if selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
-	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [tool_remaining(ITEM_CLUB),CLUB_MAX_DURABILITY]
-	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % tool_remaining(ITEM_WOOD_SWORD)
-	if (selected_material() in NEW_TOOLS or selected_material() in BUCKET_ITEMS) and tool_remaining(selected_material())>0: hud.text+="\n%s: %d/%d" % [item_name(selected_material()),tool_remaining(selected_material()),tool_max(selected_material())]
+	if not creative_mode:
+		if selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
+		if selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
+		if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [tool_remaining(ITEM_CLUB),CLUB_MAX_DURABILITY]
+		if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % tool_remaining(ITEM_WOOD_SWORD)
+		if (selected_material() in NEW_TOOLS or selected_material() in BUCKET_ITEMS) and tool_remaining(selected_material())>0: hud.text+="\n%s: %d/%d" % [item_name(selected_material()),tool_remaining(selected_material()),tool_max(selected_material())]
 	if is_instance_valid(hotbar):
 		hotbar.call("set_creative_display",creative_mode)
 		if creative_mode:
