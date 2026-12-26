@@ -118,6 +118,18 @@ func run()->void:
 		check(lan.sleep_votes.size()==1 and game.day_clock>=1200 and game.lan_sleeping,"host sleeps without dawn")
 		mark("beds")
 		if not check(await until(func(): return seen("a") and seen("b")),"guests ready"): quit(1); return
+		# A local marker does not prove a pose packet has reached authority.
+		# Observe both exact ENet positions before allowing either bed click.
+		if not check(await until(func():
+			var at_second:=false
+			var at_third:=false
+			for id:int in peers:
+				if not lan.positions.has(id):continue
+				var pos:Vector3=lan.positions[id]
+				at_second=at_second or pos.distance_to(Vector3(second)+Vector3(.5,0,-1.5))<.2
+				at_third=at_third or pos.distance_to(Vector3(third)+Vector3(.5,0,-1.5))<.2
+			return at_second and at_third
+		),"authority received both guest poses before bed requests"):quit(1);return
 		mark("sleep-a")
 		if not check(await until(func(): return lan.sleep_votes.size()==2),"second sleeper"): quit(1); return
 		check(game.day_clock>=1200,"two of three cannot skip")
@@ -160,6 +172,11 @@ func run()->void:
 		var p:=second if label=="a" else third
 		if not check(await until(func(): return lan.ready_for_play and seen("beds") and game.bed_base_for(p)==p),"synced bed"): quit(1); return
 		check(game.block_at(p)==(77 if label=="a" else 37),"guest sees correct bed variety")
+		# Intentionally delay one guest's first outbound pose during the
+		# test. RPC reach/safety remains untouched; host waits for the packet.
+		if label=="a":
+			lan.set_process(false)
+			create_timer(1.0).timeout.connect(func():lan.set_process(true))
 		game.player.position=Vector3(p)+Vector3(.5,0,-1.5)
 		await delay()
 		mark(label)
