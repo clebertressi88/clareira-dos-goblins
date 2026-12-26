@@ -131,3 +131,25 @@ static func tint(kind:int,biome_id:int)->Color:
 	if kind in [5,84,88]:return Color("#baaa9b")
 	if kind==STONE:return SHADE[clampi(biome_id,0,3)]
 	return Color.WHITE
+
+
+# New profile only. Every branch stays within two columns of its root and
+# uses face-connected wood cells. Existing legacy tree_site/hashes stay intact.
+static func dry_tree_cells(origin:Vector2i,base:int,seed:int)->Array[Vector3i]:
+	var root:=Vector3i(origin.x,base,origin.y)
+	var axis:Vector3i=[Vector3i.RIGHT,Vector3i.BACK,Vector3i.LEFT,Vector3i.FORWARD][posmod(hash(Vector3i(origin.x,seed,origin.y)),4)]
+	var cross:=Vector3i(-axis.z,0,axis.x)
+	var chain:Array[Vector3i]=[root,root+Vector3i.UP,root+Vector3i.UP*2,root+Vector3i.UP*2+axis,root+Vector3i.UP*3+axis,root+Vector3i.UP*4+axis,root+Vector3i.UP*4+axis*2]
+	var out:Array[Vector3i]=[]
+	for p:Vector3i in chain:
+		if block_at(p.x,p.y,p.z,seed)!=AIR:break
+		out.append(p)
+	if out.size()<3:return []
+	for row:Array in [[root+Vector3i.UP,-axis],[root+Vector3i.UP*2,cross]]:
+		var start:Vector3i=row[0]
+		var branch:Vector3i=row[1]
+		if start not in out:continue
+		for p:Vector3i in [start+branch,start+branch*2,start+branch*2+Vector3i.UP]:
+			if block_at(p.x,p.y,p.z,seed)!=AIR:break
+			if p not in out:out.append(p)
+	return out
