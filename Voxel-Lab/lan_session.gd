@@ -554,6 +554,12 @@ func _apply_creative_edit(id:int,cell:Vector3i,placing:bool,kind:int)->bool:
 	if not game.creative_cell_allowed(cell,placing,kind):return false
 	if placing and _occupied(cell,id):return false
 	var old:int=game.block_at(cell)
+	# Never let a guest target a water cell behind a solid wall. The
+	# same bounded line-of-sight check used for water buckets is independent
+	# of transient water meshes and keeps host authority.
+	if placing and old==7:
+		var actor_pos:Vector3=game.player.position if id==1 else positions[id]
+		if not game.lan_bucket_reachable(actor_pos+Vector3.UP*1.5,cell):return false
 	var next:=kind if placing else 0
 	_apply_block(cell,next,0,0,0)
 	for peer:int in participants:
