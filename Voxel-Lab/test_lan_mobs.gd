@@ -23,6 +23,18 @@ func move(g:Node,pos:Vector3) -> void:
 	g.player.position=pos
 	g.ensure_near(pos)
 	await create_timer(.4).timeout
+# Reliable mob snapshots interpolate the visual and its collision body. Wait
+# for the real physics ray to hit the synchronized goblin, not one frame.
+func aim_at_goblin(g:Node)->bool:
+	for i in range(50):
+		if is_instance_valid(g.goblin) and g.goblin.visible and g.goblin.collision_layer==2:
+			g.camera.look_at(g.goblin.position+Vector3.UP*.9)
+			await physics_frame
+			var hit:Dictionary=g.mining_ray()
+			if not hit.is_empty() and hit.collider==g.goblin:return true
+		await create_timer(.1).timeout
+	return false
+
 func animal(g:Node,species:String) -> int:
 	for id:int in g.mob_manager.creatures:
 		if g.mob_manager.creatures[id]["species"]==species: return id
@@ -138,10 +150,7 @@ func run() -> void:
 			await create_timer(.4).timeout
 			if not check(g.goblin_health==100 and g.tool_remaining(20)==8,"wall denies attack and wear"): return
 			await move(g,FIGHT)
-			g.camera.look_at(g.goblin.position+Vector3.UP*.9)
-			await physics_frame
-			var hit:Dictionary=g.mining_ray()
-			if not check(not hit.is_empty() and hit.collider==g.goblin,"actual camera targets remote goblin hitbox"): return
+			if not check(await aim_at_goblin(g),"actual camera targets remote goblin hitbox"): return
 			for i in range(4):
 				l.request_mob_attack(0)
 				var hp:=75-i*25
@@ -170,10 +179,21 @@ func run() -> void:
 				if not check(await wait_for(func(): return g.tool_remaining(20)==remaining,4.0),"wolf hit authority response"): return
 				await create_timer(.6).timeout
 			if not check(await wait_for(func(): return animal(g,"wolf")==-1 and g.tool_remaining(20)==1,5.0),"wolves preserve 70 HP and exact axe wear"): return
-			# Wolf hides are real ground loot since 0.1.90. Its .65s pickup grace
-			# and .2s authority tick can outlast the final .6s attack interval.
-			# Wait for the actual authoritative stock acknowledgement before leaving.
-			if not check(await wait_for(func(): return g.stock(67)==1,5.0),"one wolf hide ground loot collected before disconnect"): return
+			# The wolf attack radius is larger than the pickup radius; the
+			# interpolated creature position is not necessarily the loot cell.
+			# Wait for the actual authority ground row (or an automatic pickup),
+			# then walk over that physical item if it is still on the ground.
+			if not check(await wait_for(func(): return g.stock(67)==1 or 67 in g.drop_kinds.values(),5.0),"wolf hide delivered as stock or synchronized ground item"): return
+			if g.stock(67)==0:
+				var hide_id:=-1
+				for drop_id:int in g.drop_kinds:
+					if int(g.drop_kinds[drop_id])==67:
+						hide_id=drop_id
+						break
+				if not check(hide_id>=0 and g.apple_drops.has(hide_id) and g.drop_amount(hide_id)==1,"one physical wolf hide on ground"):return
+				await move(g,Vector3(g.apple_drops[hide_id]))
+				print("MOBS PICKUP WALK: synchronized wolf hide")
+			if not check(await wait_for(func(): return g.stock(67)==1 and 67 not in g.drop_kinds.values(),5.0),"one wolf hide ground loot collected before disconnect"): return
 			if not check(g.stock(14)==1,"animals do not create extra club loot"): return
 	l.begin_leave()
 	if not check(await wait_for(func(): return l.leave_finished,8.0) and l.leave_ok,"leave save acknowledged"): return
