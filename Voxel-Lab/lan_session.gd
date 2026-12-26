@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 36
+const PROTOCOL := 37
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -182,7 +182,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4,5,6,7,8] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
+		if map_generation not in [1,2,3,4,5,6,7,8,9] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
@@ -301,9 +301,9 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int,seed:int=0) -> bool:
-	if value not in [1,2,3,4,5,6,7,8]: return false
+	if value not in [1,2,3,4,5,6,7,8,9]: return false
 	if game.has_method("lan_prepare_generation"):
-		if value in [5,6,7,8]:return bool(game.call("lan_prepare_generation",value,seed))
+		if value in [5,6,7,8,9]:return bool(game.call("lan_prepare_generation",value,seed))
 		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -379,8 +379,8 @@ func _perf_save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation in [4,5,6,7,8]: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8] else 0):
+	if terrain_generation in [4,5,6,7,8,9]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9] else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -683,7 +683,7 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8] or (not SEEDS.valid(seed) if value in [5,6,7,8] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8] else 0):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9] or (not SEEDS.valid(seed) if value in [5,6,7,8,9] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9] else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -717,7 +717,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -814,6 +814,7 @@ func _perf__process(dt: float) -> void:
 	pose_timer=0.0
 	if multiplayer.is_server():
 		_capture_host()
+		if terrain_generation==9 and game.has_method("refresh_distributed_water"):game.refresh_distributed_water()
 		_advance_player_contacts()
 		for viewer: int in chest_viewers.keys():
 			var cell: Vector3i=chest_viewers[viewer]
@@ -2985,7 +2986,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8] else 0): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9] else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:

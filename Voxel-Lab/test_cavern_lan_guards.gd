@@ -47,7 +47,7 @@ func run() -> void:
 	l._snapshot([[cell,3,-1]])
 	l._snapshot_end(false,{},0.0)
 	if not check(g.changes.is_empty() and not l.ready_for_play and g.generation==0,"no snapshot edits or ready before descriptor"): return
-	l._snapshot_begin(9,world_id,TEST_SEED)
+	l._snapshot_begin(10,world_id,TEST_SEED)
 	l._snapshot_begin(2,world_id)
 	l._snapshot([[cell,3,-1]])
 	if not check(l.terrain_descriptor_rejected and not l.terrain_descriptor_received and g.generation==0 and g.changes.is_empty(),"unknown generation rejected; cannot relock same session"): return
@@ -109,11 +109,19 @@ func run() -> void:
 	l=roofed[0];g=roofed[1]
 	l._snapshot_begin(8,world_id,TEST_SEED)
 	if not check(l.terrain_descriptor_received and g.generation==8 and g.seed==TEST_SEED,"profile8 valid seed locks"):return
+	var distant:=new_receiver()
+	l=distant[0];g=distant[1]
+	l._snapshot_begin(9,world_id,0)
+	if not check(l.terrain_descriptor_rejected and g.prepared==0,"profile9 missing seed rejected"):return
+	distant=new_receiver()
+	l=distant[0];g=distant[1]
+	l._snapshot_begin(9,world_id,TEST_SEED)
+	if not check(l.terrain_descriptor_received and g.generation==9 and g.seed==TEST_SEED,"profile9 valid seed locks"):return
 	# Discovery labels are only hints; unknown generation advertisements are ignored.
 	var discovery:=DISCOVERY.new()
 	root.add_child(discovery)
 	var info: Dictionary={"app":DISCOVERY.MARKER,"protocol":DISCOVERY.PROTOCOL,"port":DISCOVERY.GAME_PORT,"address":"192.168.1.10","pvp":false,"players":1,"capacity":8}
-	info["terrain_generation"]=9
+	info["terrain_generation"]=10
 	if not check(not discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",1),"unknown broadcast generation ignored"): return
 	info["terrain_generation"]=5
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==5,"unified generation discovery hint is valid"):return
@@ -125,13 +133,15 @@ func run() -> void:
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==7,"rooted generation advertised"):return
 	info["terrain_generation"]=8
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==8,"roofed generation advertised"):return
+	info["terrain_generation"]=9
+	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==9,"distributed generation advertised"):return
 	info["terrain_generation"]=2
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",2) and discovery.list_hosts()[0]["terrain_generation"]==2,"valid discovery label propagated"): return
 	info.erase("terrain_generation")
 	if not check(discovery.ingest(JSON.stringify(info).to_utf8_buffer(),"192.168.1.10",3) and discovery.list_hosts()[0]["terrain_generation"]==1,"legacy discovery label defaults to 1"): return
 	# New worlds are unified; older terrain styles only appear as existing
 	# saved worlds. Metadata (not transient menu numeric ID) is authoritative.
-	var paths:Array=[LAN.HOST_SAVE,LAN.HOST_CAVERN_SAVE,LAN.HOST_BIOMES_SAVE,LAN.HOST_VILLAGES_SAVE,SEEDS.path_for(TEST_SEED,true,5),SEEDS.path_for(TEST_SEED,true,6),SEEDS.path_for(TEST_SEED,true,7),SEEDS.path_for(TEST_SEED,true,8)]
+	var paths:Array=[LAN.HOST_SAVE,LAN.HOST_CAVERN_SAVE,LAN.HOST_BIOMES_SAVE,LAN.HOST_VILLAGES_SAVE,SEEDS.path_for(TEST_SEED,true,5),SEEDS.path_for(TEST_SEED,true,6),SEEDS.path_for(TEST_SEED,true,7),SEEDS.path_for(TEST_SEED,true,8),SEEDS.path_for(TEST_SEED,true,9)]
 	for path:String in paths:
 		if not check(not SEEDS.exists(path),"test requires clean isolated LAN world fixtures"):return
 	var game: Node=load("res://lab.tscn").instantiate()
@@ -140,18 +150,18 @@ func run() -> void:
 	await physics_frame
 	game.show_lan_menu(true)
 	if not check(game.lan_world_choice.item_count==1 and game.lan_world_choice.get_item_metadata(0)=={"profile":SEEDS.NEW_PROFILE,"seed":0} and game.lan_world_choice.get_item_text(0).contains("biomas + cavernas") and game.lan_seed_row.visible,"fresh host menu offers only new unified world"):return
-	# Create eight genuinely valid independent saves. Their original bytes and
+	# Create nine genuinely valid independent saves. Their original bytes and
 	# generation/seed must not change when merely displaying the selector.
 	var files:Dictionary={}
 	for i in range(paths.size()):
 		var profile:=i+1
-		var seed:=TEST_SEED if profile in [5,6,7,8] else (V4.SEED if profile==4 else 0)
+		var seed:=TEST_SEED if profile in [5,6,7,8,9] else (V4.SEED if profile==4 else 0)
 		var data:Dictionary={"format":STORE.FORMAT,"generation":1,"world_id":STORE.token(),"terrain_generation":profile,"day_clock":0.0,"edits":[],"crops":[],"profiles":{"host":{"pose":[.5,3.0,.5,0.0,0.0],"health":100,"selected":1,"slots":STORE.DEFAULT_SLOTS,"inventory":[]}}}
-		if profile in [4,5,6,7,8]:data["terrain_seed"]=seed
-		if not check(STORE.write_atomic(paths[i],data,false,profile,TEST_SEED if profile in [5,6,7,8] else 0),"valid independent LAN fixture "+str(profile)):return
+		if profile in [4,5,6,7,8,9]:data["terrain_seed"]=seed
+		if not check(STORE.write_atomic(paths[i],data,false,profile,TEST_SEED if profile in [5,6,7,8,9] else 0),"valid independent LAN fixture "+str(profile)):return
 		files[paths[i]]=FileAccess.get_file_as_bytes(paths[i])
 	game.show_lan_menu(true)
-	if not check(game.lan_world_choice.item_count==9 and game.lan_world_choice.get_item_metadata(0)=={"profile":SEEDS.NEW_PROFILE,"seed":0},"new unified default and eight saved maps"):return
+	if not check(game.lan_world_choice.item_count==10 and game.lan_world_choice.get_item_metadata(0)=={"profile":SEEDS.NEW_PROFILE,"seed":0},"new unified default and nine saved maps"):return
 	var choices:Dictionary={}
 	for i in range(1,game.lan_world_choice.item_count):
 		var metadata:Dictionary=game.lan_world_choice.get_item_metadata(i)
@@ -160,7 +170,7 @@ func run() -> void:
 			if not check(game.lan_world_choice.get_item_text(i).begins_with("Antigo"),"legacy maps shown only as saved worlds"):return
 		else:
 			if not check(game.lan_world_choice.get_item_text(i).begins_with("Continuar"),"saved seed offered as continuation"):return
-	if not check(choices=={1:0,2:0,3:0,4:0,5:TEST_SEED,6:TEST_SEED,7:TEST_SEED,8:TEST_SEED},"all existing legacy profiles and exact saved seed selectable"):return
+	if not check(choices=={1:0,2:0,3:0,4:0,5:TEST_SEED,6:TEST_SEED,7:TEST_SEED,8:TEST_SEED,9:TEST_SEED},"all existing legacy profiles and exact saved seed selectable"):return
 	game.lan_world_choice.select(1)
 	game.lan_world_choice.item_selected.emit(1)
 	if not check(not game.lan_seed_row.visible,"continuing existing save never asks for new seed"):return

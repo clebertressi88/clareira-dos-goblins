@@ -4,7 +4,7 @@ const STORE=preload("res://lan_store.gd")
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 36
+const PROTOCOL := 37
 const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000
@@ -47,7 +47,7 @@ func stop_listening() -> void:
 
 func start_advertising(address: String,pvp: bool,target: String="255.255.255.255",terrain_generation: int=1,host_name:String="") -> bool:
 	stop_advertising()
-	if not private_address(address) or terrain_generation not in [1,2,3,4,5,6,7,8]: return false
+	if not private_address(address) or terrain_generation not in [1,2,3,4,5,6,7,8,9]: return false
 	advert_terrain_generation=terrain_generation
 	advert_host_name=STORE.clean_name(host_name)
 	sender=PacketPeerUDP.new()
@@ -95,7 +95,7 @@ func ingest(packet: PackedByteArray,source: String,time_ms: int) -> bool:
 	var info: Variant=parser.data
 	if not info is Dictionary or info.get("app")!=MARKER or info.get("protocol")!=PROTOCOL or info.get("port")!=GAME_PORT or info.get("address")!=source or not info.get("pvp") is bool: return false
 	var terrain: Variant=info.get("terrain_generation",1)
-	if not (terrain is int or terrain is float) or not is_finite(float(terrain)) or int(terrain) not in [1,2,3,4,5,6,7,8] or float(terrain)!=float(int(terrain)): return false
+	if not (terrain is int or terrain is float) or not is_finite(float(terrain)) or int(terrain) not in [1,2,3,4,5,6,7,8,9] or float(terrain)!=float(int(terrain)): return false
 	var count: Variant=info.get("players")
 	if (not count is int and not count is float) or not is_finite(float(count)) or floorf(float(count))!=float(count) or int(count)<1 or int(count)>=MAX_PLAYERS or info.get("capacity")!=MAX_PLAYERS: return false
 	if not hosts.has(source) and hosts.size()>=MAX_HOSTS: return false

@@ -12,7 +12,7 @@ static func valid_path(save_path:String)->bool:
 	var file:=save_path.get_file()
 	if file in LEGACY:return true
 	for lan:bool in [false,true]:
-		for profile:int in [5,6,7,8]:
+		for profile:int in [5,6,7,8,9]:
 			var prefix:=SEEDS.prefix_for(lan,profile)
 			if not file.begins_with(prefix) or not file.ends_with(".json"):continue
 			var seed:=SEEDS.parse(file.trim_prefix(prefix).trim_suffix(".json"))
