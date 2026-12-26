@@ -11,7 +11,8 @@ const MIN_X := -100000
 const MAX_X := 100000
 const MIN_Z := -100000
 const MAX_Z := 100000
-const STREAM_RADIUS := 3
+const STREAM_RADIUS := 3 # permanent collision and simulation radius
+const GRAPHICS_PREFS=preload("res://graphics_preferences.gd")
 const MIN_Y := -12
 const MAX_Y := 24
 const AIR := 0
@@ -407,6 +408,8 @@ var stream_queue: Array[Vector2i] = []
 var stream_center := Vector2i(999999,999999)
 var stream_job: Dictionary = {}
 var stream_slice_ms := 0.0
+var view_distance_radius:int=GRAPHICS_PREFS.DEFAULT_RADIUS
+var view_distance_choice:OptionButton
 var water_overlay: ColorRect
 var water_meshes: Dictionary = {}
 var water_material := ShaderMaterial.new()
@@ -3009,6 +3012,7 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		body.add_child(node)
 		chunks[key] = body
+	body.visible=sector_visible_locally(key)
 	return body
 
 func voxel_texture_kind(kind: int,n: Vector3i) -> int:
@@ -3461,22 +3465,25 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 		faces+=structure_box(st,p,Vector3(0,.5,.5),Vector3(1,1,1),8,turn)
 	return faces
 
-func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torch: SurfaceTool, z_start: int, z_end: int) -> Vector3i:
+func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torch: SurfaceTool, z_start: int, z_end: int,x_start:int=-2147483647,x_end:int=2147483647) -> Vector3i:
 	var faces := 0
 	var glass_faces:=0
 	var torch_faces:=0
 	# A mesh slice repeatedly visits the same six neighbors. Cache its exact
 	# current block_at results in a bounded padded slab; discarded at the end
 	# of this synchronous slice so edits and streamed trees never go stale.
+	var first_x:=clampi(x_start,key.x*SIZE,(key.x+1)*SIZE)
+	var last_x:=clampi(x_end,key.x*SIZE,(key.x+1)*SIZE)
+	if last_x<=first_x or z_end<=z_start:return Vector3i.ZERO
 	var y_stride:=MAX_Y-MIN_Y+3
-	var z_stride:=(SIZE+2)*y_stride
-	var x_origin:=key.x*SIZE-1
+	var z_stride:=(last_x-first_x+2)*y_stride
+	var x_origin:=first_x-1
 	var z_origin:=z_start-1
 	var values:=PackedByteArray()
 	values.resize((z_end-z_start+2)*z_stride)
 	values.fill(255)
 	for z in range(z_start,z_end):
-		for x in range(key.x*SIZE,(key.x+1)*SIZE):
+		for x in range(first_x,last_x):
 			for y in range(MIN_Y,MAX_Y+1):
 				var p := Vector3i(x,y,z)
 				var idx:=(z-z_origin)*z_stride+(x-x_origin)*y_stride+y-MIN_Y+1
@@ -3792,6 +3799,7 @@ func build_water_sector(key: Vector2i) -> void:
 			add_child(water_node)
 			water_meshes[key]=water_node
 		water_node.mesh=wt.commit()
+		water_node.visible=sector_visible_locally(key)
 	elif water_meshes.has(key):
 		water_meshes[key].mesh=null
 	build_grass_tuft_sector(key)
@@ -3820,6 +3828,86 @@ func unload_sector(key: Vector2i) -> void:
 		dynamic_camps.erase(key)
 		camp_centers.erase(key)
 
+# Visibility is presentation only. Keep the authoritative `chunks` dictionary,
+# all StaticBody collision shapes, generated terrain and simulation radius intact.
+func sector_distance_from(key:Vector2i,center:Vector2i)->int:
+	return maxi(absi(key.x-center.x),absi(key.y-center.y))
+
+func sector_visible_locally(key:Vector2i)->bool:
+	return view_distance_radius==STREAM_RADIUS or stream_center.x==999999 or sector_distance_from(key,stream_center)<=view_distance_radius
+
+func visible_sector_count()->int:
+	var count:=0
+	for key:Vector2i in chunks:
+		if is_instance_valid(chunks[key]) and chunks[key].visible:count+=1
+	return count
+
+func refresh_local_sector_visibility()->void:
+	for key:Vector2i in chunks:
+		if is_instance_valid(chunks[key]):chunks[key].visible=sector_visible_locally(key)
+	for key:Vector2i in water_meshes:
+		if is_instance_valid(water_meshes[key]):water_meshes[key].visible=sector_visible_locally(key)
+
+func apply_local_view_distance()->void:
+	refresh_local_sector_visibility()
+	# Shorter fog hides the edge of the visible square; the camera far plane
+	# also clips decor/animals/players that are independent nodes. No visibility
+	# field of a creature is changed, since gameplay uses those fields.
+	if is_instance_valid(camera):camera.far=[18.0,36.0,96.0][view_distance_radius-1]
+	if is_instance_valid(day_environment):
+		day_environment.fog_depth_begin=[8.0,20.0,36.0][view_distance_radius-1]
+		day_environment.fog_depth_end=[14.0,30.0,48.0][view_distance_radius-1]
+	if is_instance_valid(view_distance_choice):
+		for i in range(view_distance_choice.item_count):
+			if view_distance_choice.get_item_id(i)==view_distance_radius:view_distance_choice.select(i);break
+
+func set_local_view_distance(radius:int,persist:bool=true)->bool:
+	if not GRAPHICS_PREFS.valid(radius):return false
+	if persist and not GRAPHICS_PREFS.save_radius(radius):
+		hit_text="Não foi possível salvar a distância neste computador."
+		apply_local_view_distance();hud_update();return false
+	view_distance_radius=radius
+	apply_local_view_distance()
+	return true
+
+func make_view_distance_option(parent:Container)->void:
+	var row:=HBoxContainer.new()
+	row.add_theme_constant_override("separation",10)
+	var label:=Label.new();label.text="Distância de visão";MENU_STYLE.label(label);row.add_child(label)
+	view_distance_choice=OptionButton.new()
+	view_distance_choice.name="LocalViewDistance"
+	view_distance_choice.custom_minimum_size.y=40
+	view_distance_choice.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	view_distance_choice.add_theme_font_size_override("font_size",18)
+	view_distance_choice.fit_to_longest_item=false
+	view_distance_choice.add_item("Normal · 7×7 (até 49)",3)
+	view_distance_choice.add_item("Leve · 5×5 (até 25)",2)
+	view_distance_choice.add_item("Muito leve · 3×3 (até 9)",1)
+	view_distance_choice.tooltip_text="Setores visíveis e orçamento de carregamento só neste PC. O mundo, colisão e raio de simulação continuam completos."
+	view_distance_choice.item_selected.connect(func(index:int):set_local_view_distance(view_distance_choice.get_item_id(index)))
+	row.add_child(view_distance_choice);parent.add_child(row)
+	apply_local_view_distance()
+
+func valid_stream_key(key:Vector2i)->bool:
+	return key.x*SIZE>=MIN_X and key.x*SIZE<MAX_X and key.y*SIZE>=MIN_Z and key.y*SIZE<MAX_Z
+
+# Light modes spread outer-sector building over smaller slices. If the player
+# approaches an as-yet-unbuilt sector, finish only that collision sector and
+# keep this physics step horizontal at the current safe position.
+func protect_local_stream_motion(dt:float)->bool:
+	if view_distance_radius==STREAM_RADIUS or terrain_generation==0 or not is_instance_valid(player):return false
+	var horizontal:=Vector3(player.velocity.x,0,player.velocity.z)
+	if horizontal.length_squared()<.00001:return false
+	var delta:=horizontal*dt+horizontal.normalized()*.35
+	for offset:Vector3 in [Vector3(delta.x,0,0),Vector3(0,0,delta.z),delta]:
+		var target:=player.position+offset
+		var key:=sector_at(Vector3i(floori(target.x),0,floori(target.z)))
+		if valid_stream_key(key) and not chunks.has(key):
+			build_sector(key)
+			player.velocity.x=0;player.velocity.z=0
+			return true
+	return false
+
 func refresh_stream(center: Vector2i) -> void:
 	if terrain_generation==0 or center==stream_center: return
 	stream_center=center
@@ -3839,6 +3927,7 @@ func refresh_stream(center: Vector2i) -> void:
 			stream_job.clear()
 			unload_sector(key)
 		else: stream_queue.erase(key)
+	refresh_local_sector_visibility()
 
 func ensure_near(pos: Vector3) -> void:
 	if terrain_generation==0: return
@@ -3861,6 +3950,12 @@ func stream_step(_dt: float) -> void:
 func _perf_stream_step(_dt: float) -> void:
 	var center := sector_at(Vector3i(floori(player.position.x),0,floori(player.position.z)))
 	refresh_stream(center)
+	if view_distance_radius<STREAM_RADIUS and not stream_job.is_empty() and not stream_queue.is_empty():
+		var active_key:Vector2i=stream_job["key"]
+		if sector_distance_from(active_key,center)>1 and sector_distance_from(stream_queue[0],center)<=1:
+			stream_job.clear()
+			if not chunks.has(active_key) and not stream_queue.has(active_key):stream_queue.append(active_key)
+			stream_queue.sort_custom(func(a:Vector2i,b:Vector2i):return a.distance_squared_to(center)<b.distance_squared_to(center))
 	if stream_job.is_empty():
 		if stream_queue.is_empty(): return
 		var key: Vector2i=stream_queue.pop_front()
@@ -3872,24 +3967,34 @@ func _perf_stream_step(_dt: float) -> void:
 		glass.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var torch:=SurfaceTool.new()
 		torch.begin(Mesh.PRIMITIVE_TRIANGLES)
-		stream_job={"key":key,"tool":tool,"glass":glass,"torch":torch,"row":key.y*SIZE,"faces":Vector3i.ZERO,"usec":0}
+		stream_job={"key":key,"tool":tool,"glass":glass,"torch":torch,"row":key.y*SIZE,"col":key.x*SIZE,"faces":Vector3i.ZERO,"usec":0}
 	var key: Vector2i=stream_job["key"]
 	var tool: SurfaceTool=stream_job["tool"]
 	var row: int=stream_job["row"]
-	# Adapt the row count to the previous slice to avoid expensive two-row frames.
-	var row_count:=1 if stream_slice_ms>4.0 else 2
+	# Default keeps the old adaptive row budget. Light uses one row; very light
+	# splits only outer rings into half rows, preserving order and exact geometry.
+	# Cells of the immediate collision ring are never given the smaller budget.
+	var col:int=int(stream_job.get("col",key.x*SIZE))
+	var last_col:=(key.x+1)*SIZE
+	var row_count:=1 if view_distance_radius<STREAM_RADIUS or stream_slice_ms>4.0 else 2
+	var half_row:=view_distance_radius==1 and sector_distance_from(key,center)>1
+	var end_col:=mini(col+SIZE/2,last_col) if half_row else last_col
+	if col!=key.x*SIZE or end_col<last_col:row_count=1
 	var end_row:=mini(row+row_count,(key.y+1)*SIZE)
 	var start:=Time.get_ticks_usec()
 	var glass:SurfaceTool=stream_job["glass"]
 	var torch:SurfaceTool=stream_job["torch"]
-	var faces:=append_sector_rows(key,tool,glass,torch,row,end_row)
+	var faces:=append_sector_rows(key,tool,glass,torch,row,end_row,col,end_col)
 	var elapsed:=Time.get_ticks_usec()-start
 	stream_slice_ms=float(elapsed)/1000.0
 	if performance_logger.enabled:performance_logger.record_work("stream_slice",elapsed)
-	stream_job["row"]=end_row
+	if end_col==last_col:
+		stream_job["row"]=end_row
+		stream_job["col"]=key.x*SIZE
+	else:stream_job["col"]=end_col
 	stream_job["faces"]=Vector3i(stream_job["faces"])+faces
 	stream_job["usec"]=int(stream_job["usec"])+elapsed
-	if end_row==(key.y+1)*SIZE:
+	if int(stream_job["row"])==(key.y+1)*SIZE:
 		finish_sector(key,tool,glass,torch,Vector3i(stream_job["faces"]),int(stream_job["usec"]))
 		stream_job.clear()
 
@@ -5177,10 +5282,10 @@ func make_menu(canvas: CanvasLayer) -> void:
 	pause_panel.offset_bottom=260
 	MENU_STYLE.panel(pause_panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation",10)
+	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.99"
+	title.text="Reino Goblin 0.1.100"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5199,6 +5304,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 		active_lan_rename_button=menu_button(active_lan_name_row,"Salvar nome","save",rename_active_lan_world)
 		active_lan_title_field.text_submitted.connect(func(_value:String):rename_active_lan_world())
 		active_lan_name_row.hide()
+	make_view_distance_option(box)
 	var grid:=GridContainer.new()
 	grid.columns=2
 	grid.add_theme_constant_override("h_separation",10)
@@ -5217,7 +5323,13 @@ func make_menu(canvas: CanvasLayer) -> void:
 	menu_button(grid,"Atualizações","gear",func():updater.call("check_updates"))
 	menu_button(grid,"Salvar e sair","exit",_save_and_quit)
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
+	performance_logger.ensure_identity()
 	_update_performance_button()
+	menu_button(grid,"Arquivos de diagnóstico","gear",_open_performance_folder)
+	# Keep the expanded pause menu legible within the existing desktop height.
+	grid.add_theme_constant_override("v_separation",6)
+	for child:Node in grid.get_children():
+		if child is Button:child.custom_minimum_size.y=46
 	if not lan_mode:
 		var name_row:=HBoxContainer.new()
 		var name_label:=Label.new()
@@ -9967,6 +10079,7 @@ func _notification(what: int) -> void:
 		else: call_deferred("_save_and_quit")
 
 func _ready() -> void:
+	view_distance_radius=GRAPHICS_PREFS.load_radius()
 	var lan_args:=OS.get_cmdline_user_args()
 	var switched_world:=get_tree().root.has_meta(BOOT_ARGS_META)
 	if switched_world:
@@ -10002,7 +10115,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.99"
+	get_window().title = "Reino Goblin 0.1.100"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -10079,9 +10192,16 @@ void fragment() {
 	if not pending_guest:
 		var initial_sector:=sector_at(Vector3i(floori(saved_player_position.x),0,floori(saved_player_position.z))) if saved_player_position.is_finite() else Vector2i.ZERO
 		refresh_stream(initial_sector)
-		while not stream_queue.is_empty():
-			var key: Vector2i=stream_queue.pop_front()
-			build_sector(key)
+		if view_distance_radius==STREAM_RADIUS or lan_mode:
+			# A LAN host must keep the original authority-ready startup path.
+			while not stream_queue.is_empty():
+				var key: Vector2i=stream_queue.pop_front()
+				build_sector(key)
+		else:
+			# Lower presets finish the collision neighborhood before control, then
+			# stream all the same outer simulation sectors with the local budget.
+			for key:Vector2i in stream_queue.duplicate():
+				if sector_distance_from(key,initial_sector)<=1:build_sector(key)
 	player=CharacterBody3D.new()
 	player.name="Player"
 	var collision := CollisionShape3D.new()
@@ -10097,6 +10217,7 @@ void fragment() {
 	camera.far=96.0
 	player.add_child(camera)
 	add_child(player)
+	apply_local_view_distance()
 	prepare_mining_feedback()
 	if pending_guest:
 		# No provisional geometry, physics or spawn from the wrong cave map.
@@ -11772,7 +11893,8 @@ func _perf__physics_process(dt: float) -> void:
 	var previous_y := previous_pos.y
 	# Keep crouched ledge anchoring, swim controls, and combat knockback
 	# separate from ordinary grounded step assistance.
-	move_player_with_step(dt,grounded and not jumping and not swimming and not cautious and player_knockback_timer<=0.0 and not player_on_ladder() and move.length_squared()>.001 and lan_contact_velocity.length_squared()<.01)
+	var collision_loading:=protect_local_stream_motion(dt)
+	move_player_with_step(dt,not collision_loading and grounded and not jumping and not swimming and not cautious and player_knockback_timer<=0.0 and not player_on_ladder() and move.length_squared()>.001 and lan_contact_velocity.length_squared()<.01)
 	if cautious:
 		var anchor_y:=float(floori(previous_y-.08))+1.015
 		if absf(anchor_y-previous_y)>.35: anchor_y=previous_y
@@ -12772,7 +12894,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.99 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.100 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -12824,8 +12946,20 @@ func performance_diagnostics()->RefCounted:
 
 func _update_performance_button()->void:
 	if not is_instance_valid(performance_button):return
-	performance_button.text="Diagnóstico: ligado" if performance_logger.enabled else "Diagnóstico: desligado"
-	performance_button.tooltip_text="Registra FPS e travadas a cada segundo, só neste computador. CSV: "+ProjectSettings.globalize_path(PERF_LOGGER.LOG_PATH)
+	performance_button.text=("Diagnóstico: ligado" if performance_logger.enabled else "Diagnóstico: desligado")+" • "+performance_logger.identity_display()
+	performance_button.tooltip_text="Registra FPS e travadas a cada segundo, só neste computador. Nenhum envio automático.\n"+performance_logger.location_text()
+
+func _open_performance_folder()->void:
+	# Only an explicit local button click opens the data folder or copies text.
+	performance_logger.ensure_identity()
+	var location:String=performance_logger.location_text()
+	if DisplayServer.get_name()=="headless":
+		hit_text=location
+		return
+	DisplayServer.clipboard_set(location)
+	var opened:=OS.shell_open(ProjectSettings.globalize_path("user://"))
+	hit_text="ID e caminho dos CSVs copiados. Pasta de diagnóstico aberta." if opened==OK else "ID e caminho dos CSVs copiados. Abra a pasta pelo endereço."
+	_update_performance_button()
 
 func _toggle_performance_log()->void:
 	if performance_logger.enabled:
@@ -12836,7 +12970,7 @@ func _toggle_performance_log()->void:
 	elif performance_logger.start():
 		get_tree().root.set_meta("reino_perf_enabled",true)
 		hit_text="Diagnóstico ligado. Jogue normalmente."
-	else:hit_text="Não foi possível abrir o CSV de diagnóstico."
+	else:hit_text="Não foi possível abrir o CSV ou gravar o ID de diagnóstico."
 	_update_performance_button()
 
 func _performance_mode()->String:
