@@ -115,9 +115,25 @@ func peer(hosting:bool)->Node:
 func close_peer(session:Node)->void:
 	session.set_process(false)
 	if is_instance_valid(session.discovery):session.discovery.stop_advertising()
-	session.multiplayer.multiplayer_peer.close()
+	# Transport shutdown is idempotent, but gameplay assertions below must
+	# prove both peers were connected before teardown.
+	var transport:MultiplayerPeer=session.multiplayer.multiplayer_peer
+	if is_instance_valid(transport):transport.close()
 	session.game.queue_free()
 	await process_frame
+# Simulate accelerated decay in bounded frames. A tight loop of hundreds
+# of terrain rebuilds prevented ENet heartbeats on slow CI machines.
+func decay_steps(host:Node,guest:Node,count_steps:int)->bool:
+	for i in range(count_steps):
+		host._advance_leaf_decay(1.31)
+		if OS.get_environment("ADJ_TREE_STRESS")=="1":OS.delay_msec(50)
+		await process_frame
+		if host.multiplayer.multiplayer_peer==null or guest.multiplayer.multiplayer_peer==null or guest.disconnection_seen or not guest.ready_for_play:return false
+	return true
+
+func peers_live(host:Node,guest:Node)->bool:
+	return host.ready_for_play and guest.ready_for_play and not guest.disconnection_seen and host.multiplayer.multiplayer_peer!=null and guest.multiplayer.multiplayer_peer!=null
+
 func wait_for(test:Callable,seconds:=15.0)->bool:
 	for i in range(ceili(seconds*10)):
 		if test.call():return true
@@ -136,7 +152,7 @@ func run()->void:
 	if not check(host._stock_add(id,9,8),"guest eight seeds"):return
 	host._send_stock(id)
 	guest.game.player.position=Vector3(4.5,15,5.5)
-	await create_timer(.4).timeout
+	if not check(await wait_for(func():return host.positions.get(id,Vector3.INF).distance_to(guest.game.player.position)<.15 and guest.game.stock(9)==8),"host received actual guest pose and guest sees seed stock"):return
 	guest.request_sapling(true,INVALID)
 	await create_timer(.25).timeout
 	if not check(not host.game.plantings.has(INVALID) and guest.game.stock(9)==8,"host rejects solid wall, stock intact"):return
@@ -147,7 +163,7 @@ func run()->void:
 	if not check(guest.game.stock(9)==4,"guest seeds debited once per tree"):return
 	guest.game.player.position=guest.game.safe_spawn()
 	host.game.player.position=host.game.safe_spawn()
-	await create_timer(.4).timeout
+	if not check(await wait_for(func():return host.positions.get(id,Vector3.INF).distance_to(guest.game.player.position)<.15),"host received safe growth position"):return
 	host._advance_saplings(26.0)
 	host._advance_saplings(1.0)
 	if not check(await wait_for(func():return host.game.plantings.is_empty() and guest.game.plantings.is_empty() and host.game.planted_canopies.size()==4 and guest.game.planted_canopies.size()==4),"host grows and syncs four touching trees"):return
@@ -155,6 +171,7 @@ func run()->void:
 	var shared:=shared_leaf(host.game)
 	if not check(shared.y!=-999 and host.save_now(),"shared leaf and saved tree geometry"):return
 	var before:=fingerprint(host.game)
+	if not check(peers_live(host,guest),"live peers before saved-world reconnect"):return
 	await close_peer(guest);await close_peer(host);await create_timer(.2).timeout
 	host=peer(true);guest=peer(false)
 	if not check(host!=null and guest!=null and await wait_for(func():return guest.ready_for_play),"real LAN reopen"):return
@@ -164,7 +181,7 @@ func run()->void:
 	for stem:Vector3i in host.game.tree_records[origin]["trunks"]:
 		host._apply_block(stem,0,0,0,0)
 		host._commit_block.rpc_id(id,stem,0,0,0,0)
-	for i in range(150):host._advance_leaf_decay(1.31)
+	if not check(await decay_steps(host,guest,150),"heartbeat stays live during partial accelerated decay"):return
 	await create_timer(.3).timeout
 	if not check(host.game.block_at(shared)==host.game.LEAVES and guest.game.block_at(shared)==guest.game.LEAVES,"LAN shared leaf survives first tree cut"):return
 	for i in range(1,4):
@@ -173,9 +190,10 @@ func run()->void:
 			if not check(host.game.block_at(stem)==host.game.WOOD and guest.game.block_at(stem)==guest.game.WOOD,"LAN neighbour trunk intact"):return
 			host._apply_block(stem,0,0,0,0)
 			host._commit_block.rpc_id(id,stem,0,0,0,0)
-	for i in range(300):host._advance_leaf_decay(1.31)
+	if not check(await decay_steps(host,guest,300),"heartbeat stays live during full accelerated decay"):return
 	if not check(await wait_for(func():return host.game.block_at(shared)==host.game.AIR and guest.game.block_at(shared)==guest.game.AIR),"LAN final unsupported shared leaf decays"):return
 	if not check(host.game.block_at(CLIPPED)==host.game.PLANKS and guest.game.block_at(CLIPPED)==guest.game.PLANKS,"LAN placed block never overwritten"):return
+	if not check(peers_live(host,guest),"live peers verified before final teardown"):return
 	await close_peer(guest);await close_peer(host)
 	print("ADJACENT TREE LAN OK")
 	quit(0)
