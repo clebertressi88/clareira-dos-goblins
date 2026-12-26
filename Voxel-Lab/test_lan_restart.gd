@@ -193,8 +193,13 @@ func run() -> void:
 				lan._apply_block(soil,75,0,0,0)
 				for peer:int in lan.participants:
 					if peer!=1:lan._commit_block.rpc_id(peer,soil,75,0,0,0)
+			# Headless Godot timers can advance faster than wall-clock time. The
+			# real server uses monotonic milliseconds for its 80ms action limit.
+			while Time.get_ticks_msec()-int(lan.last_actions.get(1,-1000))<80:
+				await process_frame
 			lan.call("request_crop",true,wheat_cell,58)
-			await create_timer(.2).timeout
+			while Time.get_ticks_msec()-int(lan.last_actions.get(1,-1000))<80:
+				await process_frame
 			lan.call("request_crop",true,potato_cell,60)
 			if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60:
 				fail("two crops in actual host")
