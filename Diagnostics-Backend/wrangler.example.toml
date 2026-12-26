@@ -1,0 +1,16 @@
+# Deliberately not deployable as-is. Replace only after plan approval,
+# with the new game's dedicated D1 ID (never reuse Pix or restaurants).
+name = "reino-goblin-diagnostics"
+main = "worker.mjs"
+compatibility_date = "2026-12-25"
+workers_dev = true
+preview_urls = false
+[observability]
+enabled = false
+[[d1_databases]]
+binding = "DIAGNOSTICS_DB"
+database_name = "reino-goblin-diagnostics"
+database_id = "REPLACE_WITH_DEDICATED_DATABASE_ID"
+[triggers]
+crons = ["15 3 * * *"]
+# DIAGNOSTICS_SIGNING_KEY is a secret, never a [vars] value.
