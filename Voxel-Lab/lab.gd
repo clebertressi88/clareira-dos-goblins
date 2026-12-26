@@ -2788,11 +2788,48 @@ var creative_mode:=false
 var creative_flying:=false
 var creative_last_space:=-10000
 var creative_kind:=STONE
+var creative_selected:=1
+var creative_slots:Array[int]=[STONE,AIR,AIR,AIR,AIR,AIR]
 var creative_palette:PanelContainer
+var creative_grid:GridContainer
+var creative_scroll:ScrollContainer
+var creative_status:Label
+var creative_buttons:Dictionary={}
 var creative_anchor:=Vector3.INF
 
 func creative_blocks()->Array:
 	return [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]+SPECIES.EXTRA_FULL_BLOCKS
+
+func creative_catalog_items()->Array:
+	var items:Array=[]
+	for kind:int in inventory_kinds()+creative_blocks():
+		if kind>0 and not items.has(kind):items.append(kind)
+	return items
+
+func creative_item_description(kind:int)->String:
+	if kind==AIR:return "Mão vazia"
+	return item_name(kind)+(" • colocação livre" if kind in creative_blocks() else " • somente catálogo; uso especial ainda não liberado no criativo")
+
+func creative_select_slot(slot:int)->void:
+	if not creative_mode or slot<1 or slot>6:return
+	creative_selected=slot
+	creative_kind=creative_slots[slot-1]
+	if is_instance_valid(creative_status):
+		creative_status.text="Espaço %d: %s" % [slot,creative_item_description(creative_kind)]
+		for kind:int in creative_buttons:
+			creative_buttons[kind].set_pressed_no_signal(kind==creative_kind)
+	hud_update()
+
+func creative_assign_item(kind:int,slot:int=0)->bool:
+	if not creative_mode or kind not in creative_catalog_items()+[AIR]:return false
+	var target:=creative_selected if slot==0 else slot
+	if target<1 or target>6:return false
+	creative_slots[target-1]=kind
+	creative_select_slot(target)
+	return true
+
+func creative_held_kind()->int:
+	return creative_kind if creative_mode else selected_material()
 
 func creative_landing(pos:Vector3,peer_id:int=0)->Vector3:
 	var p:=Vector3i(pos.floor())
@@ -2814,6 +2851,10 @@ func set_creative_mode(enabled:bool,landing:Vector3=Vector3.INF)->void:
 	if enabled:
 		creative_anchor=creative_landing(player.position)
 	creative_mode=enabled
+	if enabled:
+		creative_slots=[STONE,AIR,AIR,AIR,AIR,AIR]
+		creative_selected=1
+		creative_kind=STONE
 	creative_flying=false
 	creative_last_space=-10000
 	creative_palette_show(false)
@@ -2827,36 +2868,87 @@ func set_creative_mode(enabled:bool,landing:Vector3=Vector3.INF)->void:
 	hit_text="Modo Criativo: E abre catálogo, Espaço duas vezes voa." if enabled else "Modo Sobrevivência: inventário original preservado."
 	hud_update()
 
+func _creative_icon(kind:int)->Control:
+	var icon:Control=HOTBAR.new()
+	icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	icon.call("set_atlas",material.albedo_texture)
+	icon.call("set_creative_display",true)
+	icon.call("set_inventory_icon",kind,1 if kind!=AIR else 0)
+	return icon
+
+func _creative_catalog_drag(_pos:Vector2,kind:int,source:Control)->Variant:
+	if not creative_mode or not creative_palette.visible or kind not in creative_catalog_items():return null
+	var preview:=_creative_icon(kind)
+	preview.size=Vector2(76,76)
+	source.set_drag_preview(preview)
+	return {"creative_item":kind,"creative_source":0}
+
+func _creative_fit_palette()->void:
+	if not is_instance_valid(creative_palette):return
+	var view:=get_viewport().get_visible_rect().size
+	creative_grid.columns=clampi(floori((view.x-70.0)/82.0),4,10)
+	var rows:=clampi(floori((view.y-300.0)/80.0),2,5)
+	creative_scroll.custom_minimum_size=Vector2(creative_grid.columns*82+20,rows*80)
+	creative_palette.reset_size()
+	creative_palette.position=Vector2(maxf(0.0,(view.x-creative_palette.size.x)*.5),8)
+
 func creative_palette_show(open:bool)->void:
+	if open and not creative_mode:return
 	if not is_instance_valid(creative_palette):
 		if not open:return
 		creative_palette=PanelContainer.new()
 		creative_palette.name="CreativePalette"
 		hud.get_parent().add_child(creative_palette)
-		creative_palette.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 		var box:=VBoxContainer.new()
 		creative_palette.add_child(box)
 		var title:=Label.new()
-		title.text="CRIATIVO — escolha um bloco (sem usar a mochila)"
+		title.text="CRIATIVO • catálogo de itens"
+		title.add_theme_font_size_override("font_size",22)
 		box.add_child(title)
-		var grid:=GridContainer.new()
-		grid.columns=4
-		box.add_child(grid)
-		for kind:int in creative_blocks():
+		var hint:=Label.new()
+		hint.text="Clique para escolher · arraste à barra · 1–6: espaço · E: fechar"
+		hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(hint)
+		creative_status=Label.new()
+		creative_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(creative_status)
+		creative_scroll=ScrollContainer.new()
+		creative_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+		creative_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
+		box.add_child(creative_scroll)
+		creative_grid=GridContainer.new()
+		creative_grid.columns=8
+		creative_grid.add_theme_constant_override("h_separation",2)
+		creative_grid.add_theme_constant_override("v_separation",2)
+		creative_scroll.add_child(creative_grid)
+		for kind:int in creative_catalog_items():
 			var button:=Button.new()
-			button.text=item_name(kind)
-			button.custom_minimum_size=Vector2(100,30)
-			button.pressed.connect(func():creative_kind=kind;creative_palette_show(false);hud_update())
-			grid.add_child(button)
+			button.custom_minimum_size=Vector2(80,78)
+			button.toggle_mode=true
+			button.focus_mode=Control.FOCUS_NONE
+			button.set_meta("creative_kind",kind)
+			button.tooltip_text=creative_item_description(kind)
+			button.accessibility_name=item_name(kind)
+			button.pressed.connect(func():creative_assign_item(kind))
+			button.set_drag_forwarding(_creative_catalog_drag.bind(kind,button),Callable(),Callable())
+			creative_grid.add_child(button)
+			var icon:=_creative_icon(kind)
+			button.add_child(icon)
+			icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			creative_buttons[kind]=button
 		var close:=Button.new()
-		close.text="Fechar"
+		close.text="Voltar ao jogo (E)"
 		close.pressed.connect(func():creative_palette_show(false))
 		box.add_child(close)
+		get_viewport().size_changed.connect(_creative_fit_palette)
 	creative_palette.visible=open
+	if is_instance_valid(hotbar):hotbar.mouse_filter=Control.MOUSE_FILTER_STOP if open else Control.MOUSE_FILTER_IGNORE
 	if open:
 		cancel_mining()
 		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
-		creative_palette.position=(get_viewport().get_visible_rect().size-creative_palette.size)*.5
+		creative_select_slot(creative_selected)
+		_creative_fit_palette()
+		_creative_fit_palette.call_deferred()
 	elif not menu_open and not command_open and not inventory_open:
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
 
@@ -2878,6 +2970,10 @@ func creative_flight_velocity(direction:Vector3,ascending:bool,descending:bool)-
 	return Vector3(direction.x*7.0,6.0*(int(ascending)-int(descending)),direction.z*7.0)
 
 func creative_click(placing:bool)->void:
+	if placing and creative_kind not in creative_blocks():
+		hit_text=creative_item_description(creative_kind)
+		hud_update()
+		return
 	var eye:=camera.global_position
 	var ray:=PhysicsRayQueryParameters3D.create(eye,eye-camera.global_transform.basis.z*5.,1,[player.get_rid()])
 	var hit:=get_world_3d().direct_space_state.intersect_ray(ray)
@@ -9988,6 +10084,14 @@ func clear_hotbar_slot(slot: int) -> bool:
 	return true
 
 func _hotbar_drag(pos: Vector2) -> Variant:
+	if creative_mode and is_instance_valid(creative_palette) and creative_palette.visible:
+		var source:=hotbar_slot_at(pos)
+		if source<=0 or creative_slots[source-1]==AIR:return null
+		var kind:=creative_slots[source-1]
+		var preview:=_creative_icon(kind)
+		preview.size=Vector2(76,76)
+		hotbar.set_drag_preview(preview)
+		return {"creative_item":kind,"creative_source":source}
 	if not _hotbar_editable(): return null
 	var slot:=hotbar_slot_at(pos)
 	if slot<=0 or slot_items[slot-1]==AIR or slot_amounts[slot-1]<=0:return null
@@ -10029,6 +10133,12 @@ func _hotbar_clear_input(event: InputEvent) -> bool:
 	return true
 
 func _hotbar_accept_drop(pos: Vector2,data: Variant) -> bool:
+	if creative_mode and is_instance_valid(creative_palette) and creative_palette.visible:
+		if not data is Dictionary or not data.get("creative_item") is int:return false
+		var kind:int=data["creative_item"]
+		var source:int=int(data.get("creative_source",-1))
+		var target:=hotbar_slot_at(pos)
+		return target>0 and kind in creative_catalog_items() and (source==0 or (source in range(1,7) and source!=target and creative_slots[source-1]==kind))
 	if not _hotbar_editable() or not data is Dictionary or hotbar_slot_at(pos)<=0:return false
 	if active_storage_kind==CHEST and data.has("chest_expected"):return not _hotbar_chest_target(data,hotbar_slot_at(pos)).is_empty()
 	if _hotbar_return_accept(pos,data):return hotbar_slot_at(pos)!=int(data["hotbar_slot"])
@@ -10037,6 +10147,11 @@ func _hotbar_accept_drop(pos: Vector2,data: Variant) -> bool:
 func _hotbar_receive_drop(pos: Vector2,data: Variant) -> void:
 	if not _hotbar_accept_drop(pos,data):return
 	var slot:=hotbar_slot_at(pos)
+	if creative_mode and is_instance_valid(creative_palette) and creative_palette.visible:
+		var source:int=int(data.get("creative_source",0))
+		if source>0:creative_slots[source-1]=creative_slots[slot-1]
+		creative_assign_item(int(data["creative_item"]),slot)
+		return
 	if active_storage_kind==CHEST and data.has("chest_expected"):
 		var move:=_hotbar_chest_target(data,slot)
 		if not move.is_empty():_chest_hotbar_commit(move["cell"],move["index"],slot,false,move["chest"],move["hot"])
@@ -10463,10 +10578,21 @@ func _hotbar_shortcut_input(event: InputEvent) -> bool:
 
 func _input(event: InputEvent) -> void:
 	if front_menu_only:return
-	if is_instance_valid(creative_palette) and creative_palette.visible and event is InputEventKey and event.pressed and event.keycode in [KEY_E,KEY_ESCAPE]:
-		creative_palette_show(false)
-		get_viewport().set_input_as_handled()
-		return
+	if is_instance_valid(creative_palette) and creative_palette.visible:
+		if event is InputEventKey and event.pressed and event.keycode in [KEY_E,KEY_ESCAPE]:
+			creative_palette_show(false)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey and event.pressed and event.keycode>=KEY_1 and event.keycode<=KEY_6:
+			creative_select_slot(event.keycode-KEY_1+1)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT and is_instance_valid(hotbar):
+			var slot:=hotbar_slot_at(event.position-hotbar.get_global_rect().position)
+			if slot>0 and hotbar.get_global_rect().has_point(event.position):
+				creative_assign_item(AIR,slot)
+				get_viewport().set_input_as_handled()
+				return
 	if lan_disconnected:
 		if event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE: get_viewport().set_input_as_handled()
 		return
@@ -13527,8 +13653,8 @@ func advance_food_eating(dt:float)->float:
 
 func update_mining_view_pose(dt: float) -> void:
 	var bite:=advance_food_eating(dt)
-	var held: int=selected_material()
-	if stock(held)<=0: held=AIR
+	var held: int=creative_held_kind()
+	if not creative_mode and stock(held)<=0: held=AIR
 	# Even the LAST apple remains visible during the accepted bite.
 	if food_eat_kind!=AIR:held=food_eat_kind
 	if mining_view_kind!=held:
@@ -13999,7 +14125,10 @@ func pick_aimed_block() -> void:
 	var hit:=get_world_3d().direct_space_state.intersect_ray(q)
 	if hit.is_empty(): return
 	var point: Vector3=hit.position-hit.normal*.015
-	select_block_kind(structure_item(block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z)))))
+	var kind:=structure_item(block_at(Vector3i(floori(point.x),floori(point.y),floori(point.z))))
+	if creative_mode:
+		if kind in creative_catalog_items():creative_assign_item(kind)
+	else:select_block_kind(kind)
 
 func scroll_slot(slot: int, direction: int) -> int:
 	return posmod(slot-1+direction,6)+1
@@ -14179,11 +14308,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_Q:
+		if creative_mode:
+			creative_assign_item(AIR)
+			get_viewport().set_input_as_handled()
+			return
 		cancel_food_eating()
 		drop_selected()
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed:
+		if creative_mode and event.keycode>=KEY_1 and event.keycode<=KEY_6:
+			creative_select_slot(event.keycode-KEY_1+1)
+			get_viewport().set_input_as_handled()
+			return
 		match event.keycode:
 			KEY_1: selected=GRASS
 			KEY_2: selected=DIRT
@@ -14197,11 +14334,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			pick_aimed_block()
 			return
 		if event.button_index==MOUSE_BUTTON_WHEEL_UP:
-			selected=scroll_slot(selected,-1)
+			if creative_mode:creative_select_slot(scroll_slot(creative_selected,-1))
+			else:selected=scroll_slot(selected,-1)
 			hud_update()
 			return
 		if event.button_index==MOUSE_BUTTON_WHEEL_DOWN:
-			selected=scroll_slot(selected,1)
+			if creative_mode:creative_select_slot(scroll_slot(creative_selected,1))
+			else:selected=scroll_slot(selected,1)
 			hud_update()
 			return
 	if event is InputEventMouseMotion and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
@@ -14356,7 +14495,7 @@ func _perf_hud_update() -> void:
 	var depth := maxi(0,ground-layer)
 	hud.text="REINO GOBLIN • 0.1.114 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | F5: câmera | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
-	if creative_mode:hud.text+="\nCRIATIVO | Bloco: "+item_name(creative_kind)+" | "+("VOANDO" if creative_flying else "Espaço 2x: voar")+" | E: catálogo"
+	if creative_mode:hud.text+="\nCRIATIVO | "+creative_item_description(creative_kind)+" | "+("VOANDO" if creative_flying else "Espaço 2x: voar")+" | E: catálogo"
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
 		hud.text+="\nLAN: mundo persistente do host | construção, fabricação básica e cultivo | criaturas ainda desativadas."
@@ -14380,6 +14519,13 @@ func _perf_hud_update() -> void:
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % tool_remaining(ITEM_WOOD_SWORD)
 	if (selected_material() in NEW_TOOLS or selected_material() in BUCKET_ITEMS) and tool_remaining(selected_material())>0: hud.text+="\n%s: %d/%d" % [item_name(selected_material()),tool_remaining(selected_material()),tool_max(selected_material())]
 	if is_instance_valid(hotbar):
+		hotbar.call("set_creative_display",creative_mode)
+		if creative_mode:
+			var counts:=PackedInt32Array()
+			for kind:int in creative_slots:counts.append(1 if kind!=AIR else 0)
+			hotbar.call("refresh",creative_selected,counts,PackedInt32Array(creative_slots))
+			hotbar.call("set_durability",PackedFloat32Array([-1,-1,-1,-1,-1,-1]))
+			return
 		_reconcile_hotbar()
 		var slot_counts:=PackedInt32Array(slot_amounts)
 		if inventory_open and active_storage_kind==AIR:
