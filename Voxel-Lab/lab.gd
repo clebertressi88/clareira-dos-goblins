@@ -5293,7 +5293,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.101"
+	title.text="Reino Goblin 0.1.102"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -6910,7 +6910,7 @@ func make_storage_panel(root: Control) -> void:
 	storage_panel.grow_horizontal=Control.GROW_DIRECTION_BOTH
 	storage_panel.grow_vertical=Control.GROW_DIRECTION_BOTH
 	get_viewport().size_changed.connect(_fit_storage_panel)
-	storage_panel.resized.connect(_fit_storage_panel)
+	storage_panel.minimum_size_changed.connect(func():_fit_storage_panel.call_deferred())
 	var box:=VBoxContainer.new()
 	storage_panel.add_child(box)
 	storage_heading=Label.new()
@@ -7192,26 +7192,22 @@ func open_storage(cell: Vector3i,kind: int) -> void:
 	refresh_storage_panel()
 	_fit_storage_panel.call_deferred()
 
-func toggle_armor(kind: int) -> bool:
+func toggle_armor(kind:int,source_bag:int=-1,source_hot:int=0,expected_uses:int=-1)->bool:
 	if kind not in ALL_ARMOR_ITEMS:return false
+	var equip:=not worn_armor.has(kind)
 	if lan_mode:
-		if not is_instance_valid(lan):return false
-		lan.request_wolf_armor(kind,not worn_armor.has(kind))
+		if not is_instance_valid(lan) or not lan.ready_for_play:return false
+		lan.request_wolf_armor(kind,equip,source_bag,source_hot,expected_uses)
 		return true
-	var other:int=ARMOR_ITEMS[WOLF_ARMOR_ITEMS.find(kind)] if kind in WOLF_ARMOR_ITEMS else WOLF_ARMOR_ITEMS[ARMOR_ITEMS.find(kind)]
-	if worn_armor.has(other):return false
-	if worn_armor.has(kind):
-		if inventory_room(kind)<1:
-			hit_text="Inventário cheio!"
-			return false
-		grant_tool(kind,int(worn_armor[kind]))
-		worn_armor.erase(kind)
-		hit_text=item_name(kind)+" removido"
-	elif stock(kind)>0:
-		var items: Array=tool_durability[kind]
-		worn_armor[kind]=int(items.pop_front())
-		hit_text=item_name(kind)+" equipado"
-	else: return false
+	_reconcile_hotbar()
+	var result:=LAN_SESSION.STORE.armor_transaction(inventory_snapshot(),{"slots":slot_items,"amounts":slot_amounts,"bag_rows":backpack_slots},_equipment_snapshot(),EQUIP.as_rows(worn_armor),kind,equip,selected,source_bag,source_hot,expected_uses)
+	if result.is_empty():
+		hit_text="Sem espaço ou peça indisponível."
+		return false
+	for k:int in ALL_ARMOR_ITEMS:equipment_items(k).assign(result["tools"].get(k,[]))
+	_apply_hotbar_layout(result)
+	worn_armor=result["armor"]
+	hit_text=item_name(kind)+( " equipado" if equip else " removido")
 	hud_update()
 	return true
 
@@ -7227,14 +7223,95 @@ func armor_protection() -> int:
 			ITEM_BOOTS: rating+=5
 	return rating
 
+func _armor_placeholder(slot:int)->Texture2D:
+	# Distinct profiles in subdued high-contrast outline; no color-only cues.
+	var paths:Array[String]=["M14 28V20Q14 9 32 9Q50 9 50 20V28H42V39H22V28Z","M8 19L22 10H42L56 19L48 35L42 31V53H22V31L16 35Z","M18 10H46L49 54H34L32 31L30 54H15Z","M12 12H26V37L30 42V53H7V42L12 37ZM38 12H52V37L57 42V53H34V42L38 37Z"]
+	var image:=Image.new()
+	image.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><path d="'+paths[slot]+'" stroke="#a9b8b6" stroke-width="2.5" opacity=".62" fill="none" stroke-linejoin="round"/></svg>')
+	return ImageTexture.create_from_image(image)
+
+func _make_armor_column(parent:VBoxContainer)->void:
+	var title:=Label.new()
+	title.text="Armadura"
+	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	parent.add_child(title)
+	for i in range(4):
+		var button:=Button.new()
+		button.name="ArmorSlot"+str(i)
+		button.custom_minimum_size=Vector2(78,88)
+		button.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
+		button.pressed.connect(armor_button_pressed.bind(ARMOR_ITEMS[i]))
+		button.set_drag_forwarding(Callable(),_armor_accept.bind(i),_armor_drop.bind(i))
+		parent.add_child(button)
+		var icon:=HOTBAR.new()
+		icon.name="EquippedIcon"
+		button.add_child(icon)
+		icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		icon.offset_bottom=-12
+		icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		icon.call("set_atlas",material.albedo_texture)
+		var placeholder:=TextureRect.new()
+		placeholder.name="EmptySlotIcon"
+		placeholder.texture=_armor_placeholder(i)
+		placeholder.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+		placeholder.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		button.add_child(placeholder)
+		placeholder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		placeholder.offset_left=9;placeholder.offset_top=9;placeholder.offset_right=-9;placeholder.offset_bottom=-9
+		placeholder.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		var durability:=Label.new()
+		durability.name="Durability"
+		durability.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		durability.add_theme_font_size_override("font_size",12)
+		durability.add_theme_color_override("font_outline_color",Color.BLACK)
+		durability.add_theme_constant_override("outline_size",4)
+		button.add_child(durability)
+		durability.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		durability.offset_top=-15
+		durability.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		armor_buttons.append(button)
+
+func _armor_drag_source(data:Variant,slot:int)->Dictionary:
+	if not inventory_open or active_storage_kind!=AIR or not data is Dictionary:return {}
+	if lan_mode and (not is_instance_valid(lan) or not lan.ready_for_play or lan.hotbar_pending):return {}
+	var kind:=int(data.get("inventory_item",data.get("hotbar_kind",0)))
+	if EQUIP.slot(kind)!=slot or worn_armor.has(kind) or _craft_reserved(kind)>0:return {}
+	var cell:=int(data.get("bag_source",-1))
+	var hot:=int(data.get("hotbar_slot",0))
+	if cell>=0:
+		if hot!=0 or cell>=backpack_slots.size() or int(backpack_slots[cell][0])!=kind or int(backpack_slots[cell][1])!=1:return {}
+	elif hot>0:
+		if hot>slot_items.size() or int(slot_items[hot-1])!=kind or int(slot_amounts[hot-1])!=1:return {}
+	else:return {}
+	var index:=LAN_SESSION.STORE.armor_token_index(kind,slot_items,backpack_slots,hot-1,cell)
+	var uses:=equipment_items(kind)
+	if index<0 or index>=uses.size():return {}
+	var expected:=int(data.get("armor_drag_uses",-1))
+	if expected<1 or int(uses[index])!=expected:return {}
+	return {"kind":kind,"bag":cell,"hot":hot,"uses":expected}
+
+func _armor_accept(_pos:Vector2,data:Variant,slot:int)->bool:
+	return not _armor_drag_source(data,slot).is_empty()
+
+func _armor_drop(_pos:Vector2,data:Variant,slot:int)->void:
+	var source:=_armor_drag_source(data,slot)
+	if not source.is_empty() and toggle_armor(source["kind"],source["bag"],source["hot"],source["uses"]):refresh_inventory()
+
 func refresh_armor_buttons() -> void:
 	for i in range(armor_buttons.size()):
-		var kind: int=armor_slot_item(i)
+		var kind:int=armor_slot_item(i)
 		var remaining:=int(worn_armor.get(kind,0))
-		var label: String=["Gorro","Jaqueta","Calça","Botas"][i] if kind in WOLF_ARMOR_ITEMS else ["Capacete","Peitoral","Calças","Botas"][i]
-		armor_buttons[i].text=("%s: %d/%d · retirar" % [label,remaining,tool_max(kind)]) if remaining>0 else ("%s · equipar" % label)
-		armor_buttons[i].disabled=remaining<=0 and stock(kind)<=0
-		armor_buttons[i].tooltip_text=item_name(kind)+" · proteção contra ataques, não contra fome/queda/afogamento"
+		var label:String=["Cabeça","Tronco","Pernas","Pés"][i]
+		var button:=armor_buttons[i]
+		button.text=""
+		button.get_node("EquippedIcon").visible=remaining>0
+		button.get_node("EquippedIcon").call("set_inventory_icon",kind,1 if remaining>0 else 0)
+		button.get_node("EmptySlotIcon").visible=remaining<=0
+		button.get_node("Durability").text="%d/%d" % [remaining,tool_max(kind)] if remaining>0 else ""
+		button.tooltip_text=(label+" · "+item_name(kind)+" · %d/%d · clique para retirar" % [remaining,tool_max(kind)]) if remaining>0 else label+" · arraste uma peça ou clique para equipar"
+		button.accessibility_name=button.tooltip_text
+		# Keep the empty Control enabled so Godot can accept validated drops.
+		button.disabled=false
 
 func armor_slot_item(i:int)->int:
 	var wolf:int=WOLF_ARMOR_ITEMS[i]
@@ -7325,14 +7402,11 @@ func make_inventory(root: Control) -> void:
 	inventory_panel=PanelContainer.new()
 	root.add_child(inventory_panel)
 	inventory_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	inventory_panel.offset_left=-480
-	inventory_panel.offset_right=480
-	inventory_panel.offset_top=-285
-	inventory_panel.offset_bottom=285
+	inventory_panel.custom_minimum_size.x=940
 	inventory_panel.grow_horizontal=Control.GROW_DIRECTION_BOTH
 	inventory_panel.grow_vertical=Control.GROW_DIRECTION_BOTH
-	inventory_panel.resized.connect(_fit_inventory_panel)
-	get_viewport().size_changed.connect(_fit_inventory_panel)
+	inventory_panel.minimum_size_changed.connect(_queue_inventory_fit)
+	get_viewport().size_changed.connect(_queue_inventory_fit)
 	var box:=VBoxContainer.new()
 	inventory_panel.add_child(box)
 	var title:=Label.new()
@@ -7342,7 +7416,13 @@ Direito na hotbar: esvaziar atalho (sem jogar o item fora)"
 	var layout:=HBoxContainer.new()
 	layout.add_theme_constant_override("separation",18)
 	box.add_child(layout)
+	var equipment:=VBoxContainer.new()
+	equipment.name="EquipmentColumn"
+	equipment.add_theme_constant_override("separation",4)
+	layout.add_child(equipment)
+	_make_armor_column(equipment)
 	var left:=VBoxContainer.new()
+	left.name="BackpackColumn"
 	layout.add_child(left)
 	inventory_slot=OptionButton.new()
 	for i in range(1,7): inventory_slot.add_item("Espaço %d" % i,i)
@@ -7397,6 +7477,8 @@ Direito na hotbar: esvaziar atalho (sem jogar o item fora)"
 	inventory_next_page.pressed.connect(_inventory_change_page.bind(1))
 	pagination.add_child(inventory_next_page)
 	var right:=VBoxContainer.new()
+	right.name="CraftingColumn"
+	right.custom_minimum_size.x=320
 	right.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	layout.add_child(right)
 	craft_heading=Label.new()
@@ -7457,10 +7539,10 @@ Direito na hotbar: esvaziar atalho (sem jogar o item fora)"
 	craft_result_icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	craft_result_icon.call("set_atlas",material.albedo_texture)
 	recipe_book_panel=ScrollContainer.new()
-	recipe_book_panel.custom_minimum_size=Vector2(308,210)
+	recipe_book_panel.custom_minimum_size=Vector2(308,336)
 	recipe_book_panel.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	recipe_book_panel.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
-	right.add_child(recipe_book_panel)
+	layout.add_child(recipe_book_panel)
 	recipe_book_grid=GridContainer.new()
 	recipe_book_grid.columns=4
 	recipe_book_grid.add_theme_constant_override("h_separation",2)
@@ -7479,17 +7561,6 @@ Direito na hotbar: esvaziar atalho (sem jogar o item fora)"
 	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	hint.add_theme_font_size_override("font_size",13)
 	right.add_child(hint)
-	var gear_title:=Label.new()
-	gear_title.text="Armadura · clique para equipar ou retirar"
-	box.add_child(gear_title)
-	var gear_row:=HBoxContainer.new()
-	box.add_child(gear_row)
-	for kind: int in ARMOR_ITEMS:
-		var gear_button:=Button.new()
-		gear_button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-		gear_button.pressed.connect(armor_button_pressed.bind(kind))
-		gear_row.add_child(gear_button)
-		armor_buttons.append(gear_button)
 	refresh_armor_buttons()
 	var close:=Button.new()
 	close.text="Voltar (E)"
@@ -7506,14 +7577,25 @@ Direito na hotbar: esvaziar atalho (sem jogar o item fora)"
 	inventory_panel.hide()
 	_fit_inventory_panel.call_deferred()
 
+var inventory_fit_queued:=false
+
+func _queue_inventory_fit()->void:
+	if inventory_fit_queued:return
+	inventory_fit_queued=true
+	_fit_inventory_panel.call_deferred()
+
 func _fit_inventory_panel() -> void:
-	if not is_inside_tree() or not is_instance_valid(inventory_panel): return
+	inventory_fit_queued=false
+	if not is_inside_tree() or not is_instance_valid(inventory_panel) or not inventory_panel.visible: return
 	var viewport_size:=get_viewport().get_visible_rect().size
 	# The six-slot hotbar is a drag target while inventory is open; never
 	# let the larger panel overlap it. Center the panel in the upper region.
 	var reserved_bottom:=164.0
 	var available:=Vector2(maxf(1.0,viewport_size.x-20.0),maxf(1.0,viewport_size.y-reserved_bottom-20.0))
-	var extent:=inventory_panel.size
+	# Container minimum changes when the book opens/closes, grid changes,
+	# or wrapping labels finish layout. Shrink to actual contents each time.
+	var extent:=inventory_panel.get_combined_minimum_size()
+	if not inventory_panel.size.is_equal_approx(extent):inventory_panel.size=extent
 	inventory_panel.pivot_offset=extent*.5
 	var scale_factor:=clampf(minf(available.x/maxf(1.0,extent.x),available.y/maxf(1.0,extent.y)),.05,1.0)
 	inventory_panel.scale=Vector2.ONE*scale_factor
@@ -7551,7 +7633,8 @@ func _set_recipe_book(open: bool) -> void:
 	recipe_book_button.set_pressed_no_signal(open)
 	recipe_book_panel.visible=open
 	if is_instance_valid(recipe_filter_button): recipe_filter_button.disabled=not open
-	recipe_crafting_row.visible=not open
+	recipe_crafting_row.show()
+	_queue_inventory_fit()
 	if open:
 		recipe_book_panel.scroll_vertical=0
 		_refresh_recipe_book_availability()
@@ -7742,7 +7825,10 @@ func _select_book_recipe(index: int) -> void:
 	var entry:Array=recipe_patterns[index-1]
 	if entry[1].size()!=craft_cells.size(): return
 	var status:=_recipe_book_status(entry)
-	_set_recipe_book(false)
+	# The book is a separate column: leave it open while showing the
+	# selected recipe in the adjacent real crafting grid.
+	_reset_craft_gesture()
+	recipe_book_detail_index=0
 	if bool(status["ready"]):
 		_pick_recipe(index)
 		return
@@ -7976,7 +8062,7 @@ func _reset_craft_gesture() -> void:
 	if changed and is_instance_valid(craft_result_icon) and craft_icons.size()==craft_cells.size(): refresh_craft_grid()
 
 func _craft_gesture_available() -> bool:
-	return inventory_open and is_instance_valid(inventory_panel) and inventory_panel.is_visible_in_tree() and (not is_instance_valid(recipe_book_panel) or not recipe_book_panel.visible) and active_storage_kind==AIR and (not lan_mode or (is_instance_valid(lan) and not bool(lan.get("craft_pending"))))
+	return inventory_open and is_instance_valid(inventory_panel) and inventory_panel.is_visible_in_tree() and active_storage_kind==AIR and (not lan_mode or (is_instance_valid(lan) and not bool(lan.get("craft_pending"))))
 
 func _craft_slot_at_screen(pos: Vector2) -> int:
 	if not is_instance_valid(craft_grid): return -1
@@ -8805,7 +8891,12 @@ func _inventory_drag(_at: Vector2,item: int,source: Control) -> Variant:
 	preview.call("set_inventory_icon",item,amount)
 	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	source.set_drag_preview(preview)
-	return {"inventory_item":item,"inventory_amount":amount,"inventory_offset":int(source.get_meta("inventory_stack_offset",0)),"bag_source":int(source.get_meta("bag_index",-1))}
+	var data:Dictionary={"inventory_item":item,"inventory_amount":amount,"inventory_offset":int(source.get_meta("inventory_stack_offset",0)),"bag_source":int(source.get_meta("bag_index",-1))}
+	if item in ALL_ARMOR_ITEMS and int(data["bag_source"])>=0:
+		var index:=LAN_SESSION.STORE.armor_token_index(item,slot_items,backpack_slots,-1,int(data["bag_source"]))
+		var uses:=equipment_items(item)
+		if index>=0 and index<uses.size():data["armor_drag_uses"]=int(uses[index])
+	return data
 
 func _bag_can_drop(_pos:Vector2,data:Variant,button:Button)->bool:
 	if not _hotbar_editable() or not data is Dictionary:return false
@@ -8906,7 +8997,12 @@ func _hotbar_drag(pos: Vector2) -> Variant:
 	preview.call("set_atlas",material.albedo_texture)
 	preview.call("set_inventory_icon",kind,slot_amounts[slot-1])
 	hotbar.set_drag_preview(preview)
-	return {"hotbar_slot":slot,"hotbar_kind":kind,"hotbar_amount":free,"inventory_item":kind,"inventory_amount":free,"furnace_item":kind,"chest_item":kind,"from_inventory":true,"cell":active_storage_cell,"amount":free,"offset":maxi(0,LAN_SESSION.STORE.hotbar_tool_index(slot_items,slot,kind)),"source":Vector3i(0,-999,0)}
+	var data:Dictionary={"hotbar_slot":slot,"hotbar_kind":kind,"hotbar_amount":free,"inventory_item":kind,"inventory_amount":free,"furnace_item":kind,"chest_item":kind,"from_inventory":true,"cell":active_storage_cell,"amount":free,"offset":maxi(0,LAN_SESSION.STORE.hotbar_tool_index(slot_items,slot,kind)),"source":Vector3i(0,-999,0)}
+	if kind in ALL_ARMOR_ITEMS:
+		var index:=LAN_SESSION.STORE.armor_token_index(kind,slot_items,backpack_slots,slot-1,-1)
+		var uses:=equipment_items(kind)
+		if index>=0 and index<uses.size():data["armor_drag_uses"]=int(uses[index])
+	return data
 
 func _hotbar_return_accept(_pos: Vector2,data: Variant) -> bool:
 	if not _hotbar_editable() or not data is Dictionary or not data.get("hotbar_slot") is int or not data.get("hotbar_kind") is int:return false
@@ -10126,7 +10222,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.101"
+	get_window().title = "Reino Goblin 0.1.102"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -12905,7 +13001,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.101 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.102 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

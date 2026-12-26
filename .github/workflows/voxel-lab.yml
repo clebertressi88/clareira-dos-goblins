@@ -300,6 +300,10 @@ jobs:
           if ($lanSwords -notmatch 'LAN SWORDS TEST errors=0') { throw 'Espadas LAN falharam.' }
           $ironArmor = Run-Godot '--headless --path Voxel-Lab --script res://test_iron_armor_lan.gd' (Join-Path $testRoot 'iron-armor')
           if ($ironArmor -notmatch 'IRON ARMOR ERRORS 0') { throw 'Armadura de ferro LAN, desgaste e persistencia falharam.' }
+          $inventoryLayout = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_layout_equipment.gd' (Join-Path $testRoot 'inventory-layout-equipment')
+          if ($inventoryLayout -notmatch 'INVENTORY LAYOUT ERRORS 0') { throw 'Layout, interacao de armadura e fonte exata falharam.' }
+          $saplingClock = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_sapling_clock.gd' (Join-Path $testRoot 'lan-sapling-clock')
+          if ($saplingClock -notmatch 'SAPLING CLOCK OK') { throw 'Relogio real de mudas LAN falhou.' }
           $villageRoofs = Run-Godot '--headless --path Voxel-Lab --script res://test_village_roofs.gd' (Join-Path $testRoot 'village-roofs')
           if ($villageRoofs -notmatch 'VILLAGE ROOF ERRORS 0') { throw 'Telhados naturais e variantes de vilas falharam.' }
           foreach ($terrain in @('v2','v3')) {
