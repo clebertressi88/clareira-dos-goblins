@@ -125,6 +125,7 @@ var armor_buttons: Array[Button]=[]
 var arrow_count:=0
 var bow_cooldown:=0.0
 var bow_projectiles: Array[Dictionary]=[]
+var lan_bow_visuals:Dictionary={}
 var arrow_drop_mesh: ArrayMesh
 var shot_mesh:=BoxMesh.new()
 var shot_material:=StandardMaterial3D.new()
@@ -5321,7 +5322,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.103"
+	title.text="Reino Goblin 0.1.104"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -7351,7 +7352,7 @@ func armor_button_pressed(kind: int) -> void:
 	if toggle_armor(armor_slot_item(ARMOR_ITEMS.find(kind))): refresh_inventory()
 
 func shield_is_held() -> bool:
-	return not lan_mode and not menu_open and not command_open and not inventory_open and selected_material()==ITEM_SHIELD and tool_remaining(ITEM_SHIELD)>0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	return not menu_open and not command_open and not inventory_open and selected_material()==ITEM_SHIELD and tool_remaining(ITEM_SHIELD)>0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and (not lan_mode or (not lan_disconnected and not lan_exit_pending and sleep_phase==0 and not lan_sleeping and not (is_instance_valid(sign_dialog) and sign_dialog.visible)))
 
 func combat_damage_amount(amount: int,attacker: Vector3,blocking: bool) -> int:
 	if amount<=0 or lan_mode: return maxi(0,amount)
@@ -7377,7 +7378,11 @@ func apply_combat_damage(amount: int,attacker: Vector3,reason: String) -> void:
 	apply_damage(combat_damage_amount(amount,attacker,shield_is_held()),reason)
 
 func launch_bow(origin: Vector3,direction: Vector3) -> bool:
-	if lan_mode or selected_material()!=ITEM_BOW or tool_remaining(ITEM_BOW)<=0 or bow_cooldown>0.0: return false
+	if lan_mode:
+		if selected_material()!=ITEM_BOW or tool_remaining(ITEM_BOW)<=0 or not is_instance_valid(lan):return false
+		if stock(ITEM_ARROW)<=0:hit_text="Sem flechas";return false
+		return bool(lan.request_bow_fire(player.rotation.y,look_pitch))
+	if selected_material()!=ITEM_BOW or tool_remaining(ITEM_BOW)<=0 or bow_cooldown>0.0: return false
 	if arrow_count<=0:
 		hit_text="Sem flechas"
 		return false
@@ -7391,12 +7396,67 @@ func launch_bow(origin: Vector3,direction: Vector3) -> bool:
 	node.global_position=origin+dir*.15
 	node.look_at(node.global_position+dir,Vector3.FORWARD if absf(dir.dot(Vector3.UP))>.95 else Vector3.UP)
 	bow_projectiles.append({"node":node,"dir":dir,"distance":0.0})
-	arrow_count-=1
+	change_stock(ITEM_ARROW,-1)
 	wear_tool(ITEM_BOW)
 	bow_cooldown=.75
 	hit_text="Flecha lançada"
 	hud_update()
 	return true
+
+# Only authority calls the physics trace. The guest visual projectile is
+# never a gameplay collider, never creates loot, and never resolves hits.
+func lan_bow_trace(start:Vector3,end:Vector3,exclude:Array[RID])->Dictionary:
+	var query:=PhysicsRayQueryParameters3D.create(start,end,3,exclude)
+	var ray:=get_world_3d().direct_space_state.intersect_ray(query)
+	var hit:Dictionary={}
+	if not ray.is_empty():
+		hit={"distance":start.distance_to(ray.position)}
+		if ray.collider==goblin:hit["mob"]=0
+		elif is_instance_valid(ray.collider) and ray.collider.has_meta("creature_id"):hit["mob"]=int(ray.collider.get_meta("creature_id"))
+	# Authority may not have collision meshes near a far-away guest. In
+	# those sectors conservatively stop at actual solid terrain, respecting
+	# deterministic trees/edits, so no arrow passes an unloaded wall.
+	var steps:=maxi(1,ceili(start.distance_to(end)*20.0))
+	for i in range(steps+1):
+		var point:=start.lerp(end,float(i)/steps)
+		var cell:=Vector3i(floori(point.x),floori(point.y),floori(point.z))
+		if chunks.has(sector_at(cell)):continue
+		ensure_dynamic_tree(sector_at(cell))
+		if solid_at(cell)!=AIR:
+			var distance:=start.distance_to(point)
+			if distance<float(hit.get("distance",INF)):hit={"distance":distance}
+			break
+	return hit
+
+func lan_bow_visual_spawn(id:int,pos:Vector3,dir:Vector3)->void:
+	if lan_bow_visuals.has(id) or lan_bow_visuals.size()>=8:return
+	var node:=MeshInstance3D.new()
+	node.mesh=shot_mesh
+	node.material_override=shot_material
+	node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	node.global_position=pos
+	node.look_at(pos+dir,Vector3.FORWARD if absf(dir.dot(Vector3.UP))>.95 else Vector3.UP)
+	lan_bow_visuals[id]={"node":node,"dir":dir,"distance":0.0}
+
+func lan_bow_visual_move(id:int,pos:Vector3)->void:
+	if lan_bow_visuals.has(id) and is_instance_valid(lan_bow_visuals[id]["node"]):
+		lan_bow_visuals[id]["node"].global_position=pos
+
+func lan_bow_visual_remove(id:int)->void:
+	if not lan_bow_visuals.has(id):return
+	var node:Node3D=lan_bow_visuals[id]["node"]
+	if is_instance_valid(node):node.queue_free()
+	lan_bow_visuals.erase(id)
+
+func advance_lan_bow_visuals(dt:float)->void:
+	if not is_instance_valid(lan) or lan.hosting:return
+	for id:int in lan_bow_visuals.keys():
+		var shot:Dictionary=lan_bow_visuals[id]
+		var length:=minf(16.0-float(shot["distance"]),dt*25.0)
+		if length<=.0001 or not is_instance_valid(shot["node"]):lan_bow_visual_remove(id);continue
+		shot["node"].global_position+=Vector3(shot["dir"])*length
+		shot["distance"]=float(shot["distance"])+length
 
 func resolve_bow_hit(body: Object) -> bool:
 	if not is_instance_valid(body): return false
@@ -7670,14 +7730,9 @@ func _set_recipe_book(open: bool) -> void:
 		if is_instance_valid(inventory_search): inventory_search.release_focus()
 
 # Exact output quantity for both LAN-supported and solo-only catalog entries.
-func _recipe_book_output(entry: Array) -> int:
-	var kind:int=entry[0]
+func _recipe_book_output(entry:Array)->int:
 	var result:=LAN_SESSION.craft_preview(entry[1])
-	if result.x==kind: return result.y
-	match kind:
-		ITEM_ARROW,WOOD_STAIRS: return 4
-		WOOD_LADDER: return 3
-	return 1
+	return result.y if result.x==int(entry[0]) else 0
 
 func _recipe_book_status(entry: Array) -> Dictionary:
 	var kind:int=entry[0]
@@ -8323,17 +8378,10 @@ func _clear_craft_slot(slot: int) -> void:
 	_craft_set_slot(slot,AIR,0)
 	refresh_craft_grid()
 
-func gear_pattern(kind: int) -> Array:
+func gear_pattern(kind:int)->Array:
 	if kind in WOLF_ARMOR_ITEMS:return WOLF.PATTERNS[kind].duplicate()
-	match kind:
-		ITEM_HELMET: return [ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,0,0]
-		ITEM_CHESTPLATE: return [ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT]
-		ITEM_LEGGINGS: return [ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT]
-		ITEM_BOOTS: return [ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_IRON_INGOT,0,0,0]
-		ITEM_SHIELD: return [PLANKS,ITEM_IRON_INGOT,PLANKS,PLANKS,PLANKS,PLANKS,0,PLANKS,0]
-		ITEM_BOW: return [0,ITEM_STICK,LEAVES,ITEM_STICK,0,LEAVES,0,ITEM_STICK,LEAVES]
-		ITEM_ARROW: return [0,STONE,0,0,ITEM_STICK,0,0,LEAVES,0]
-	return []
+	if kind in EQUIP.IRON:return EQUIP.IRON_PATTERNS[kind].duplicate()
+	return LAN_SESSION.STORE.RANGED_PATTERNS.get(kind,[]).duplicate()
 
 func gear_grid_result() -> Vector2i:
 	if not craft_at_bench or craft_cells.size()!=9: return Vector2i.ZERO
@@ -8356,106 +8404,10 @@ func craft_grid_result() -> Vector2i:
 	if craft_cursor_kind!=AIR: reserved[craft_cursor_kind]=int(reserved.get(craft_cursor_kind,0))+craft_cursor_count
 	for kind: int in reserved:
 		if int(reserved[kind])>stock(kind): return Vector2i.ZERO
-	if lan_mode:
-		if not is_instance_valid(lan) or bool(lan.get("craft_pending")): return Vector2i.ZERO
-		var seen: Dictionary={}
-		for item: int in craft_cells:
-			if item==0: continue
-			seen[item]=int(seen.get(item,0))+1
-			if stock(item)<int(seen[item]): return Vector2i.ZERO
-		return LAN_SESSION.craft_preview(craft_cells)
-	var counts: Dictionary={}
-	var filled:=0
-	for item: int in craft_cells:
-		if item==0: continue
-		counts[item]=int(counts.get(item,0))+1
-		filled+=1
-	for item: int in counts:
-		if stock(item)<int(counts[item]): return Vector2i.ZERO
-	# Cooking recipes reuse the same canonical validation as LAN authority.
-	var cooking:=LAN_SESSION.cooking_preview(craft_cells)
-	if cooking.x!=AIR:return cooking
-	# The simple recipes also fit anywhere on a workbench.
-	var columns:=3 if craft_at_bench else 2
-	if filled==1 and int(counts.get(WOOD,0))==1: return Vector2i(PLANKS,4)
-	if filled==1 and int(counts.get(STONE,0))==1: return Vector2i(SAND,2)
-	if craft_at_bench and filled==9 and int(counts.get(ITEM_WHEAT,0))==9: return Vector2i(HAY_BLOCK,1)
-	if craft_at_bench and filled==3 and int(counts.get(ITEM_WHEAT,0))==3:
-		for row in range(3):
-			if craft_cells.slice(row*3,row*3+3)==[ITEM_WHEAT,ITEM_WHEAT,ITEM_WHEAT]: return Vector2i(ITEM_BREAD,1)
-	if filled==2 and int(counts.get(PLANKS,0))==2:
-		for index in range(craft_cells.size()-columns):
-			if craft_cells[index]==PLANKS and craft_cells[index+columns]==PLANKS: return Vector2i(ITEM_STICK,4)
-	if filled==4 and int(counts.get(PLANKS,0))==4:
-		for row in range(columns-1):
-			for col in range(columns-1):
-				var index:=row*columns+col
-				if craft_cells[index]==PLANKS and craft_cells[index+1]==PLANKS and craft_cells[index+columns]==PLANKS and craft_cells[index+columns+1]==PLANKS: return Vector2i(WORKBENCH,1)
-	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
-	if craft_at_bench:
-		if LAN_SESSION.rug_preview(craft_cells):return Vector2i(RABBIT_RUG,1)
-		if craft_cells in TORCH_RULES.WINDOW_DOOR_PATTERNS:return Vector2i(WINDOW_DOOR,1)
-		if craft_cells in [[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0],[0,PLANKS,PLANKS,0,ITEM_STICK,0,0,ITEM_STICK,0]]:return Vector2i(ITEM_WOOD_HOE,1)
-		if filled==7 and craft_cells==[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]: return Vector2i(WOOD_SIGN,3)
-		if filled==3 and int(counts.get(PLANKS,0))==3:
-			for row in range(3):
-				if craft_cells.slice(row*3,row*3+3)==[PLANKS,PLANKS,PLANKS]: return Vector2i(WOOD_SLAB,6)
-			if craft_cells[0]==PLANKS and craft_cells[4]==PLANKS and craft_cells[8]==PLANKS: return Vector2i(WOOD_ROOF,3)
-			if craft_cells[2]==PLANKS and craft_cells[4]==PLANKS and craft_cells[6]==PLANKS: return Vector2i(WOOD_ROOF,3)
-		var new_gear:=gear_grid_result()
-		if new_gear.x!=0: return new_gear
-		if filled==6:
-			if (int(counts.get(LEAVES,0))==3 or int(counts.get(HAY_BLOCK,0))==3 or int(counts.get(ITEM_RABBIT_HIDE,0))==3) and int(counts.get(PLANKS,0))==3:
-				for row in range(2):
-					var offset:int=row*3
-					if craft_cells[offset] in [LEAVES,HAY_BLOCK,ITEM_RABBIT_HIDE] and craft_cells[offset+1]==craft_cells[offset] and craft_cells[offset+2]==craft_cells[offset] and craft_cells[offset+3]==PLANKS and craft_cells[offset+4]==PLANKS and craft_cells[offset+5]==PLANKS: return Vector2i(BED_LEATHER if craft_cells[offset]==ITEM_RABBIT_HIDE else BED,1)
-			if int(counts.get(PLANKS,0))==6:
-				for col in range(2):
-					var matched:=true
-					for row in range(3):
-						if craft_cells[row*3+col]!=PLANKS or craft_cells[row*3+col+1]!=PLANKS: matched=false
-					if matched: return Vector2i(DOOR,1)
-				if craft_cells[0]==PLANKS and craft_cells[3]==PLANKS and craft_cells[4]==PLANKS and craft_cells[6]==PLANKS and craft_cells[7]==PLANKS and craft_cells[8]==PLANKS: return Vector2i(WOOD_STAIRS,4)
-				if craft_cells[2]==PLANKS and craft_cells[4]==PLANKS and craft_cells[5]==PLANKS and craft_cells[6]==PLANKS and craft_cells[7]==PLANKS and craft_cells[8]==PLANKS: return Vector2i(WOOD_STAIRS,4)
-			for row in range(2):
-				var offset: int=row*3
-				if craft_cells[offset]==PLANKS and craft_cells[offset+1]==ITEM_STICK and craft_cells[offset+2]==PLANKS and craft_cells[offset+3]==PLANKS and craft_cells[offset+4]==ITEM_STICK and craft_cells[offset+5]==PLANKS: return Vector2i(WOOD_FENCE,3)
-				if craft_cells[offset]==ITEM_STICK and craft_cells[offset+1]==PLANKS and craft_cells[offset+2]==ITEM_STICK and craft_cells[offset+3]==ITEM_STICK and craft_cells[offset+4]==PLANKS and craft_cells[offset+5]==ITEM_STICK: return Vector2i(WOOD_GATE,1)
-		if filled==7 and int(counts.get(ITEM_STICK,0))==7 and craft_cells[1]==0 and craft_cells[7]==0: return Vector2i(WOOD_LADDER,3)
-		if filled==8 and craft_cells[4]==0:
-			if int(counts.get(PLANKS,0))==8: return Vector2i(CHEST,1)
-			if int(counts.get(STONE,0))==8: return Vector2i(FURNACE,1)
-		if filled==5 and int(counts.get(ITEM_IRON_INGOT,0))==3 and int(counts.get(ITEM_STICK,0))==2 and craft_cells[0]==ITEM_IRON_INGOT and craft_cells[1]==ITEM_IRON_INGOT and craft_cells[2]==ITEM_IRON_INGOT and craft_cells[4]==ITEM_STICK and craft_cells[7]==ITEM_STICK:return Vector2i(ITEM_IRON_PICK,1)
-		for material_kind: int in [PLANKS,STONE]:
-			var stone:=material_kind==STONE
-			if filled==3 and int(counts.get(material_kind,0))==1 and int(counts.get(ITEM_STICK,0))==2:
-				for col in range(3):
-					if craft_cells[col]==material_kind and craft_cells[col+3]==ITEM_STICK and craft_cells[col+6]==ITEM_STICK: return Vector2i(ITEM_STONE_SHOVEL if stone else ITEM_WOOD_SHOVEL,1)
-			if filled==3 and stone and int(counts.get(STONE,0))==2 and int(counts.get(ITEM_STICK,0))==1:
-				for col in range(3):
-					if craft_cells[col]==STONE and craft_cells[col+3]==STONE and craft_cells[col+6]==ITEM_STICK: return Vector2i(ITEM_STONE_SWORD,1)
-			if filled==5 and int(counts.get(material_kind,0))==3 and int(counts.get(ITEM_STICK,0))==2:
-				if craft_cells[0]==material_kind and craft_cells[1]==material_kind and craft_cells[2]==material_kind and craft_cells[4]==ITEM_STICK and craft_cells[7]==ITEM_STICK: return Vector2i(ITEM_STONE_PICK if stone else ITEM_WOOD_PICK,1)
-				for col in range(2):
-					if craft_cells[col]==material_kind and craft_cells[col+1]==material_kind:
-						for base_col in [col,col+1]:
-							if craft_cells[base_col+3]==ITEM_STICK: continue
-							var handle_col: int=col+1 if base_col==col else col
-							if craft_cells[base_col+3]==material_kind and craft_cells[handle_col+3]==ITEM_STICK and craft_cells[handle_col+6]==ITEM_STICK: return Vector2i(ITEM_STONE_AXE if stone else ITEM_WOOD_AXE,1)
-		if filled==3:
-			if int(counts.get(PLANKS,0))==3:
-				for row in range(2):
-					var start: int=row*3
-					if craft_cells[start]==PLANKS and craft_cells[start+2]==PLANKS and craft_cells[start+4]==PLANKS: return Vector2i(ITEM_BUCKET,1)
-			if int(counts.get(ITEM_IRON_INGOT,0))==3:
-				for row in range(2):
-					var start: int=row*3
-					if craft_cells[start]==ITEM_IRON_INGOT and craft_cells[start+2]==ITEM_IRON_INGOT and craft_cells[start+4]==ITEM_IRON_INGOT: return Vector2i(ITEM_IRON_BUCKET,1)
-			for col in range(3):
-				if craft_cells[col]==PLANKS and craft_cells[col+3]==PLANKS and craft_cells[col+6]==ITEM_STICK: return Vector2i(ITEM_WOOD_SWORD,1)
-		return Vector2i.ZERO
-	if filled==3 and int(counts.get(PLANKS,0))==3: return Vector2i(ITEM_BUCKET,1)
-	return Vector2i.ZERO
+	if craft_cells.size()!=(9 if craft_at_bench else 4):return Vector2i.ZERO
+	if lan_mode and (not is_instance_valid(lan) or bool(lan.get("craft_pending"))):return Vector2i.ZERO
+	# One canonical validator, identical in solo, quick-book and LAN authority.
+	return LAN_SESSION.craft_preview(craft_cells)
 
 # This is a UI cookbook, not a second crafting engine. The existing
 # craft_grid_result / LAN authoritative preview validate every suggestion.
@@ -8470,7 +8422,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 			[TORCH,[COAL_ORE,0,ITEM_STICK,0]],
 			[ITEM_VEGETABLE_STEW,[ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,0]]
 		]
-		if not lan_mode: basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
+		basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
 		return basic
 	var options: Array=[
 		[ITEM_WOOD_HOE,[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0]],
@@ -8530,7 +8482,7 @@ func refresh_recipe_picker() -> void:
 	for entry: Array in quick_recipe_catalog(craft_at_bench):
 		var kind: int=entry[0]
 		var pattern: Array=entry[1]
-		if lan_mode and LAN_SESSION.craft_preview(pattern).x!=kind: continue
+		if LAN_SESSION.craft_preview(pattern).x!=kind: continue
 		recipe_patterns.append(entry)
 		var terms:=PackedStringArray()
 		var needs:=recipe_ingredients(pattern)
@@ -8766,6 +8718,7 @@ func _direct_craft_plan(item:int)->Dictionary:
 	return {}
 
 func craft_recipe(item: int) -> bool:
+	if lan_mode:return false # LAN always uses the authority request, never local direct debit.
 	var plan:=_direct_craft_plan(item)
 	if plan.is_empty() or not inventory_recipe_fits(plan["needs"],item,int(plan["amount"])):return false
 	var amount:=4
@@ -9096,7 +9049,17 @@ func assign_slot(slot:int,item:int)->bool:
 		return true
 	var ok:=false
 	if existing>=0:ok=_move_hotbar(existing+1,slot,item,slot_amounts[existing])
-	else:ok=_move_hotbar(0,slot,item,mini(backpack_stock(item),LAN_SESSION.STORE.inventory_stack_size(item)))
+	else:
+		# For identical durable items, the exact physical source cell and its
+		# wear must be moved together; aggregate reconciliation may remove a
+		# different one of the copies.
+		var bag_source:=-1
+		if durable_item(item):
+			for i in range(backpack_slots.size()):
+				if int(backpack_slots[i][0])==item:
+					bag_source=i
+					break
+		ok=_move_hotbar(0,slot,item,mini(backpack_stock(item),LAN_SESSION.STORE.inventory_stack_size(item)),0,bag_source)
 	if ok:
 		selected=slot
 		hud_update()
@@ -9618,7 +9581,7 @@ func lan_capture_profile() -> Dictionary:
 	var inventory: Array=[]
 	for kind: int in LAN_SESSION.ITEMS:
 		if stock(kind)>0: inventory.append([kind,stock(kind)])
-	var report:Dictionary={"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"oxygen":oxygen,"drown_timer":drown_timer,"hunger":hunger,"starving_timer":starving_timer,"slots":slots,"hotbar_amounts":slot_amounts.duplicate(),"selected":clampi(selected,1,6),"inventory":inventory,"crouching":lan_crouching,"bed_spawn":saved_bed_spawn()}
+	var report:Dictionary={"pose":[pos.x,pos.y,pos.z,player.rotation.y,look_pitch],"health":clampi(health,1,100),"oxygen":oxygen,"drown_timer":drown_timer,"hunger":hunger,"starving_timer":starving_timer,"slots":slots,"hotbar_amounts":slot_amounts.duplicate(),"selected":clampi(selected,1,6),"inventory":inventory,"crouching":lan_crouching,"bed_spawn":saved_bed_spawn(),"shield_block":shield_is_held()}
 	for cell:Vector3i in lan_blocked_candidates.duplicate():
 		if block_at(cell) in [AIR,WATER,TORCH] or not LAN_SESSION.player_body_box(pos).intersects(AABB(Vector3(cell),Vector3.ONE)):
 			lan_blocked_candidates.erase(cell)
@@ -9649,7 +9612,17 @@ func lan_apply_inventory(rows:Array,layout_slots:Array=[],layout_amounts:Array=[
 	for row in rows:
 		if row is Array and row.size()==2: inv[int(row[0])]=int(row[1])
 	for kind: int in LAN_SESSION.ITEMS:
-		change_stock(kind,int(inv.get(kind,0))-stock(kind))
+		if kind in LAN_SESSION.STORE.TOOL_IDS:
+			# The host sends exact wear rows immediately after an inventory
+			# change. Match its authoritative count *before* reconciling cells,
+			# otherwise an obsolete local count can move a surviving tool to a
+			# phantom bag cell. No quantity or wear is granted by the guest.
+			var uses:=equipment_items(kind)
+			var count:=clampi(int(inv.get(kind,0)),0,LAN_SESSION.STORE.MAX_TOOL_STACK)
+			if uses.size()!=count:_queue_recipe_book_availability()
+			while uses.size()>count:uses.pop_back()
+			while uses.size()<count:uses.append(LAN_SESSION.STORE.tool_max(kind))
+		else:change_stock(kind,int(inv.get(kind,0))-stock(kind))
 	if layout_slots.size()==6 and layout_amounts.size()==6:
 		slot_items.assign(layout_slots)
 		slot_amounts.assign(layout_amounts)
@@ -10259,7 +10232,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.103"
+	get_window().title = "Reino Goblin 0.1.104"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -12109,6 +12082,7 @@ func _perf__physics_process(dt: float) -> void:
 		advance_mining(dt)
 		refresh_mining_view(dt)
 	if not lan_mode: advance_bow(dt)
+	else:advance_lan_bow_visuals(dt)
 	advance_torches(dt)
 	advance_signs(dt)
 	if player.position.y<=float(MIN_Y)-14.0:
@@ -12794,6 +12768,8 @@ func lan_right_click(shift: bool) -> void:
 	if sleep_phase!=0:
 		cancel_sleep_presentation()
 		return
+	# Like solo, an equipped shield reserves right-click for defense.
+	if selected_material()==ITEM_SHIELD and tool_remaining(ITEM_SHIELD)>0:return
 	if try_till_soil():return
 	if try_carrot_lure():return
 	var origin:=camera.global_position
@@ -12912,6 +12888,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if lan_mode:
 			if not is_instance_valid(lan): return
+			if event.button_index==MOUSE_BUTTON_LEFT and selected_material()==ITEM_BOW:
+				launch_bow(camera.global_position,-camera.global_transform.basis.z)
+				return
 			if event.button_index==MOUSE_BUTTON_RIGHT:
 				if selected_material() in ALL_ARMOR_ITEMS:
 					toggle_armor(selected_material())
@@ -13038,7 +13017,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.103 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.104 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -13057,8 +13036,8 @@ func _perf_hud_update() -> void:
 			if not biome_save_compatible: hud.text+="\nSave de biomas incompatível: gravação bloqueada."
 	if not lan_mode and not solo_save_notice.is_empty(): hud.text+="\n"+solo_save_notice
 	if armor_protection()>0: hud.text+="\nArmadura: %d%% de proteção" % armor_protection()
-	if not lan_mode and selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
-	if not lan_mode and selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
+	if selected_material()==ITEM_SHIELD and stock(ITEM_SHIELD)>0: hud.text+="\nEscudo: segure botão direito para defender"
+	if selected_material()==ITEM_BOW and stock(ITEM_BOW)>0: hud.text+="\nArco: clique esquerdo · %d flechas" % arrow_count
 	if selected_material()==ITEM_CLUB and not club_durability.is_empty(): hud.text+="\nPorrete: %d/%d" % [tool_remaining(ITEM_CLUB),CLUB_MAX_DURABILITY]
 	if selected_material()==ITEM_WOOD_SWORD and not sword_durability.is_empty(): hud.text+="\nEspada: %d/30" % tool_remaining(ITEM_WOOD_SWORD)
 	if (selected_material() in NEW_TOOLS or selected_material() in BUCKET_ITEMS) and tool_remaining(selected_material())>0: hud.text+="\n%s: %d/%d" % [item_name(selected_material()),tool_remaining(selected_material()),tool_max(selected_material())]
