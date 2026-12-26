@@ -33,7 +33,7 @@ const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const MINING_TOOL_IDS := [17,18,19,20,21,22,72,76]
 const BUCKET_IDS := [12,13,63,64]
-const TOOL_IDS := [12,13,14,17,18,19,20,21,22,63,64,68,69,70,71,72,76]
+const TOOL_IDS := [12,13,14,16,17,18,19,20,21,22,23,63,64,68,69,70,71,72,76]
 const MAX_WATER_SOURCES := 32
 const BIOME_WATER=preload("res://biome_water.gd")
 const RIVER_VALLEYS=preload("res://river_valleys.gd")
@@ -42,7 +42,7 @@ static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,17,18,19,20,21,22,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -699,7 +699,7 @@ static func tool_max(kind: int) -> int:
 	if kind==14: return 40
 	if kind in [12,13]: return 4
 	if kind in [63,64]: return 20
-	return 90 if kind in [18,20,22] else 30
+	return 90 if kind in [18,20,22,23] else 30
 
 static func valid_tools(rows: Variant,inventory: Dictionary) -> bool:
 	if not rows is Array or rows.size()>TOOL_IDS.size(): return false

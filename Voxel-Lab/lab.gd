@@ -9001,12 +9001,15 @@ func lan_capture_profile() -> Dictionary:
 
 func lan_apply_tools(rows: Array) -> void:
 	club_durability.clear()
+	sword_durability.clear()
 	for kind: int in LAN_SESSION.STORE.TOOL_IDS: tool_durability.erase(kind)
 	for row in rows:
 		if row is Array and row.size()==2 and int(row[0]) in LAN_SESSION.STORE.TOOL_IDS and row[1] is Array:
 			var uses: Array=LAN_SESSION.STORE.tools_from_rows([row])[int(row[0])]
 			if int(row[0])==ITEM_CLUB:
 				for use in uses: club_durability.append(int(use))
+			elif int(row[0])==ITEM_WOOD_SWORD:
+				for use in uses:sword_durability.append(int(use))
 			else: tool_durability[int(row[0])]=uses
 	hud_update()
 	if inventory_open:

@@ -3084,6 +3084,9 @@ static func craft_preview(cells: Array) -> Vector2i:
 		for material: int in [10,3]:
 			var stone:=material==3
 			var material_count:=stones if stone else planks
+			if filled==3 and material_count==2 and sticks==1:
+				for col in range(3):
+					if cells[col]==material and cells[col+3]==material and cells[col+6]==11:return Vector2i(23 if stone else 16,1)
 			if filled==3 and material_count==1 and sticks==2:
 				for col in range(3):
 					if cells[col]==material and cells[col+3]==11 and cells[col+6]==11: return Vector2i(22 if stone else 21,1)
@@ -3124,7 +3127,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in WOLF.ITEMS or recipe.x==76:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in WOLF.ITEMS or recipe.x in [16,23,76]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
@@ -3495,9 +3498,9 @@ func _apply_mob_attack(id: int,target: int) -> void:
 	var kind:=int(game.selected_material()) if id==1 else int(record["slots"][int(record["selected"])-1])
 	var tools:=STORE.tools_from_rows(record.get("tools",[]))
 	var held: Array=tools.get(kind,[])
-	var armed:=kind==14 or kind in STORE.MINING_TOOL_IDS
-	armed=armed and not held.is_empty() and held.size()==int(inventories[id].get(kind,0))
-	var damage:=30 if armed and kind==14 else (25 if armed and kind==20 else 20)
+	var armed:=kind in [14,16,23] or kind in STORE.MINING_TOOL_IDS
+	armed=armed and not held.is_empty() and held.size()==int(inventories[id].get(kind,0)) and _selected_source(id,kind)>0
+	var damage:=35 if armed and kind==23 else (30 if armed and kind==14 else (25 if armed and kind in [16,20] else 20))
 	if not game.lan_mob_hit(target,damage,source): return
 	last_hits[id]=now
 	if armed: _wear_authoritative_tool(id,kind)
@@ -3588,7 +3591,7 @@ func _attack_request(target:int,epoch:int=-1)->void:
 	if multiplayer.is_server() and epoch==pvp_epoch:_apply_attack(multiplayer.get_remote_sender_id(),target)
 
 func _apply_attack(attacker: int,target: int) -> void:
-	if not hosting or not pvp or attacker==target or not positions.has(attacker) or not positions.has(target): return
+	if not hosting or not pvp or attacker==target or not positions.has(attacker) or not positions.has(target) or not participants.has(attacker) or not participants.has(target): return
 	if sleep_votes.has(attacker): return
 	var start: Vector3=positions[attacker]+Vector3.UP
 	var end: Vector3=positions[target]+Vector3.UP
@@ -3599,8 +3602,14 @@ func _apply_attack(attacker: int,target: int) -> void:
 		if game.solid_at(cell)!=0: return
 	var now:=Time.get_ticks_msec()
 	if now-int(last_hits.get(attacker,-1000))<450: return
+	# Preserve normal PvP hit damage; swords match their already-defined solo damage.
+	var kind:=int(game.selected_material()) if attacker==1 else _held_item_kind(attacker)
+	var uses:Array=STORE.tools_from_rows(profiles[participants[attacker]].get("tools",[])).get(kind,[])
+	var sword:=kind in [16,23] and not uses.is_empty() and uses.size()==int(inventories[attacker].get(kind,0)) and _selected_source(attacker,kind)>0
+	var damage:=35 if sword and kind==23 else (25 if sword else 20)
 	last_hits[attacker]=now
-	_apply_survival_damage(target,_wolf_armor_damage(target,20),"Golpe de jogador")
+	_apply_survival_damage(target,_wolf_armor_damage(target,damage),"Golpe de jogador")
+	if sword:_wear_authoritative_tool(attacker,kind)
 
 @rpc("authority","call_remote","reliable")
 func _take_hit() -> void:
