@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 31
+const PROTOCOL := 32
 const WOLF=preload("res://wolf_clothing.gd")
 const MAX_PLAYERS := 8
 # Smooth only the rendered avatar. Host-authoritative positions stay unchanged.
@@ -60,6 +60,9 @@ var avatar_meshes: Dictionary = {}
 var positions: Dictionary = {}
 var previous_positions: Dictionary={}
 var pose_motion: Dictionary={}
+# A per-peer epoch excludes old unreliable poses after a reliable host teleport.
+var admin_tp_serials:Dictionary={}
+var local_admin_tp_serial:=0
 const PLAYER_BODY_LAYER:=16
 const PLAYER_CONTACT_RANGE:=.68
 const PLAYER_CONTACT_SKIN:=.608
@@ -225,9 +228,12 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			profiles["host"]["tools"]=[]
 		participants[1]="host"
 		participant_slots[1]=1
-		participant_names[1]="Anfitrião"
+		var host_name:=device_nickname
+		if host_name.is_empty():host_name=STORE.clean_name(str(profiles["host"].get("display_name","")))
+		if host_name.is_empty():host_name="Anfitrião"
+		participant_names[1]=host_name
 		local_slot=1
-		local_label=_slot_label(1,"Anfitrião")
+		local_label=_slot_label(1,host_name)
 		inventories[1]=STORE.inventory_from_rows(profiles["host"]["inventory"])
 		_profile_hotbar(1)
 		game.lan_restore_profile(profiles["host"])
@@ -274,7 +280,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: mundo %s em %s:%d | 1/%d jogadores | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,MAX_PLAYERS,"ligado" if pvp else "desligado"]
 		discovery=DISCOVERY.new()
 		add_child(discovery)
-		discovery.call("start_advertising",address,pvp,"127.0.0.1" if address.begins_with("127.") else "255.255.255.255",terrain_generation)
+		discovery.call("start_advertising",address,pvp,"127.0.0.1" if address.begins_with("127.") else "255.255.255.255",terrain_generation,str(participant_names.get(1,"Anfitrião")))
 		_refresh_capacity()
 	else:
 		status="LAN: conectando a %s:%d" % [address,PORT]
@@ -310,7 +316,7 @@ func _capture_host() -> void:
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
 	record["wolf_armor"]=profiles["host"].get("wolf_armor",[]).duplicate(true)
 	record["bed_spawn"]=profiles["host"].get("bed_spawn",[]).duplicate()
-	record["display_name"]="Anfitrião"
+	record["display_name"]=str(participant_names.get(1,"Anfitrião"))
 	record["preferred_slot"]=1
 	if STORE.valid_profile(record): profiles["host"]=record
 	positions[1]=game.player.position
@@ -638,6 +644,7 @@ func _peer_left(id: int) -> void:
 	positions.erase(id)
 	previous_positions.erase(id)
 	pose_motion.erase(id)
+	admin_tp_serials.erase(id)
 	contact_forces.erase(id)
 	rotations.erase(id)
 	last_actions.erase(id)
@@ -815,6 +822,7 @@ func _perf__process(dt: float) -> void:
 	else:
 		var report: Dictionary=game.lan_capture_profile()
 		report["drown_ack"]=local_drown_serial
+		report["admin_tp_ack"]=local_admin_tp_serial
 		if game.has_method("lan_set_oxygen"): report["eye_offset"]=game.camera.global_position-game.player.global_position
 		_submit_pose.rpc_id(1,report)
 
@@ -1070,8 +1078,89 @@ func _advance_player_contacts()->void:
 	# same survival serial. A separate unreliable_ordered RPC could be
 	# superseded by the following larger snapshot packet.
 
+func player_list_text()->String:
+	var rows:=PackedStringArray()
+	if hosting:
+		var peers:Array=participants.keys()
+		peers.sort_custom(func(a,b):return int(participant_slots[a])<int(participant_slots[b]))
+		for id:int in peers:
+			rows.append("%s (#%d · id:%d)" % [_slot_label(int(participant_slots[id]),str(participant_names.get(id,""))),int(participant_slots[id]),id])
+	else:
+		rows.append(local_label+" (você)")
+		for id:int in avatars:
+			var avatar:Node=avatars[id]
+			rows.append("%s (#%d · id:%d)" % [str(avatar.get_meta("lan_label","Jogador")),int(avatar.get_meta("lan_slot",0)),id])
+	return "Jogadores: " + ", ".join(rows)
+
+func _admin_tp_peer(selector:String)->int:
+	var query:=selector.strip_edges().to_lower()
+	if query.is_empty():return 0
+	var matches:Array[int]=[]
+	for id:int in participants:
+		var slot:=int(participant_slots.get(id,0))
+		var name:=str(participant_names.get(id,""))
+		var hit:=false
+		if query.begins_with("#"):hit=query.substr(1).is_valid_int() and int(query.substr(1))==slot
+		elif query.begins_with("id:"):hit=query.substr(3).is_valid_int() and int(query.substr(3))==id
+		else:hit=query==name.to_lower() or query==_slot_label(slot,name).to_lower()
+		if hit:matches.append(id)
+	return matches[0] if matches.size()==1 else (-1 if matches.size()>1 else 0)
+
+# Only a local authoritative host may call this; no any_peer request RPC
+# exists that could give a guest an admin teleport.
+func admin_teleport_player(selector:String,cell:Vector3i)->String:
+	if not hosting or not multiplayer.is_server():return "Apenas o anfitrião pode teleportar outro jogador."
+	if not ready_for_play or save_failed or session_ending:return "Aguarde a sessão LAN estar pronta."
+	var id:=_admin_tp_peer(selector)
+	if id<0:return "Nome duplicado: use /jogadores e escolha #número ou id:número."
+	if id==0:return "Jogador não encontrado. Use /jogadores."
+	if id==1:return "Para se teleportar use /tp X Y Z."
+	if not positions.has(id) or not game.has_method("lan_admin_teleport_point"):return "Jogador não está pronto."
+	var point:Vector3=game.lan_admin_teleport_point(cell)
+	if not point.is_finite() or bed_spawn_occupied(point,id):return "Destino sem espaço e chão seguro, ou ocupado."
+	var identity:String=participants[id]
+	var previous:Array=profiles[identity]["pose"].duplicate()
+	var prev_pos:Vector3=positions[id]
+	var pose:Array=previous.duplicate()
+	pose[0]=point.x;pose[1]=point.y;pose[2]=point.z
+	profiles[identity]["pose"]=pose
+	positions[id]=point
+	if not save_now():
+		profiles[identity]["pose"]=previous
+		positions[id]=prev_pos
+		return "Não foi possível salvar; teleporte cancelado."
+	_wake_player(id)
+	_set_chest_viewer(id,Vector3i.ZERO,false)
+	mine_tickets.erase(id)
+	previous_positions.erase(id)
+	pose_motion.erase(id)
+	contact_forces.erase(id)
+	crouch_states[id]=false
+	hunger_activity[id]=HUNGER_RULES.IDLE
+	hunger_pose_ms[id]=Time.get_ticks_msec()
+	suffocation_elapsed.erase(id)
+	var serial:=int(admin_tp_serials.get(id,0))+1
+	admin_tp_serials[id]=serial
+	_admin_teleport.rpc_id(id,serial,point)
+	game.hit_text="Teleporte de %s concluído." % _slot_label(int(participant_slots[id]),str(participant_names[id]))
+	game.hud_update()
+	return ""
+
+@rpc("authority","call_remote","reliable")
+func _admin_teleport(serial:int,point:Vector3)->void:
+	if hosting or not ready_for_play or serial<=local_admin_tp_serial or not pose_valid(point,0.0):return
+	if not game.has_method("lan_admin_apply_teleport"):return
+	# Apply the authoritative point before acknowledging. Older reports can
+	# never roll host state back, even after the first acknowledged pose.
+	game.lan_admin_apply_teleport(point)
+	fall_death_pending=false
+	local_admin_tp_serial=serial
+	pose_timer=.10
+
 func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
+	var epoch:Variant=record.get("admin_tp_ack",0)
+	if not STORE.whole(epoch,0,2000000000) or int(epoch)!=int(admin_tp_serials.get(id,0)):return
 	# Inventory and physical hotbar allocations are server-owned. Pose reports
 	# can change the selected slot but cannot overwrite quantity allocations.
 	var layout:=_profile_hotbar(id)
@@ -1136,7 +1225,7 @@ func _render_poses(snapshot: Array,day: float) -> void:
 	var eligible:Dictionary={}
 	var asleep:Dictionary={}
 	for row in snapshot:
-		if not row is Array or row.size()!=13 or not STORE.whole(row[11],0,15) or not row[12] is Vector3 or not row[12].is_finite() or absf(row[12].y)>.001 or row[12].length()>PLAYER_CONTACT_MAX+.01 or not row[8] is bool or not STORE.whole(row[9],0,STORE.BED_LEATHER) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
+		if not row is Array or row.size()!=13 or not STORE.whole(row[11],0,15) or not row[12] is Vector3 or not row[12].is_finite() or absf(row[12].y)>.001 or row[12].length()>PLAYER_CONTACT_MAX+.01 or not row[8] is bool or not STORE.whole(row[9],0,STORE.MAX_ITEM_KIND) or (int(row[9])!=0 and int(row[9]) not in STORE.ITEMS) or not STORE.whole(row[3],1,MAX_PLAYERS): continue
 		if row[10]!=null and (not row[10] is Vector3i or not STORE.valid_cell(row[10].x,row[10].y,row[10].z)): continue
 		var id:=int(row[0])
 		if id>0 and row[1] is Vector3:
@@ -1305,6 +1394,10 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		avatar.rotation.y=yaw
 	else:
 		avatar=avatars[id]
+		var label:=_slot_label(slot,nickname)
+		if str(avatar.get_meta("lan_label",""))!=label:
+			avatar.set_meta("lan_label",label)
+			avatar.get_node("PlayerLabel").text=label
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
@@ -1691,7 +1784,7 @@ func request_block(placing: bool,cell: Vector3i,kind: int,mount: int=4) -> void:
 		# clicked pose locally, then include it as an additional server guard.
 		var pos:Vector3=game.player.position
 		if placing and kind!=32 and placement_overlaps_player(cell,pos): return
-		if placing and kind==24 and placement_overlaps_player(cell+Vector3i.UP,pos): return
+		if placing and kind in STORE.DOOR_ITEMS and placement_overlaps_player(cell+Vector3i.UP,pos): return
 		if placing and kind in STORE.BED_ITEMS and placement_overlaps_player(cell+STORE.bed_direction(_local_placement_turn()),pos): return
 		_block_request.rpc_id(1,placing,cell,kind,mount,pos)
 
@@ -1710,7 +1803,7 @@ func _block_request(placing: bool,cell: Vector3i,kind: int,mount: int,click_pos:
 		if not positions.has(id) or not click_pos.is_finite():return
 		if click_pos.distance_to(positions[id])>3.0:return
 		if kind!=32 and placement_overlaps_player(cell,click_pos):return
-		if kind==24 and placement_overlaps_player(cell+Vector3i.UP,click_pos):return
+		if kind in STORE.DOOR_ITEMS and placement_overlaps_player(cell+Vector3i.UP,click_pos):return
 		if kind in STORE.BED_ITEMS and placement_overlaps_player(cell+STORE.bed_direction(_turn_for(id)),click_pos):return
 	_apply_request(id,placing,cell,kind,-1,mount)
 
@@ -2030,7 +2123,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)): return
 		_commit_structure_rows([[cell,32,mount]],id,32,-1)
 		return
-	if (placing and kind in [24,27,30,31,37,49,57,STORE.BED_LEATHER]) or (not placing and old in ORIENTED and old not in [30,31,32]):
+	if (placing and kind in STORE.DOOR_ITEMS+[27,30,31,37,49,57,STORE.BED_LEATHER]) or (not placing and old in ORIENTED and old not in [30,31,32]):
 		_apply_structure_request(id,placing,cell,kind,old,mount)
 		return
 	if placing and kind in ORIENTED: return
@@ -2183,11 +2276,11 @@ func _turn_for(id: int) -> int:
 	return posmod(roundi(atan2(facing.x,facing.z)/(PI*.5)),4)
 
 func _door_base(cell: Vector3i,kind: int) -> Vector3i:
-	return cell-Vector3i.UP if kind in [33,34] else cell
+	return cell-Vector3i.UP if kind in STORE.DOOR_TOPS else cell
 
 func _valid_door(base: Vector3i) -> bool:
 	var kind:int=game.block_at(base)
-	return kind in [24,25] and game.block_at(base+Vector3i.UP)==kind+9 and orientations.has(base) and orientations.has(base+Vector3i.UP) and orientations[base]==orientations[base+Vector3i.UP]
+	return kind in STORE.DOOR_BASES and game.block_at(base+Vector3i.UP)==STORE.door_top(kind) and orientations.has(base) and orientations.has(base+Vector3i.UP) and orientations[base]==orientations[base+Vector3i.UP]
 
 func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old: int,mount: int=4) -> void:
 	if not placing and not can_break_blocks(id):return
@@ -2203,11 +2296,11 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 			turn=STORE.chest_turn_toward(cell,placer,yaw)+(12 if kind==30 and mount==12 else 0)
 			if kind==30 and not STORE.chest_placement_allowed(cell,turn,game.block_at,orientations): return
 		var rows:Array=[[cell,kind,turn]]
-		if kind==24:
+		if kind in STORE.DOOR_ITEMS:
 			var top:=cell+Vector3i.UP
 			if game.has_method("bucket_available_source") and game.bucket_available_source(top): return
 			if not _room_for_edits([cell,top]) or game.block_at(top)!=0 or game.crop_growth.has(top) or _occupied(top,id) or int(game.block_at(cell+Vector3i.DOWN)) not in [1,2,3,4,5,6,10,15,40,41]: return
-			rows.append([top,33,turn])
+			rows.append([top,STORE.door_top(kind),turn])
 		elif kind in STORE.BED_ITEMS:
 			var head:=cell+STORE.bed_direction(turn)
 			game.ensure_dynamic_tree(game.sector_at(head))
@@ -2222,10 +2315,10 @@ func _apply_structure_request(id: int,placing: bool,cell: Vector3i,kind: int,old
 		var base:=_door_base(cell,old)
 		var rows:Array=[[base,0,-1]]
 		var item:=old if old in [49,57] else 27
-		if old in [24,25,33,34]:
+		if old in STORE.DOOR_PARTS:
 			if not _valid_door(base): return
 			rows.append([base+Vector3i.UP,0,-1])
-			item=24
+			item=STORE.door_item(old)
 		if old in STORE.BED_PARTS:
 			base=_bed_base(cell)
 			if base.y==-999: return
@@ -2430,12 +2523,12 @@ func _bed_result(row: Array,message: String,sleeping: bool) -> void:
 func request_fall_death() -> void:
 	if hosting or not ready_for_play or fall_death_pending: return
 	fall_death_pending=true
-	_fall_death_request.rpc_id(1)
+	_fall_death_request.rpc_id(1,local_admin_tp_serial)
 
 @rpc("any_peer","call_remote","reliable")
-func _fall_death_request() -> void:
+func _fall_death_request(epoch:int=0) -> void:
 	var id:=multiplayer.get_remote_sender_id()
-	if multiplayer.is_server() and participants.has(id) and not bool(drown_pending.get(id,false)):
+	if multiplayer.is_server() and participants.has(id) and epoch==int(admin_tp_serials.get(id,0)) and not bool(drown_pending.get(id,false)):
 		_apply_survival_damage(id,100,"Dano de queda")
 
 func request_toggle(cell: Vector3i) -> void:
@@ -2450,17 +2543,18 @@ func _toggle_request(cell: Vector3i) -> void:
 func _apply_toggle(id: int,cell: Vector3i) -> void:
 	if not _within_reach(id,cell) or not _rate_limit(id): return
 	var old:int=game.block_at(cell)
-	if old not in [24,25,27,28,33,34]: return
+	if old not in STORE.DOOR_PARTS+[27,28]: return
 	var base:=_door_base(cell,old)
 	if not orientations.has(base): return
 	var turn:=int(orientations[base])
 	var rows:Array=[]
-	if old in [24,25,33,34]:
+	if old in STORE.DOOR_PARTS:
 		if not _valid_door(base): return
-		var closing:bool=game.block_at(base)==25
+		var closing:bool=game.block_at(base) in STORE.DOOR_OPEN_PARTS
 		if closing and (_occupied(base) or _occupied(base+Vector3i.UP)): return
-		var next:=24 if closing else 25
-		rows=[[base,next,turn],[base+Vector3i.UP,next+9,turn]]
+		var item:=STORE.door_item(old)
+		var next:=item if closing else item+1
+		rows=[[base,next,turn],[base+Vector3i.UP,STORE.door_top(next),turn]]
 	else:
 		if old==28 and _occupied(base): return
 		rows=[[base,27 if old==28 else 28,turn]]
@@ -2491,10 +2585,10 @@ func _structure_sync(rows: Array) -> void:
 		var next:=int(row[1])
 		var old:int=game.block_at(cell)
 		if hosting: recent_placements.erase(cell)
-		if next!=old and next not in [0,7,25,28,32,34]: new_solid.append(cell)
+		if next!=old and next not in [0,7,28,32]+STORE.DOOR_OPEN_PARTS: new_solid.append(cell)
 		if next==30: changed_chests.append(cell)
-		if old in [24,25,33,34] or next in [24,25,33,34]:
-			var base:=cell-Vector3i.UP if old in [33,34] or next in [33,34] else cell
+		if old in STORE.DOOR_PARTS or next in STORE.DOOR_PARTS:
+			var base:=cell-Vector3i.UP if old in STORE.DOOR_TOPS or next in STORE.DOOR_TOPS else cell
 			door_bases[base]=true
 			door_cells[cell]=true
 		if next!=0 and game.has_method("lan_displace_water_source"): game.lan_displace_water_source(cell)
@@ -3015,6 +3109,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
 	if n==9:
+		if cells in STORE.WINDOW_DOOR_PATTERNS:return Vector2i(STORE.WINDOW_DOOR,1)
 		if cells in [[10,10,0,0,11,0,0,11,0],[0,10,10,0,11,0,0,11,0]]:return Vector2i(76,1)
 		for k:int in WOLF.ITEMS:
 			if cells==WOLF.PATTERNS[k]:return Vector2i(k,1)
@@ -3026,7 +3121,7 @@ static func craft_preview(cells: Array) -> Vector2i:
 	var stones:=0
 	var fuel_items:=0
 	for kind in cells:
-		if not STORE.whole(kind,0,STORE.BED_LEATHER): return Vector2i.ZERO
+		if not STORE.whole(kind,0,STORE.MAX_ITEM_KIND): return Vector2i.ZERO
 		if int(kind)==0: continue
 		filled+=1
 		if int(kind)==5: wood+=1
@@ -3129,7 +3224,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in WOLF.ITEMS or recipe.x in [16,23,76]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in WOLF.ITEMS or recipe.x in [16,23,76,STORE.WINDOW_DOOR]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
