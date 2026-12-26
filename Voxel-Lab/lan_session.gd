@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 33
+const PROTOCOL := 34
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -781,6 +781,8 @@ func _perf__process(dt: float) -> void:
 		crop_timer+=dt
 		if crop_timer>=1.0:
 			_advance_crops(crop_timer)
+			# Saplings share the host cultivation cadence, never guest ticks.
+			_advance_saplings(crop_timer)
 			crop_timer=0.0
 		if save_timer>=5.0: save_now(); save_timer=0.0
 	render_timer+=dt
@@ -3627,98 +3629,29 @@ func _apply_mob_attack(id: int,target: int) -> void:
 	last_hits[id]=now
 	if armed: _wear_authoritative_tool(id,kind)
 
-func request_wolf_armor(kind:int,equip:bool)->void:
+func request_wolf_armor(kind:int,equip:bool,source_bag:int=-1,source_hot:int=0,expected_uses:int=-1)->void:
 	if not ready_for_play:return
-	if hosting:_apply_wolf_armor(1,kind,equip)
-	else:_wolf_armor_request.rpc_id(1,kind,equip)
+	if hosting:_apply_wolf_armor(1,kind,equip,source_bag,source_hot,expected_uses)
+	else:_wolf_armor_request.rpc_id(1,kind,equip,source_bag,source_hot,expected_uses)
 
 @rpc("any_peer","call_remote","reliable")
-func _wolf_armor_request(kind:int,equip:bool)->void:
-	if multiplayer.is_server():_apply_wolf_armor(multiplayer.get_remote_sender_id(),kind,equip)
+func _wolf_armor_request(kind:int,equip:bool,source_bag:int,source_hot:int,expected_uses:int)->void:
+	if multiplayer.is_server():_apply_wolf_armor(multiplayer.get_remote_sender_id(),kind,equip,source_bag,source_hot,expected_uses)
 
-# The inventory is partitioned into real hotbar/bag cells, and durable
-# tokens are ordered by those physical positions. Removing/replacing one
-# equipped item is a single transaction; no stack or wear is synthesized.
-func _armor_token_index(kind:int,slots:Array,bag:Array,hot:int,cell:int)->int:
-	var index:=0
-	for i in range(slots.size()):
-		if i==hot:return index
-		if int(slots[i])==kind:index+=1
-	for i in range(bag.size()):
-		if i==cell:return index
-		if int(bag[i][0])==kind:index+=1
-	return -1
-
-func _apply_wolf_armor(id:int,kind:int,equip:bool)->bool:
+func _apply_wolf_armor(id:int,kind:int,equip:bool,source_bag:int=-1,source_hot:int=0,expected_uses:int=-1)->bool:
 	if not hosting or not ready_for_play or save_failed or session_ending or kind not in EQUIP.ITEMS or not participants.has(id) or not inventories.has(id):return false
 	if not _rate_limit(id):return false
 	var record:Dictionary=profiles[participants[id]]
-	var armor:=EQUIP.as_dict(record.get("wolf_armor",[]))
-	var inv:Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
-	var slots:Array=layout["slots"].duplicate()
-	var amounts:Array=layout["amounts"].duplicate()
-	var bag:Array=layout["bag_rows"].duplicate(true)
-	var items:=STORE.tools_from_rows(record.get("tools",[]))
-	var hot:=-1
-	var cell:=-1
-	var returned_kind:=0
-	var returned_uses:=0
-	if equip:
-		var uses:Array=items.get(kind,[])
-		if armor.has(kind) or int(inv.get(kind,0))<1 or uses.size()!=int(inv.get(kind,0)):return false
-		var source:=_selected_source(id,kind)
-		hot=source-1 if source>0 else slots.find(kind)
-		if hot<0:
-			for i in range(bag.size()):
-				if int(bag[i][0])==kind:cell=i;break
-			if cell<0:return false
-		var index:=_armor_token_index(kind,slots,bag,hot,cell)
-		if index<0 or index>=uses.size():return false
-		armor[kind]=int(uses.pop_at(index))
-		if uses.is_empty():inv.erase(kind);items.erase(kind)
-		else:inv[kind]=uses.size();items[kind]=uses
-		if hot>=0:slots[hot]=0;amounts[hot]=0
-		else:bag[cell]=STORE.BAG.EMPTY.duplicate()
-		# Swap the other material into the vacated physical cell so even a
-		# full inventory can replace equipment, preserving its exact wear.
-		var other:=EQUIP.alternate(kind)
-		if armor.has(other):
-			returned_kind=other
-			returned_uses=int(armor[other])
-			armor.erase(other)
-	else:
-		if not armor.has(kind) or _inventory_room(id,kind)<1:return false
-		returned_kind=kind
-		returned_uses=int(armor[kind])
-		armor.erase(kind)
-		# Prefer an actual backpack cell; otherwise a free hotbar cell.
-		for i in range(mini(bag.size(),STORE.INVENTORY_SLOTS)):
-			if int(bag[i][0])==0:cell=i;break
-		if cell<0:
-			hot=slots.find(0)
-			if hot<0:return false
-	if returned_kind>0:
-		var returned:Array=items.get(returned_kind,[])
-		if returned.size()!=int(inv.get(returned_kind,0)) or returned.size()>=STORE.MAX_TOOL_STACK:return false
-		var index:=_armor_token_index(returned_kind,slots,bag,hot,cell)
-		if index<0 or index>returned.size():return false
-		returned.insert(index,returned_uses)
-		items[returned_kind]=returned
-		inv[returned_kind]=returned.size()
-		if hot>=0:slots[hot]=returned_kind;amounts[hot]=1
-		else:bag[cell]=[returned_kind,1]
-	bag=STORE.BAG.trim(bag)
-	var armor_rows:=EQUIP.as_rows(armor)
-	var tool_rows:=STORE.tool_rows(items)
-	if not EQUIP.valid(armor_rows) or not STORE.valid_tools(tool_rows,inv) or not STORE.hotbar_counts_valid(inv,slots,amounts) or not STORE.BAG.matches(bag,STORE.hotbar_backpack(inv,slots,amounts)):return false
-	inventories[id]=inv
-	record["inventory"]=STORE.inventory_rows(inv)
-	record["tools"]=tool_rows
-	record["slots"]=slots
-	record["hotbar_amounts"]=amounts
-	record["backpack_slots"]=bag
-	record["wolf_armor"]=armor_rows
+	var result:=STORE.armor_transaction(inventories[id],layout,STORE.tools_from_rows(record.get("tools",[])),record.get("wolf_armor",[]),kind,equip,_selected_source(id,kind),source_bag,source_hot,expected_uses)
+	if result.is_empty():return false
+	inventories[id]=result["inventory"]
+	record["inventory"]=STORE.inventory_rows(result["inventory"])
+	record["tools"]=result["tool_rows"]
+	record["slots"]=result["slots"]
+	record["hotbar_amounts"]=result["amounts"]
+	record["backpack_slots"]=result["bag_rows"]
+	record["wolf_armor"]=result["armor_rows"]
 	_send_stock(id)
 	_send_tools(id)
 	_send_wolf_armor(id)
