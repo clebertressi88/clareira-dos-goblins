@@ -52,4 +52,4 @@ func run()->void:
 	var arrows:Array=g.apple_drops.keys()
 	if arrows.size()==2:g.merge_drops(arrows[0],arrows[1])
 	check(g.apple_drops.size()==1 and g.drop_amount(g.apple_drops.keys()[0])==2,"arrows remain stackable")
-	print("NONSTACKABLE ERRORS ",errors);quit(0 if errors else 1)
+	print("NONSTACKABLE ERRORS ",errors);quit(0 if errors==0 else 1)

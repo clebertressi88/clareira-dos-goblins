@@ -1029,6 +1029,8 @@ jobs:
           }
           $chestPhysical = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_slots_physical.gd' (Join-Path $testRoot 'chest-physical')
           if ($chestPhysical -notmatch 'CHEST PHYSICAL errors=0') { throw 'Slots fisicos, durabilidade, migracao e sincronizacao do bau falharam.' }
+          $chestHotbar = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_hotbar_exchange.gd' (Join-Path $testRoot 'chest-hotbar')
+          if ($chestHotbar -notmatch 'CHEST HOTBAR errors=0') { throw 'Transferencia direta bau e hotbar falhou.' }
           $chestVisual = Run-Godot '--headless --path Voxel-Lab --script res://test_double_chest_visual.gd' (Join-Path $testRoot 'double-chest-visual')
           if ($chestVisual -notmatch 'CHEST VISUAL TEST ERRORS 0') { throw 'Visual unificado, tampa e sincronizacao do bau duplo falharam.' }
           $bagPhysical = Run-Godot '--headless --path Voxel-Lab --script res://test_bag_physical.gd' (Join-Path $testRoot 'bag-physical')

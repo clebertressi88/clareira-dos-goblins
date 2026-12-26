@@ -419,6 +419,76 @@ static func hotbar_tool_index(slots:Array,slot:int,kind:int)->int:
 
 # Existing durable instances retain their wear. Their order is the physical
 # hotbar slot order for a given kind, followed by the backpack instance order.
+# Exact physical exchange. Plan both records and wear before committing either.
+# No backpack slot is used, even when the target is occupied by another kind.
+static func chest_hotbar_row(layout:Dictionary,tools:Dictionary,slot:int)->Array:
+	if slot<1 or slot>HOTBAR_SLOTS:return []
+	var kind:=int(layout["slots"][slot-1]);var amount:=int(layout["amounts"][slot-1]);var wear:=0
+	if kind in TOOL_IDS:
+		var index:=hotbar_tool_index(layout["slots"],slot,kind)
+		var uses:Array=tools.get(kind,[])
+		if index<0 or index>=uses.size():return []
+		wear=int(uses[index])
+	return [kind,amount,wear]
+
+static func chest_hotbar_exchange(inv:Dictionary,layout:Dictionary,tools:Dictionary,rows:Array,chest_index:int,hot_slot:int,from_hot:bool,expected_chest:Array,expected_hot:Array,allow_durable:bool)->Dictionary:
+	if hot_slot<1 or hot_slot>HOTBAR_SLOTS or chest_index<0 or chest_index>=rows.size() or chest_index>=CHEST_SLOTS or rows.size()>CHEST_SLOTS:return {}
+	var chest:Array=rows[chest_index].duplicate()
+	var hot:=chest_hotbar_row(layout,tools,hot_slot)
+	if hot.is_empty() or chest!=expected_chest or hot!=expected_hot:return {} # reject stale source AND destination
+	var src:Array=hot if from_hot else chest
+	var dst:Array=chest if from_hot else hot
+	if int(src[0])==0:return {}
+	for row:Array in [chest,hot]:
+		var k:=int(row[0]);var n:=int(row[1]);var wear:=int(row[2])
+		if k==0:
+			if n!=0 or wear!=0:return {}
+		elif k not in ITEMS or n<1 or n>inventory_stack_size(k):return {}
+		elif k in TOOL_IDS:
+			if not allow_durable or n!=1 or wear<1 or wear>tool_max(k):return {}
+		elif wear!=0:return {}
+	var new_chest:Array
+	var new_hot:Array
+	if int(src[0])==int(dst[0]) and int(src[0]) not in TOOL_IDS:
+		var moved:=mini(int(src[1]),CHEST_STACK-int(dst[1]))
+		if moved<=0:return {}
+		var rest:Array=[int(src[0]),int(src[1])-moved,0] if int(src[1])>moved else [0,0,0]
+		var added:Array=[int(dst[0]),int(dst[1])+moved,0]
+		new_chest=added if from_hot else rest
+		new_hot=rest if from_hot else added
+	else:
+		# Empty destinations and different occupied kinds exchange exact piles.
+		# Two durable instances of the same kind exchange their distinct wear.
+		new_chest=hot.duplicate();new_hot=chest.duplicate()
+	var next_inv:=inv.duplicate();var next_tools:=tools.duplicate(true)
+	var slots:Array=layout["slots"].duplicate();var amounts:Array=layout["amounts"].duplicate();var bag:Array=layout["bag_rows"].duplicate(true)
+	var old_kind:=int(hot[0]);var new_kind:=int(new_hot[0])
+	if old_kind>0:
+		var remain:=int(next_inv.get(old_kind,0))-int(hot[1])
+		if remain<0:return {}
+		if remain==0:next_inv.erase(old_kind)
+		else:next_inv[old_kind]=remain
+		if old_kind in TOOL_IDS:
+			var uses:Array=next_tools.get(old_kind,[])
+			var off:=hotbar_tool_index(slots,hot_slot,old_kind)
+			if uses.size()!=int(inv.get(old_kind,0)) or off<0 or off>=uses.size():return {}
+			uses.remove_at(off)
+			if uses.is_empty():next_tools.erase(old_kind)
+			else:next_tools[old_kind]=uses
+	slots[hot_slot-1]=new_kind;amounts[hot_slot-1]=int(new_hot[1])
+	if new_kind>0:
+		var count:=int(next_inv.get(new_kind,0))+int(new_hot[1])
+		if count>MAX_STOCK:return {}
+		if new_kind in TOOL_IDS:
+			var uses:Array=next_tools.get(new_kind,[])
+			var off:=hotbar_tool_index(slots,hot_slot,new_kind)
+			if uses.size()!=int(next_inv.get(new_kind,0)) or off<0 or off>uses.size():return {}
+			uses.insert(off,int(new_hot[2]));next_tools[new_kind]=uses
+		next_inv[new_kind]=count
+	if not hotbar_counts_valid(next_inv,slots,amounts) or not BAG.matches(bag,hotbar_backpack(next_inv,slots,amounts)):return {}
+	var next_rows:=rows.duplicate(true);next_rows[chest_index]=new_chest
+	return {"inventory":next_inv,"tools":next_tools,"slots":slots,"amounts":amounts,"bag_rows":bag,"rows":next_rows}
+
 static func hotbar_reorder_tools(tools:Dictionary,old_slots:Array,new_slots:Array,source:int,target:int,kind:int,bag_offset:int=0,pickup:int=0)->Dictionary:
 	var held:Dictionary={}
 	var bags:Dictionary={}
