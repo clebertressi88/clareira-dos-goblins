@@ -8,12 +8,15 @@
 4. Para encerrar a captura, volte ao menu e clique novamente no botão. Ao fechar o jogo, o intervalo parcial também é salvo.
 5. Os arquivos são **performance.csv** e **performance.previous.csv**, na pasta de dados do jogo. No Windows, normalmente:
    `%APPDATA%\Godot\app_userdata\Clareira - Laboratorio Voxel\`.
-   Passe o mouse sobre o botão para ver o caminho exato. Envie o CSV apenas se quiser que ele seja analisado.
+   Passe o mouse sobre o botão para ver o ID completo e o caminho exato. Clique em **Arquivos de diagnóstico** para abrir a pasta e copiar o ID e os caminhos dos dois CSVs. Envie o arquivo apenas se quiser que ele seja analisado.
+
+Cada perfil local do jogo recebe um ID aleatório de 32 dígitos hexadecimais no primeiro uso. Ele é salvo em `diagnostic_installation.id`, separado do perfil LAN, e permanece igual após fechar, reabrir ou atualizar. Duas instalações com pastas de dados independentes recebem IDs diferentes; uma cópia do mesmo perfil preserva seu ID. O ID e um caminho são exibidos no menu. Nenhum serial, MAC, nome do computador, identificação de conta ou ID do sistema é consultado.
 
 O recurso começa desligado em cada processo do jogo, não exige rede nem instala serviços. Ao trocar de mundo no mesmo processo, mantém o diagnóstico ligado. Também pode ser ativado no lançamento com o argumento `--perf-log`.
 
 ## O que registra
 
+- Somente quando o diagnóstico é ligado: modelo do aparelho informado pela API do sistema (ou indicação de indisponibilidade), CPU, threads disponíveis, adaptador gráfico, RAM física em MiB (zero quando indisponível), sistema/versão, método de renderização e versão do jogo. O ambiente headless não informa GPU. Cada linha contém também ID local e data/hora UTC. Essas colunas são anexadas às anteriores; os CSVs antigos continuam legíveis pelo cabeçalho próprio. Não há envio online nesta versão.
 - Um resumo por segundo, com intervalo real entre callbacks de quadro, FPS, p50/p95/máximo de frame, número de frames com 50 ms ou mais e até 24 eventos individuais por segundo. A contagem e o máximo englobam todos os eventos, mesmo além da lista. O evento tem deslocamento dentro do intervalo, duração, estado de UI/modo/movimento anterior e posterior.
 - p50/p95/máximo do tempo de execução do script de física (não o delta simulado); também um retrato de tempo de processamento/física do motor.
 - Contagem de chamadas de desenho, objetos, primitivas, setores, fila de setores, gotas de itens, gotas visíveis, mobs, jogadores, água, culturas, baús animados e fornalhas; janela focada.
@@ -39,4 +42,4 @@ Godot em modo headless (sem renderização gráfica real; draw calls igual a zer
 - O teste introduziu atraso de 85 ms junto de duas reconstruções de setor e abriu baú. O CSV registrou um frame de ~178 ms, duas tarefas de malha (máximo ~43 ms), finalização/colisão ~2,3 ms e UI de baú ~3,3 ms, naquele ambiente.
 - Host e convidado registraram três jogadores. O save real do host apareceu em ~6,6 ms durante o teste. Não extrapolar esses tempos para o notebook do usuário.
 - Microbenchmark sintético de três chamadas de registro (frame, física e fase): cerca de 1,2 µs por iteração, sem gravação em disco no laço, na máquina de laboratório.
-- Teste automatizado `res://test_performance_log.gd`: opt-in, percentis, contagem dos spikes, privacidade, rotação, menu, baú, rebuild e LAN.
+- Testes automatizados `res://test_performance_identity.gd` (identidade, perfis distintos, metadados/opt-out/rotação) e `res://test_performance_log.gd`: opt-in, percentis, contagem dos spikes, privacidade, rotação, menu, baú, rebuild e LAN.
