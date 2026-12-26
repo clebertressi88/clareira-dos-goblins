@@ -259,3 +259,14 @@
               foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
             }
           }
+
+          $creative=Run-Godot '--headless --path Voxel-Lab --script res://test_creative.gd' (Join-Path $testRoot 'creative-solo')
+          if ($creative -notmatch 'CREATIVE SOLO errors=0') {throw 'Criativo solo falhou.'}
+          $hostJob=Start-Godot '--headless --path Voxel-Lab --script res://test_creative.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'creative-host')
+          Start-Sleep -Seconds 6
+          $guestJob=Start-Godot '--headless --path Voxel-Lab --script res://test_creative.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'creative-guest')
+          try {
+            $h=Wait-Godot $hostJob
+            $g=Wait-Godot $guestJob
+            if ($h -notmatch 'CREATIVE LAN host errors=0' -or $g -notmatch 'CREATIVE LAN guest errors=0') {throw 'Criativo autoridade LAN falhou.'}
+          } finally {foreach ($task in @($hostJob,$guestJob)) {try {if (-not $task.Proc.HasExited) {$task.Proc.Kill()}} catch {}}}
