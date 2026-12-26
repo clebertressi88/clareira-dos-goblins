@@ -58,6 +58,7 @@ const BED_PARTS := [BED_HAY,BED_HAY_HEAD,BED_LEATHER,BED_LEATHER_HEAD]
 const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,29,30,31,32,33,34,35,37,38,40,41,46,47,48,49,57,65,75,77,78,79,80,81,82,83]+SPECIES.EXTRA_BLOCKS
 const ORIENTED := [24,25,27,28,29,30,31,32,33,34,35,37,38,49,57,77,78,79,80,81,82]+SPECIES.EXTRA_DOOR_PARTS
 const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS
+const WALL_SIGN_SUPPORT:=[1,2,3,4,5,10,15,40,41,47,65,75]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const MINING_TOOL_IDS := [17,18,19,20,21,22,72,76]
 const BUCKET_IDS := [12,13,63,64]
@@ -709,6 +710,33 @@ static func torch_mount_for(normal: Vector3) -> int:
 static func torch_normal(mount: int) -> Vector3i:
 	return TORCH_NORMALS[mount-4] if mount>=4 and mount<=8 else Vector3i.UP
 
+# Ground signs keep turns 0..3. Wall mount is the clicked horizontal normal,
+# using torch mount indices 5..8 but never the torch's slanted geometry.
+static func wall_sign_mount(turn:int)->bool:
+	return turn>=5 and turn<=8
+
+static func sign_mount_for(normal:Vector3)->int:
+	return torch_mount_for(normal)
+
+static func sign_wall_turn(mount:int)->int:
+	match mount:
+		5:return 3 # outward +X
+		6:return 1 # outward -X
+		7:return 2 # outward +Z
+		8:return 0 # outward -Z
+	return posmod(mount,4)
+
+static func sign_orientation_valid(turn:int)->bool:
+	return (turn>=0 and turn<=3) or wall_sign_mount(turn)
+
+static func wall_sign_cells(support:Vector3i,block_at:Callable,turns:Dictionary)->Array[Vector3i]:
+	var result:Array[Vector3i]=[]
+	for n:Vector3i in [Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]:
+		var p:=support+n
+		var turn:=int(turns.get(p,0))
+		if wall_sign_mount(turn) and torch_normal(turn)==n and int(block_at.call(p))==57:result.append(p)
+	return result
+
 static func torch_transform(mount: int) -> Transform3D:
 	if mount<=4 or mount>8: return Transform3D.IDENTITY
 	var outward:=Vector3(torch_normal(mount))
@@ -956,6 +984,8 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 			if not chest_orientation_valid(int(row[3])): return false
 		elif int(seen.get(cell,0))==32:
 			if int(row[3])<4 or int(row[3])>8: return false
+		elif int(seen.get(cell,0))==57:
+			if not sign_orientation_valid(int(row[3])):return false
 		elif int(seen.get(cell,0))==ROOF:
 			if int(row[3])>7:return false
 		elif int(row[3])>3: return false
@@ -971,6 +1001,9 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		if kind==32:
 			var support:=cell-torch_normal(int(turns[cell]))
 			if seen.has(support) and int(seen[support]) not in TORCH_SUPPORT: return false
+		if kind==57 and wall_sign_mount(int(turns[cell])):
+			var support:=cell-torch_normal(int(turns[cell]))
+			if seen.has(support) and int(seen[support]) not in WALL_SIGN_SUPPORT:return false
 		if kind in DOOR_PARTS:
 			var other:=cell+Vector3i.UP if kind in DOOR_BASES else cell+Vector3i.DOWN
 			var other_kind:=door_top(kind) if kind in DOOR_BASES else door_base_kind(kind)

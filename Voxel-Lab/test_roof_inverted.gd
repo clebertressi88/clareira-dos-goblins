@@ -90,7 +90,7 @@ func run()->void:
 	var top:=ray(g,Vector3(inv)+Vector3(.5,2,.25),Vector3(inv)+Vector3(.5,.4,.25))
 	var bottom:=ray(g,Vector3(inv)+Vector3(.5,.2,.25),Vector3(inv)+Vector3(.5,.95,.25))
 	check(not top.is_empty() and absf(top.position.y-(inv.y+1.0))<.03 and top.normal.y>.9,"physical flat top")
-	check(not bottom.is_empty() and absf(bottom.position.y-(inv.y+.66))<.035 and bottom.normal.y<-.6,"physical downward diagonal")
+	check(not bottom.is_empty() and absf(bottom.position.y-(inv.y+.75))<.015 and bottom.normal.y<-.6,"physical downward diagonal")
 	check(not g.suffocation_solid_point(Vector3(inv)+Vector3(.5,.3,.25)) and g.suffocation_solid_point(Vector3(inv)+Vector3(.5,.9,.25)),"head collision matches inverted volume")
 	check(g.save_lab(),"solo disk save")
 	g.structure_orientation[inv]=0

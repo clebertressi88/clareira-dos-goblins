@@ -70,7 +70,7 @@ func real_roof_rays(g:Node,plan:Dictionary)->bool:
 			var hit:Dictionary=g.get_world_3d().direct_space_state.intersect_ray(ray)
 			if hit.is_empty():return false
 			hit_y.append(float(hit.position.y))
-		if absf(hit_y[0]-(float(c.y)+.296))>.055 or absf(hit_y[1]-(float(c.y)+.824))>.055:return false
+		if absf(hit_y[0]-(float(c.y)+.2))>.015 or absf(hit_y[1]-(float(c.y)+.8))>.015:return false
 		if g.village_roof_turn(c)!=int(info[1]) or g.changes.has(c) or g.structure_orientation.has(c):return false
 	return true
 func real_door(g:Node,plan:Dictionary)->bool:

@@ -136,6 +136,17 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			bed_edits[cell]=int(row[3])
 	for cell:Vector3i in edited_kinds:
 		if edited_kinds[cell]==LAN_STORE.RABBIT_RUG and (int(edit_occurrences[cell])!=1 or (edited_kinds.has(cell+Vector3i.DOWN) and int(edited_kinds[cell+Vector3i.DOWN]) not in LAN_STORE.RUG_SUPPORT)):return false
+	# Existing floor signs (0..3 or old saves without a turn) remain untouched.
+	# New wall signs have explicit orientation and cannot reference a removed backing.
+	var sign_turns:Dictionary={}
+	for row:Array in data.get("structure_orientation",[]):
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		if int(edited_kinds.get(cell,0))!=57:continue
+		if not whole(row[3],0,8) or not LAN_STORE.sign_orientation_valid(int(row[3])) or sign_turns.has(cell):return false
+		sign_turns[cell]=int(row[3])
+		if LAN_STORE.wall_sign_mount(int(row[3])):
+			var support:=cell-LAN_STORE.torch_normal(int(row[3]))
+			if edited_kinds.has(support) and int(edited_kinds[support]) not in LAN_STORE.WALL_SIGN_SUPPORT:return false
 	if not roofs.is_empty():
 		for row:Array in data.get("structure_orientation",[]):
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
