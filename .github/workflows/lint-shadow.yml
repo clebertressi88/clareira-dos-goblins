@@ -1,0 +1,21 @@
+name: Validate sharded shadow workflow
+on:
+  push:
+    branches: [lab/reino-goblin-111-parallel-shadow]
+    paths: ['.github/workflows/lint-shadow.yml']
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check GitHub Actions syntax
+        shell: bash
+        run: |
+          set -eu
+          curl --fail --location --retry 2 -o /tmp/actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint -color .github/workflows/voxel-lab-shadow.yml
