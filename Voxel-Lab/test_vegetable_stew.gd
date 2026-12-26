@@ -13,6 +13,7 @@ func check(ok:bool,msg:String)->void:
 		errors+=1
 		printerr("STEW FAIL: "+msg)
 func clear_stock(g:Node)->void:
+	g.slot_items.fill(0);g.slot_amounts.fill(0)
 	for kind:int in g.inventory_kinds():
 		if g.durable_item(kind):g.equipment_items(kind).clear()
 		else:g.change_stock(kind,-g.stock(kind))
@@ -49,6 +50,7 @@ func fixture(host:Node,id:int,inv:Dictionary,hunger:float,hp:int=100)->void:
 	host.inventories[id]=inv.duplicate()
 	var record:Dictionary=host.profiles[host.participants[id]]
 	record["inventory"]=STORE.inventory_rows(inv)
+	record["slots"]=[0,0,0,0,0,0];record["hotbar_amounts"]=[0,0,0,0,0,0]
 	record["hunger"]=hunger
 	record["health"]=hp
 	host._send_stock(id)
@@ -85,12 +87,12 @@ func run()->void:
 	check(g.eat_crop_food(STEW) and g.stock(BOWL)==1 and g.stock(STEW)==0 and is_equal_approx(g.hunger,60) and g.health==45,"+40 hunger, returned container, no direct healing")
 	check(not g.eat_crop_food(STEW) and g.stock(BOWL)==1,"empty stack cannot duplicate bowl")
 	# Full backpack, last stew frees a slot; two stews do not.
-	clear_stock(g);g.change_stock(1,1216);g.change_stock(STEW,2);g.hunger=10
+	clear_stock(g);g.change_stock(1,1600);g.change_stock(STEW,2);g.hunger=10
 	check(g.inventory_occupied()==20 and not g.eat_crop_food(STEW) and g.stock(STEW)==2 and g.hunger==10 and g.stock(BOWL)==0 and g.hit_text.contains("Sem espaço"),"full backpack blocks eating safely")
 	g.change_stock(STEW,-1)
 	check(g.eat_crop_food(STEW) and g.stock(STEW)==0 and g.stock(BOWL)==1 and g.inventory_occupied()==20,"last stew releases slot and returns empty gamela")
 	# A partial bowl stack also allows eating while all 20 slots are used.
-	clear_stock(g);g.change_stock(1,1152);g.change_stock(STEW,2);g.change_stock(BOWL,63);g.hunger=10
+	clear_stock(g);g.change_stock(1,1536);g.change_stock(STEW,2);g.change_stock(BOWL,63);g.hunger=10
 	check(g.inventory_occupied()==20 and g.eat_crop_food(STEW) and g.stock(BOWL)==64 and g.stock(STEW)==1,"matching partial bowl stack fills exactly to 64")
 	g.hunger=100
 	check(not g.eat_crop_food(STEW) and g.stock(STEW)==1 and g.stock(BOWL)==64,"full hunger never spends stew")
@@ -132,17 +134,17 @@ func run()->void:
 	guest.request_eat(STEW)
 	await create_timer(.3).timeout
 	check(guest.game.stock(BOWL)==1,"LAN repeated request no second bowl")
-	fixture(host,id,{1:1216,STEW:2},10,45)
+	fixture(host,id,{1:1600,STEW:2},10,45)
 	await create_timer(.3).timeout
 	guest.request_eat(STEW)
 	await create_timer(.35).timeout
 	check(guest.game.stock(STEW)==2 and guest.game.stock(BOWL)==0 and guest.game.hunger<11 and guest.game.hit_text.contains("Sem espaço"),"LAN full inventory rejects with text")
-	fixture(host,id,{1:1216,STEW:1},10,45)
+	fixture(host,id,{1:1600,STEW:1},10,45)
 	await create_timer(.3).timeout
 	guest.request_eat(STEW)
 	await create_timer(.35).timeout
 	check(guest.game.stock(STEW)==0 and guest.game.stock(BOWL)==1 and guest.game.inventory_occupied()==20,"LAN last stew frees slot")
-	fixture(host,id,{1:1152,BOWL:63,STEW:2},10,45)
+	fixture(host,id,{1:1536,BOWL:63,STEW:2},10,45)
 	await create_timer(.3).timeout
 	guest.request_eat(STEW)
 	await create_timer(.35).timeout

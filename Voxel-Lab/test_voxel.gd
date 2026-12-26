@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.90" or game.get_window().title!="Reino Goblin 0.1.90" or menu_title.text!="Reino Goblin 0.1.90" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.90") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.91" or game.get_window().title!="Reino Goblin 0.1.91" or menu_title.text!="Reino Goblin 0.1.91" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.91") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -677,6 +677,10 @@ func _run() -> void:
 	var drop_id:=int(game.get("next_apple_id"))
 	game.set("selected",3)
 	game.set("stone_count",3)
+	if not game.call("assign_slot",3,3):
+		printerr("VOXEL FAIL: move stone to physical hotbar")
+		quit(1)
+		return
 	if not game.call("drop_selected") or int(game.get("stone_count"))!=2 or int(game.get("drop_kinds")[drop_id])!=3:
 		printerr("VOXEL FAIL: dropping one block")
 		quit(1)
@@ -707,13 +711,13 @@ func _run() -> void:
 		quit(1)
 		return
 	var drag_position:=Vector2((bar.size.x-468.0)/2.0+39.0+78.0*5.0,96.0)
-	game.set("inventory_open",true)
+	game.call("set_inventory",true,false)
 	if not game.call("_hotbar_accept_drop",drag_position,{"inventory_item":9}):
 		printerr("VOXEL FAIL: hotbar drag target")
 		quit(1)
 		return
-	game.call("_hotbar_receive_drop",drag_position,{"inventory_item":9})
-	game.set("inventory_open",false)
+	game.call("_hotbar_receive_drop",drag_position,{"inventory_item":9,"inventory_amount":1})
+	game.call("set_inventory",false)
 	if game.call("selected_material")!=9 or int(game.get("sapling_count"))!=1:
 		printerr("VOXEL FAIL: inventory drag preserves stock")
 		quit(1)
@@ -1131,6 +1135,7 @@ func _run() -> void:
 		if game.durable_item(kind):game.equipment_items(kind).clear()
 		elif game.stock(kind)>0:game.change_stock(kind,-game.stock(kind))
 	game.slot_items.fill(game.AIR)
+	game.slot_amounts.fill(0)
 	var crop_cell:=Vector3i(2,20,2)
 	edits[crop_cell+Vector3i.DOWN]=2
 	game.set("seed_count",1)
@@ -1294,6 +1299,7 @@ func _run() -> void:
 		if game.durable_item(kind):game.equipment_items(kind).clear()
 		elif game.stock(kind)>0:game.change_stock(kind,-game.stock(kind))
 	game.slot_items.fill(game.AIR)
+	game.slot_amounts.fill(0)
 	game.set("iron_ingot_count",30)
 	game.set("stick_count",20)
 	game.set("plank_count",20)

@@ -43,7 +43,7 @@ func run()->void:
 	if args.is_empty():
 		fixture();game.player.position=FIGHT
 		clear_animals()
-		game.slot_items[0]=0;game.selected=1
+		game.slot_items[0]=0;game.slot_amounts[0]=0;game.selected=1
 		check(game.rabbit_hide_mesh!=null and game.rabbit_hide_mesh.get_aabb().size.x>.3,"recognizable nonempty hide mesh")
 		for i in range(3):
 			var rabbit:Node3D=game.mob_manager.create_creature("rabbit",RABBIT)

@@ -26,6 +26,9 @@ const BUCKET_IDS := [12,13,63,64]
 const TOOL_IDS := [12,13,14,17,18,19,20,21,22,63,64,68,69,70,71,72]
 const MAX_WATER_SOURCES := 32
 const BIOME_WATER=preload("res://biome_water.gd")
+const RIVER_VALLEYS=preload("res://river_valleys.gd")
+static var cached_valley_seed:=0
+static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
@@ -77,36 +80,283 @@ static func inventory_occupied(inv:Dictionary)->int:
 		occupied+=ceili(float(maxi(0,int(inv[kind])))/inventory_stack_size(kind))
 	return occupied
 
-static func inventory_room(inv:Dictionary,kind:int)->int:
-	var used:=inventory_occupied(inv)
+# Hotbar allocation is an ownership partition of existing inventory totals.
+# Slot counts never exceed stock. Backpack remains 20 compact physical stacks.
+const HOTBAR_SLOTS:=6
+# Solo already supports these catalog kinds, while LAN profile validation
+# independently rejects IDs not supported by the host protocol.
+const HOTBAR_ITEMS:=ITEMS+[16,23,29,35,50,51,52,53,54,55,56]
+
+static func hotbar_backpack(inv:Dictionary,slots:Array,amounts:Array)->Dictionary:
+	var bag:=inv.duplicate()
+	for i in range(mini(slots.size(),amounts.size())):
+		var kind:=int(slots[i])
+		if kind<=0:continue
+		bag[kind]=maxi(0,int(bag.get(kind,0))-maxi(0,int(amounts[i])))
+	return bag
+
+static func hotbar_counts_valid(inv:Dictionary,slots:Variant,amounts:Variant)->bool:
+	if not slots is Array or not amounts is Array or slots.size()!=HOTBAR_SLOTS or amounts.size()!=HOTBAR_SLOTS:return false
+	var allocated:Dictionary={}
+	for i in range(HOTBAR_SLOTS):
+		if not whole(slots[i],0,255) or not whole(amounts[i],0,INVENTORY_STACK):return false
+		var kind:=int(slots[i])
+		var amount:=int(amounts[i])
+		if kind==0:
+			if amount!=0:return false
+			continue
+		if kind not in HOTBAR_ITEMS or amount<1 or amount>inventory_stack_size(kind):return false
+		allocated[kind]=int(allocated.get(kind,0))+amount
+		if int(allocated[kind])>int(inv.get(kind,0)):return false
+	return true
+
+# Legacy profile refs have no quantities. Allocate at most one actual stack
+# per ref from stock, without creating any stock, and clear empty references.
+static func hotbar_reconcile(inv:Dictionary,slots:Array=[],amounts:Array=[],spill:bool=true)->Dictionary:
+	var actual_slots:Array[int]=[]
+	var actual_amounts:Array[int]=[]
+	var remaining:=inv.duplicate()
+	for i in range(HOTBAR_SLOTS):
+		var kind:=int(slots[i]) if i<slots.size() else 0
+		var requested:=int(amounts[i]) if amounts.size()==HOTBAR_SLOTS else inventory_stack_size(kind)
+		var amount:=0
+		if kind in HOTBAR_ITEMS:
+			amount=clampi(requested,0,mini(inventory_stack_size(kind),maxi(0,int(remaining.get(kind,0)))))
+		actual_slots.append(kind if amount>0 else 0)
+		actual_amounts.append(amount)
+		if amount>0:remaining[kind]=int(remaining[kind])-amount
+	# Only when a new receipt cannot fit the 20 backpack stacks, use actual
+	# free/partial hotbar slots. Never truncate a legacy overflowing bag.
+	if spill and inventory_occupied(remaining)>INVENTORY_SLOTS:
+		for i in range(HOTBAR_SLOTS):
+			if actual_slots[i]<=0:continue
+			var kind:=actual_slots[i]
+			var move:=mini(inventory_stack_size(kind)-actual_amounts[i],int(remaining.get(kind,0)))
+			if move<=0:continue
+			actual_amounts[i]+=move
+			remaining[kind]=int(remaining[kind])-move
+			if inventory_occupied(remaining)<=INVENTORY_SLOTS:break
+		for i in range(HOTBAR_SLOTS):
+			if inventory_occupied(remaining)<=INVENTORY_SLOTS:break
+			if actual_slots[i]!=0:continue
+			var kind:=0
+			# Deterministic ordering, including tools, across all peers.
+			for candidate:int in HOTBAR_ITEMS:
+				if int(remaining.get(candidate,0))>0:
+					kind=candidate
+					break
+			if kind==0:break
+			var move:=mini(inventory_stack_size(kind),int(remaining.get(kind,0)))
+			actual_slots[i]=kind
+			actual_amounts[i]=move
+			remaining[kind]=int(remaining[kind])-move
+	return {"slots":actual_slots,"amounts":actual_amounts,"backpack":remaining}
+
+static func hotbar_pickup(inv:Dictionary,slots:Array,amounts:Array,kind:int,received:int)->Dictionary:
+	var layout:=hotbar_reconcile(inv,slots,amounts,false)
+	var ids:Array=layout["slots"]
+	var counts:Array=layout["amounts"]
+	var available:=mini(received,int(layout["backpack"].get(kind,0)))
+	var size:=inventory_stack_size(kind)
+	for phase in range(2):
+		for i in range(HOTBAR_SLOTS):
+			if available<=0:break
+			if (phase==0 and int(ids[i])!=kind) or (phase==1 and int(ids[i])!=0):continue
+			var add:=mini(available,size-int(counts[i]))
+			if add<=0:continue
+			ids[i]=kind
+			counts[i]=int(counts[i])+add
+			available-=add
+	return hotbar_reconcile(inv,ids,counts)
+
+static func hotbar_move(inv:Dictionary,slots:Array,amounts:Array,source:int,target:int,kind:int,amount:int)->Dictionary:
+	# source/target zero refer to backpack, 1..6 to physical hotbar cells.
+	if source<0 or source>HOTBAR_SLOTS or target<0 or target>HOTBAR_SLOTS or source==target or kind not in HOTBAR_ITEMS or amount<1:return {}
+	if not hotbar_counts_valid(inv,slots,amounts):return {}
+	var next_slots:=slots.duplicate()
+	var next_amounts:=amounts.duplicate()
+	var bag:=hotbar_backpack(inv,slots,amounts)
+	var old_used:=inventory_occupied(bag)
+	var source_amount:=int(bag.get(kind,0)) if source==0 else (int(amounts[source-1]) if int(slots[source-1])==kind else 0)
+	if amount>source_amount:return {}
+	if target==0:
+		next_amounts[source-1]=source_amount-amount
+		if int(next_amounts[source-1])==0:next_slots[source-1]=0
+	else:
+		var current:=int(slots[target-1])
+		var held:=int(amounts[target-1])
+		if current==kind and inventory_stack_size(kind)==1 and source>0 and amount==1:return {"slots":next_slots,"amounts":next_amounts}
+		if current==kind or current==0:
+			var moved:=mini(amount,inventory_stack_size(kind)-held)
+			if moved<=0:return {}
+			next_slots[target-1]=kind
+			next_amounts[target-1]=held+moved
+			if source>0:
+				next_amounts[source-1]=source_amount-moved
+				if int(next_amounts[source-1])==0:next_slots[source-1]=0
+		elif source==0:
+			if amount>inventory_stack_size(kind):return {}
+			next_slots[target-1]=kind
+			next_amounts[target-1]=amount
+		else:
+			if amount!=source_amount:return {}
+			next_slots[target-1]=kind
+			next_amounts[target-1]=source_amount
+			next_slots[source-1]=current
+			next_amounts[source-1]=held
+	if not hotbar_counts_valid(inv,next_slots,next_amounts):return {}
+	var new_used:=inventory_occupied(hotbar_backpack(inv,next_slots,next_amounts))
+	if new_used>INVENTORY_SLOTS and new_used>old_used:return {}
+	return {"slots":next_slots,"amounts":next_amounts}
+
+static func hotbar_tool_index(slots:Array,slot:int,kind:int)->int:
+	if slot<1 or slot>slots.size() or int(slots[slot-1])!=kind:return -1
+	var offset:=0
+	for i in range(slot-1):
+		if int(slots[i])==kind:offset+=1
+	return offset
+
+# Existing durable instances retain their wear. Their order is the physical
+# hotbar slot order for a given kind, followed by the backpack instance order.
+static func hotbar_reorder_tools(tools:Dictionary,old_slots:Array,new_slots:Array,source:int,target:int,kind:int,bag_offset:int=0,pickup:int=0)->Dictionary:
+	var held:Dictionary={}
+	var bags:Dictionary={}
+	for item:int in tools:
+		var uses:Array=tools[item].duplicate()
+		for i in range(old_slots.size()):
+			if int(old_slots[i])==item and not uses.is_empty():held[i+1]=[item,uses.pop_front()]
+		bags[item]=uses
+	if pickup>0:
+		var bag:Array=bags.get(kind,[])
+		var start:=maxi(0,bag.size()-pickup)
+		for i in range(new_slots.size()):
+			if int(new_slots[i])==kind and int(old_slots[i])!=kind and start<bag.size():
+				held[i+1]=[kind,bag.pop_at(start)]
+		bags[kind]=bag
+	else:
+		var moving:Array=[]
+		var displaced:Array=held.get(target,[]) if target>0 else []
+		if source>0:
+			moving=held.get(source,[])
+			held.erase(source)
+		elif kind in INVENTORY_DURABLE_IDS:
+			var bag:Array=bags.get(kind,[])
+			if bag_offset>=0 and bag_offset<bag.size():moving=[kind,bag.pop_at(bag_offset)]
+			bags[kind]=bag
+		if target>0:
+			held.erase(target)
+			if not moving.is_empty():held[target]=moving
+		elif not moving.is_empty():
+			var bag:Array=bags.get(int(moving[0]),[])
+			bag.append(moving[1])
+			bags[int(moving[0])]=bag
+		if not displaced.is_empty():
+			if source>0:held[source]=displaced
+			else:
+				var bag:Array=bags.get(int(displaced[0]),[])
+				bag.append(displaced[1])
+				bags[int(displaced[0])]=bag
+	var out:Dictionary={}
+	for item:int in tools:
+		var uses:Array=[]
+		for i in range(new_slots.size()):
+			var token:Array=held.get(i+1,[])
+			if not token.is_empty() and int(token[0])==item:uses.append(token[1])
+		uses.append_array(bags.get(item,[]))
+		# A malformed request must never drop wear values.
+		if uses.size()!=tools[item].size():return {}
+		out[item]=uses
+	return out
+
+# Plan real debits before touching stock. Explicit dragged hotbar sources get
+# priority; remaining requirements draw from the backpack, then hotbar.
+static func hotbar_debit_plan(inv:Dictionary,slots:Array,amounts:Array,needs:Dictionary,explicit:Array=[])->Dictionary:
+	if not hotbar_counts_valid(inv,slots,amounts):return {}
+	var ids:=slots.duplicate()
+	var counts:=amounts.duplicate()
+	var remaining:=needs.duplicate()
+	var bag:=hotbar_backpack(inv,slots,amounts)
+	for row in explicit:
+		if not row is Array or row.size()!=3 or not whole(row[0],1,6) or not whole(row[1],1,255) or not whole(row[2],1,1664):return {}
+		var i:=int(row[0])-1
+		var kind:=int(row[1])
+		var take:=int(row[2])
+		if int(ids[i])!=kind or take>int(counts[i]) or take>int(remaining.get(kind,0)):return {}
+		counts[i]=int(counts[i])-take
+		remaining[kind]=int(remaining[kind])-take
+		if int(counts[i])==0:ids[i]=0
+	for kind:int in remaining:
+		var lack:=maxi(0,int(remaining[kind])-int(bag.get(kind,0)))
+		for i in range(ids.size()):
+			if lack<=0:break
+			if int(ids[i])!=kind:continue
+			var take:=mini(lack,int(counts[i]))
+			counts[i]=int(counts[i])-take
+			lack-=take
+			if int(counts[i])==0:ids[i]=0
+		if lack>0:return {}
+	return {"slots":ids,"amounts":counts}
+
+# Consume one selected food and return exactly one container, as one transaction.
+static func hotbar_container_return(inv:Dictionary,slots:Array,amounts:Array,food:int,container:int,source:int=0)->Dictionary:
+	if int(inv.get(food,0))<=0:return {}
+	var debits:Array=[[source,food,1]] if source>0 else []
+	var layout:=hotbar_debit_plan(inv,slots,amounts,{food:1},debits)
+	if layout.is_empty():return {}
+	var trial:=inv.duplicate()
+	trial[food]=int(trial[food])-1
+	if int(trial[food])==0:trial.erase(food)
+	if inventory_room(trial,container,layout["slots"],layout["amounts"])<1:return {}
+	trial[container]=int(trial.get(container,0))+1
+	var out:=hotbar_pickup(trial,layout["slots"],layout["amounts"],container,1)
+	if not inventory_layout_fits(trial,out["slots"],out["amounts"]):return {}
+	out["inventory"]=trial
+	return out
+
+static func inventory_room(inv:Dictionary,kind:int,slots:Array=[],amounts:Array=[])->int:
+	var physical:=slots.size()==HOTBAR_SLOTS and amounts.size()==HOTBAR_SLOTS
+	var bag:=hotbar_backpack(inv,slots,amounts) if physical else inv
+	var used:=inventory_occupied(bag)
 	if used>INVENTORY_SLOTS:return 0
-	var count:=maxi(0,int(inv.get(kind,0)))
+	var count:=maxi(0,int(bag.get(kind,0)))
 	var size:=inventory_stack_size(kind)
 	var partial:=posmod(count,size)
 	var room:=(INVENTORY_SLOTS-used)*size+(size-partial if partial>0 else 0)
-	return maxi(0,mini(room,(MAX_TOOL_STACK if kind in INVENTORY_DURABLE_IDS else MAX_STOCK)-count))
+	if physical:
+		for i in range(HOTBAR_SLOTS):
+			if int(slots[i])==0:room+=size
+			elif int(slots[i])==kind:room+=size-int(amounts[i])
+	return maxi(0,mini(room,(MAX_TOOL_STACK if kind in INVENTORY_DURABLE_IDS else MAX_STOCK)-int(inv.get(kind,0))))
 
-static func inventory_recipe_fits(inv:Dictionary,needs:Dictionary,result:int,amount:int,batches:int=1)->bool:
+static func inventory_layout_fits(inv:Dictionary,slots:Array=[],amounts:Array=[])->bool:
+	if slots.size()!=HOTBAR_SLOTS or amounts.size()!=HOTBAR_SLOTS:return inventory_occupied(inv)<=INVENTORY_SLOTS
+	var layout:=hotbar_reconcile(inv,slots,amounts)
+	return inventory_occupied(layout["backpack"])<=INVENTORY_SLOTS
+
+static func inventory_recipe_fits(inv:Dictionary,needs:Dictionary,result:int,amount:int,batches:int=1,slots:Array=[],amounts:Array=[])->bool:
 	if result<=0 or amount<=0 or batches<=0:return false
 	var after:=inv.duplicate()
+	var totals:Dictionary={}
+	for kind:int in needs:totals[kind]=int(needs[kind])*batches
+	var planned:=hotbar_debit_plan(inv,slots,amounts,totals) if slots.size()==HOTBAR_SLOTS and amounts.size()==HOTBAR_SLOTS else {}
+	if slots.size()==HOTBAR_SLOTS and amounts.size()==HOTBAR_SLOTS and planned.is_empty():return false
 	for kind:int in needs:
 		var left:=int(after.get(kind,0))-int(needs[kind])*batches
 		if left<0:return false
 		after[kind]=left
 	after[result]=int(after.get(result,0))+amount*batches
 	if int(after[result])>(MAX_TOOL_STACK if result in INVENTORY_DURABLE_IDS else MAX_STOCK):return false
-	return inventory_occupied(after)<=INVENTORY_SLOTS
+	return inventory_layout_fits(after,planned.get("slots",slots),planned.get("amounts",amounts))
 
-static func inventory_recipe_limit(inv:Dictionary,needs:Dictionary,result:int,amount:int,maximum:int=1280)->int:
+static func inventory_recipe_limit(inv:Dictionary,needs:Dictionary,result:int,amount:int,maximum:int=1664,slots:Array=[],amounts:Array=[])->int:
 	if result<=0 or amount<=0 or needs.is_empty():return 0
-	var limit:=mini(maximum,floori(float(INVENTORY_SLOTS*inventory_stack_size(result))/amount))
+	var spaces:=INVENTORY_SLOTS+(HOTBAR_SLOTS if slots.size()==HOTBAR_SLOTS and amounts.size()==HOTBAR_SLOTS else 0)
+	var limit:=mini(maximum,floori(float(spaces*inventory_stack_size(result))/amount))
 	for kind:int in needs:
 		if int(needs[kind])<=0:return 0
 		limit=mini(limit,floori(float(int(inv.get(kind,0)))/int(needs[kind])))
-	# Non-monotonic near stack boundaries: a later batch can free a slot.
-	# Find the largest fitting whole transaction, never a partial recipe.
 	for count in range(limit,0,-1):
-		if inventory_recipe_fits(inv,needs,result,amount,count):return count
+		if inventory_recipe_fits(inv,needs,result,amount,count,slots,amounts):return count
 	return 0
 
 # Keep the remaining drop batches and their original expiration times.
@@ -217,6 +467,15 @@ static func harvest_seed_yield(seed_kind: int,ripe: bool) -> int:
 	if seed_kind==58: return 2 if randi_range(1,4)==1 else 1
 	return 2
 
+# Detached crops follow direct harvest's yield, but become ground loot.
+# Capacity must be checked for the maximum before invoking this RNG.
+static func harvest_ground_yield(seed_kind:int,ripe:bool)->Array[int]:
+	var result:Array[int]=[]
+	for _i in range(harvest_seed_yield(seed_kind,ripe)):
+		result.append(seed_kind)
+	if ripe:result.append(int(CROP_FOOD[seed_kind]))
+	return result
+
 # Apple frequency stays the original rule. The tree owner supplies the
 # immutable per-life sapling entitlement for this natural leaf.
 static func natural_leaf_loot(cell: Vector3i,sapling:bool=false) -> Array[int]:
@@ -315,12 +574,19 @@ static func valid_profile(record: Variant) -> bool:
 		if not row is Array or row.size()!=2 or not whole(row[0],1,74) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
+	if record.has("hotbar_amounts") and not hotbar_counts_valid(inventory_from_rows(rows),slots,record["hotbar_amounts"]):return false
 	return WOLF.valid(record.get("wolf_armor",[])) and valid_tools(record.get("tools",[]),inventory_from_rows(rows))
 
 static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation:int=1,seed:int=0) -> bool:
-	if terrain_generation not in [1,2,3,4,5] or (terrain_generation==5 and not SEEDS.valid(seed)): return false
-	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5] else 0)
+	if terrain_generation not in [1,2,3,4,5,6] or (terrain_generation in [5,6] and not SEEDS.valid(seed)): return false
+	var removal_limit:int=81+(BIOME_WATER.MAX_SOURCES if terrain_generation in [3,4,5,6] else 0)
 	if not custom is Array or not removed is Array or custom.size()>MAX_WATER_SOURCES or removed.size()>removal_limit: return false
+	var valley_levels:Dictionary={}
+	if terrain_generation==6 and not removed.is_empty():
+		if cached_valley_seed!=seed:
+			cached_valley_seed=seed
+			cached_valley_levels=RIVER_VALLEYS.prepare(seed)["levels"]
+		valley_levels=cached_valley_levels
 	for index: int in range(2):
 		var rows: Array=custom if index==0 else removed
 		var seen: Dictionary={}
@@ -329,7 +595,10 @@ static func valid_water_rows(custom: Variant,removed: Variant,terrain_generation
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			if seen.has(cell): return false
 			seen[cell]=true
-			if index==1 and not (cell.y==0 and (Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8 or (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0)))): return false
+			if index==1:
+				var pond_ok:=cell.y==0 and Vector2(cell.x-POND.x,cell.z-POND.y).length()<4.8
+				var river_ok:=int(valley_levels.get(Vector2i(cell.x,cell.z),-999))==cell.y if terrain_generation==6 else (terrain_generation in [3,4,5] and BIOME_WATER.natural_source_cell(cell,seed if terrain_generation==5 else 0))
+				if not pond_ok and not river_ok:return false
 	return true
 
 static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
@@ -351,10 +620,10 @@ static func valid_sapling_rows(plants:Variant,planted:Variant) -> bool:
 static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> bool:
 	if not data is Dictionary or data.get("format") not in [FORMAT,PREVIOUS_FORMAT,LEGACY_FORMAT] or not valid_token(data.get("world_id")) or not whole(data.get("generation",null),0,2000000000): return false
 	# Save transaction generation is independent from terrain generation; legacy maps retain v1.
-	if terrain_generation not in [1,2,3,4,5] or not whole(data.get("terrain_generation",1),1,5) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation not in [1,2,3,4,5,6] or not whole(data.get("terrain_generation",1),1,6) or int(data.get("terrain_generation",1))!=terrain_generation: return false
 	if terrain_generation!=1 and data.get("format")!=FORMAT: return false
 	if terrain_generation==4 and not whole(data.get("terrain_seed",null),BIOME_V4.SEED,BIOME_V4.SEED): return false
-	if terrain_generation==5 and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
+	if terrain_generation in [5,6] and (not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed):return false
 	if not valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed): return false
 	var day: Variant=data.get("day_clock",null)
 	if not valid_number(day) or float(day)<0.0 or float(day)>=1600.0: return false

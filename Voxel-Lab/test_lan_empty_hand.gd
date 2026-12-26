@@ -45,7 +45,8 @@ func run() -> void:
 	g.lan_mode=true
 	var cell:=Vector3i(2,19,2)
 	g.selected=6
-	g.slot_items[5]=g.ITEM_APPLE
+	g.slot_items[5]=g.AIR
+	g.slot_amounts[5]=0
 	g.change_stock(g.ITEM_APPLE,-g.stock(g.ITEM_APPLE))
 	await aim(g,cell,g.FURNACE)
 	g.lan_right_click(false)
@@ -53,10 +54,12 @@ func run() -> void:
 	g.set_inventory(false)
 	g.grant_tool(g.ITEM_WOOD_PICK,2)
 	g.slot_items[5]=g.ITEM_WOOD_PICK
+	g.slot_amounts[5]=1
 	g.lan_right_click(false)
 	if not check(g.active_storage_kind==g.FURNACE and g.storage_panel.visible and g.tool_remaining(g.ITEM_WOOD_PICK)==2,"held tool opens furnace without wear"): return
 	g.set_inventory(false)
 	g.slot_items[5]=g.ITEM_APPLE
+	g.slot_amounts[5]=1
 	g.change_stock(g.ITEM_APPLE,1)
 	g.lan_right_click(false)
 	if not check(g.active_storage_kind==g.FURNACE and g.stock(g.ITEM_APPLE)==1 and l.eats.is_empty(),"held real food opens targeted furnace instead of eating"): return
@@ -64,10 +67,12 @@ func run() -> void:
 	g.lan_right_click(true)
 	if not check(not g.inventory_open and l.eats.is_empty() and l.places.is_empty(),"Shift with food neither opens nor consumes"): return
 	g.slot_items[5]=g.DIRT
+	g.slot_amounts[5]=1
 	g.change_stock(g.DIRT,1)
 	g.lan_right_click(true)
 	if not check(not g.inventory_open and l.places.size()==1 and l.places[0]==[true,cell+Vector3i.BACK,g.DIRT,4],"Shift with placeable block requests neighboring placement"): return
-	g.slot_items[5]=g.ITEM_APPLE
+	g.slot_items[5]=g.AIR
+	g.slot_amounts[5]=0
 	g.change_stock(g.ITEM_APPLE,-g.stock(g.ITEM_APPLE))
 	await aim(g,cell,g.CHEST)
 	# Lower chest hit: the camera is aimed at the body rather than over its lid.
@@ -91,6 +96,8 @@ func run() -> void:
 	g.lan_right_click(false)
 	if not check(l.eats.is_empty() and l.places.size()==1,"empty slot against plain stone emits nothing"): return
 	g.change_stock(g.ITEM_APPLE,1)
+	g.slot_items[5]=g.ITEM_APPLE
+	g.slot_amounts[5]=1
 	g.lan_right_click(false)
 	if not check(l.eats==[g.ITEM_APPLE],"real food still eats away from interactive target"): return
 	print("LAN EMPTY HAND OK: actual camera targets and panels, empty/food/tool slots, chest view, workbench, gate, Shift placement, food preserved")

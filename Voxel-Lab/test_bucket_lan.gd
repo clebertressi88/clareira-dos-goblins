@@ -71,7 +71,8 @@ func run() -> void:
 		g.player.position=POS_A
 		g.ensure_near(POS_A)
 		await create_timer(.5).timeout
-		g.assign_slot(1,12)
+		if not check(g.assign_slot(1,12),"assign wooden bucket to physical hotbar"):return
+		if not check(await wait_for(func():return not l.hotbar_pending and g.selected_material()==12),"host confirms bucket in hotbar"):return
 		g.camera.look_at(Vector3(SOURCE)+Vector3.ONE*.5)
 		g.lan_right_click(false)
 		if not check(await wait_for(func(): return not l.bucket_pending and g.stock(13)==1 and g.tool_remaining(13)==4 and not g.custom_water_sources.has(SOURCE),8.0),"actual camera right-click pickup, source removed, no wear"): return

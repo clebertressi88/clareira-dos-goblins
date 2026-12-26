@@ -94,11 +94,11 @@ func run()->void:
 	check(g.block_at(b)==g.AIR and count_drops(g,g.IRON_ORE)==1 and g.tool_remaining(PICK)==178,"actual held mining ore")
 	g.cancel_mining()
 	for id in g.apple_drops.keys():g.remove_drop(id)
-	g.change_stock(g.GRASS,1216)
-	check(g.inventory_occupied()==20 and g.inventory_room(PICK)==0,"one tool each of 20 slots")
+	g.change_stock(g.GRASS,1600)
+	check(g.inventory_occupied()==20 and g.inventory_room(PICK)==0,"one tool occupies one of 26 physical slots (20 backpack + 6 hotbar)")
 	var chest:=Vector3i(2,19,4)
 	g.changes[chest]=g.CHEST
-	check(g.chest_transfer(chest,PICK,true,1)==1 and g.stock(PICK)==0,"solo chest stores worn pick")
+	check(g.chest_transfer(chest,PICK,true,1,0,Vector3i(0,-999,0),1)==1 and g.stock(PICK)==0,"solo chest stores worn pick")
 	check(g.chest_transfer(chest,PICK,false,1)==1 and g.tool_remaining(PICK)==178,"solo chest exact wear")
 	check(g.assign_slot(1,PICK) and g.drop_selected(),"Q actual drop")
 	var drop:int=g.next_apple_id-1

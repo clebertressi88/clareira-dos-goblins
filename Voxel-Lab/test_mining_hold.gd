@@ -50,7 +50,7 @@ func run() -> void:
 	game.player.rotation=Vector3.ZERO
 	game.camera.rotation=Vector3.ZERO
 	game.grant_tool(game.ITEM_STONE_AXE,1)
-	game.slot_items[0]=game.ITEM_STONE_AXE
+	game.assign_slot(1,game.ITEM_STONE_AXE)
 	game.selected=1
 	await settle()
 	var wood:int=game.stock(game.WOOD)
@@ -86,7 +86,10 @@ func run() -> void:
 	for p in [first,second,third]: game.changes[p]=game.WOOD
 	game.build_sector(game.sector_at(first))
 	game.grant_tool(game.ITEM_WOOD_AXE,1)
-	game.slot_items[0]=game.ITEM_WOOD_AXE
+	# The recording facade does not own inventory RPCs; configure the real local slot first.
+	game.lan_mode=false
+	game.assign_slot(1,game.ITEM_WOOD_AXE)
+	game.lan_mode=true
 	await settle()
 	hit=game.mining_ray()
 	if not check(hit_cell(hit)==first and game.start_mining(first),"LAN first selection"): return
