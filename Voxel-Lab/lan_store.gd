@@ -31,8 +31,11 @@ const WINDOW_DOOR:=79
 const WINDOW_DOOR_OPEN:=80
 const WINDOW_DOOR_TOP:=81
 const WINDOW_DOOR_TOP_OPEN:=82
-const MAX_ITEM_KIND:=WINDOW_DOOR
-const MAX_BLOCK_KIND:=WINDOW_DOOR_TOP_OPEN
+const RABBIT_RUG:=83
+const RUG_SUPPORT:=[1,2,3,4,5,10,15,40,41,46,47,65]
+const RUG_PATTERN:=[66,66,0,0,0,0,0,0,0]
+const MAX_ITEM_KIND:=RABBIT_RUG
+const MAX_BLOCK_KIND:=RABBIT_RUG
 const DOOR_ITEMS:=[24,WINDOW_DOOR]
 const DOOR_BASES:=[24,25,WINDOW_DOOR,WINDOW_DOOR_OPEN]
 const DOOR_TOPS:=[33,34,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]
@@ -51,7 +54,7 @@ static func door_base_kind(top:int)->int:
 	return top-2 if top in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN] else top-9
 const BED_ITEMS := [BED_HAY,BED_LEATHER]
 const BED_PARTS := [BED_HAY,BED_HAY_HEAD,BED_LEATHER,BED_LEATHER_HEAD]
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65,75,77,78,79,80,81,82]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65,75,77,78,79,80,81,82,83]
 const ORIENTED := [24,25,27,28,30,31,32,33,34,37,38,49,57,77,78,79,80,81,82]
 const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
@@ -66,7 +69,7 @@ static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,50,51,52,53,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77,79]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,50,51,52,53,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77,79,83]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -882,6 +885,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		turns[cell]=int(row[3])
 	for cell: Vector3i in seen:
 		var kind:=int(seen[cell])
+		if kind==RABBIT_RUG and seen.has(cell+Vector3i.DOWN) and int(seen[cell+Vector3i.DOWN]) not in RUG_SUPPORT:return false
 		if kind not in ORIENTED: continue
 		if not turns.has(cell):
 			if kind in [30,31,32]: continue # Legacy chest/furnace front and torch upright.
