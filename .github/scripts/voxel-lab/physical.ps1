@@ -140,3 +140,6 @@
           } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
           $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
           if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
+
+          $rabbitFrontPaw = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_frontpaw.gd -- --classico' (Join-Path $testRoot 'rabbit-frontpaw')
+          if ($rabbitFrontPaw -notmatch 'RABBIT FRONT PAW errors=0') { throw 'Conexao das patas do coelho ou pose idle falhou.' }
