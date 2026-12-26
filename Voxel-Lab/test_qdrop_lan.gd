@@ -129,17 +129,43 @@ func run() -> void:
 	await create_timer(.65).timeout
 	var amounts: Dictionary={}
 	for drop in host.ground_drops.values():
-		amounts[Vector2i(drop.kind,drop.get("uses",0))]=int(drop.amount)
-	if not check(amounts=={Vector2i(17,7):2,Vector2i(17,11):1,Vector2i(63,13):1,Vector2i(2,0):3},"exact compatible grouping and durability"): return
+		var key:=Vector2i(drop.kind,drop.get("uses",0))
+		amounts[key]=int(amounts.get(key,0))+int(drop.amount)
+		if int(drop.kind) in STORE.TOOL_IDS and not check(int(drop.amount)==1,"durable drop remains a single item even at equal wear"):return
+	if not check(amounts=={Vector2i(17,7):2,Vector2i(17,11):1,Vector2i(63,13):1,Vector2i(2,0):3} and host.ground_drops.size()==5,"exact material grouping, individual tools and wear"): return
 	if not check(host.save_now() and STORE.valid_world(STORE.read_valid(test_prefix+"_world.json",false)),"persist durable rows"): return
 	var rows: Array=host._ground_save_rows()
 	host._restore_ground_drops(rows)
-	if not check(host.ground_item_total==7 and host.ground_drops.size()==4,"restore exact durable ground stock"): return
+	if not check(host.ground_item_total==7 and host.ground_drops.size()==5,"restore individual durable ground stock"): return
+	# Old worlds saved equal-wear tools in one ground pile. Reconstruct
+	# precisely that legacy representation; collection must make separate
+	# physical cells without losing either tool or its durability.
+	var legacy:=rows.duplicate(true)
+	var first:=-1;var second:=-1
+	for i in range(legacy.size()):
+		if int(legacy[i][4])==17 and legacy[i].size()==8 and int(legacy[i][7])==7:
+			if first<0:first=i
+			else:second=i
+	if not check(first>=0 and second>first,"legacy equal wear fixture"):return
+	legacy[first][6].append_array(legacy[second][6]);legacy.remove_at(second)
+	host._restore_ground_drops(legacy)
+	if not check(host.ground_item_total==7 and host.ground_drops.size()==4,"old grouped tools preserved on load"):return
 	b.game.player.position=Vector3(10.5,.2,8.75)
 	await create_timer(2.4).timeout
 	if not check(host.ground_item_total==0 and b.game.inventory.get(17,0)==3 and b.game.inventory.get(63,0)==1 and b.game.inventory.get(2,0)==3,"peer collection no duplicate"): return
 	var wear: Array=b.game.tools.get(17,[])
 	wear.sort()
 	if not check(wear==[7,7,11] and b.game.tools.get(63,[])==[13],"exact wear transferred"): return
+	var rec:Dictionary=host.profiles[host.participants[bid]]
+	var physical:int=0
+	for i in range(rec["slots"].size()):
+		if int(rec["slots"][i])==17:
+			if not check(int(rec["hotbar_amounts"][i])==1,"legacy pickup splits hotbar cells"):return
+			physical+=1
+	for row:Array in rec["backpack_slots"]:
+		if int(row[0])==17:
+			if not check(int(row[1])==1,"legacy pickup splits bag cells"):return
+			physical+=1
+	if not check(physical==3,"all three pickaxes occupy unique cells"):return
 	print("QDROP LAN OK")
 	quit()

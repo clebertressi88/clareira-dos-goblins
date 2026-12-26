@@ -989,6 +989,10 @@ static func ground_bin(pos: Vector3,kind: int,uses: int) -> Vector4i:
 	return Vector4i(floori(pos.x/2.0),floori(pos.y/2.0),floori(pos.z/2.0),kind*1024+uses)
 
 static func ground_neighbors(bins: Dictionary,pos: Vector3,kind: int,uses: int) -> Array:
+	# Durable items are individual physical items even when their wear is
+	# identical. Old saved grouped drops remain readable and can be picked
+	# up into distinct one-item cells; never create a new durable stack.
+	if kind in INVENTORY_DURABLE_IDS or uses>0:return []
 	var key:=ground_bin(pos,kind,uses)
 	var out: Array=[]
 	for dz in range(-1,2):
