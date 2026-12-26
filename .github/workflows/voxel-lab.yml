@@ -868,6 +868,11 @@ jobs:
           if ($extra -notmatch 'SEEDED GENERATION OK') { throw 'Geracao unificada por semente falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_seeded_world.gd' (Join-Path $testRoot 'seeded-world-solo')
           if ($extra -notmatch 'SEEDED WORLD SOLO OK') { throw 'Troca de mundo solo e saves isolados falharam.' }
+          $viewProfile = Join-Path $testRoot 'local-graphics-view'
+          $view = Run-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd' $viewProfile
+          if ($view -notmatch 'VIEW DISTANCE SOLO errors=0') { throw 'Distancia local e seguranca do streaming falharam.' }
+          $viewReopen = Run-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --view-reopen' $viewProfile
+          if ($viewReopen -notmatch 'VIEW DISTANCE REOPEN errors=0') { throw 'Persistencia local da distancia falhou.' }
           foreach ($phase in @('initial','resume')) {
             $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_seeded_lan.gd -- --lan-host-seed 127.0.0.1 324553 $phase" (Join-Path $testRoot 'seeded-lan-host')
             Start-Sleep -Seconds 6
