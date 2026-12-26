@@ -193,9 +193,12 @@ func run() -> void:
 				lan._apply_block(soil,75,0,0,0)
 				for peer:int in lan.participants:
 					if peer!=1:lan._commit_block.rpc_id(peer,soil,75,0,0,0)
-			lan.call("request_crop",true,wheat_cell,58)
-			await create_timer(.2).timeout
-			lan.call("request_crop",true,potato_cell,60)
+			for crop:Vector3i in [wheat_cell,potato_cell]:
+				var seed_kind:=58 if crop==wheat_cell else 60
+				print("RESTART CROP PROBE before ",seed_kind," cell=",crop," old=",game.block_at(crop)," support=",game.solid_at(crop+Vector3i.DOWN)," reach=",lan._within_reach(1,crop)," pos=",game.player.position," stock=",game.stock(seed_kind)," oldcrop=",game.crop_kinds.get(crop,-1)," sapling=",game.lan_has_sapling(crop)," rate_age=",Time.get_ticks_msec()-int(lan.last_actions.get(1,0))," ready=",lan.ready_for_play," health=",game.health)
+				lan.call("request_crop",true,crop,seed_kind)
+				print("RESTART CROP PROBE after ",seed_kind," crop=",game.crop_kinds.get(crop,-1)," stock=",game.stock(seed_kind)," pos=",game.player.position," rate_age=",Time.get_ticks_msec()-int(lan.last_actions.get(1,0)))
+				if crop==wheat_cell:await create_timer(.2).timeout
 			if game.get("crop_kinds").get(wheat_cell)!=58 or game.get("crop_kinds").get(potato_cell)!=60:
 				fail("two crops in actual host")
 				return
