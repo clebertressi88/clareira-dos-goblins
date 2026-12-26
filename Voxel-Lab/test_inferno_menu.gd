@@ -34,7 +34,7 @@ func choose(list:OptionButton,profile:int,seed:int)->bool:
 	return false
 func only_family(list:OptionButton,inferno:bool)->bool:
 	for i in range(list.item_count):
-		if (int(list.get_item_metadata(i).get("profile",0))==SEEDS.INFERNO_PROFILE)!=inferno:return false
+		if SEEDS.is_inferno(int(list.get_item_metadata(i).get("profile",0)))!=inferno:return false
 	return true
 func exit_map(g:Node)->Node:
 	g.set_menu(true)
@@ -57,14 +57,14 @@ func run()->void:
 	Engine.max_fps=60
 	var args:=OS.get_cmdline_user_args()
 	var g:=await boot()
-	if not check(empty(g) and SEEDS.NEW_PROFILE==10 and SEEDS.INFERNO_PROFILE==11,"front menu with separate profile"):finish("BOOT");return
+	if not check(empty(g) and SEEDS.NEW_PROFILE==10 and SEEDS.INFERNO_PROFILE==11 and SEEDS.INFERNO_NEW_PROFILE==12,"front menu with separate profile"):finish("BOOT");return
 	if "host-case" in args:await host_case(g);return
 	if "guest-case" in args:await guest_case(g);return
 	if "reopen-case" in args:
 		if not inferno_panel(g,"Jogar sozinho no Inferno"):finish("REOPEN");return
-		if not check(choose(g.world_list,SEEDS.INFERNO_PROFILE,S),"Inferno save listed after fresh process"):finish("REOPEN");return
+		if not check(choose(g.world_list,SEEDS.INFERNO_NEW_PROFILE,S),"Inferno save listed after fresh process"):finish("REOPEN");return
 		g.world_continue_button.pressed.emit();await scene_changed;g=current_scene;g.set_physics_process(false)
-		check(g.terrain_generation==11 and g.changes.get(EDIT)==g.WOOD and g.stock(g.STONE)==7,"fresh process restores exact independent save")
+		check(g.terrain_generation==12 and g.changes.get(EDIT)==g.WOOD and g.stock(g.STONE)==7,"fresh process restores exact independent save")
 		g=await exit_map(g);check(empty(g),"fresh process returns menu")
 		finish("REOPEN");return
 	g.resume_menu_button.pressed.emit()
@@ -85,17 +85,17 @@ func run()->void:
 	if not inferno_panel(g,"Jogar sozinho no Inferno"):finish("SOLO");return
 	g.world_new_title.text="Reino de fogo";g.world_seed_input.text=str(S)
 	button(g.world_menu,"Jogar · criar novo mundo").pressed.emit();await scene_changed;g=current_scene;g.set_physics_process(false)
-	if not check(g.terrain_generation==11 and g.terrain_seed==S and g.active_save_path()==SEEDS.path_for(S,false,11) and g.active_save_path()!=normal_path and g.menu_subtitle.text.contains("INFERNO"),"same seed opens independent Inferno"):finish("SOLO");return
+	if not check(g.terrain_generation==12 and g.terrain_seed==S and g.active_save_path()==SEEDS.path_for(S,false,12) and g.active_save_path()!=normal_path and g.menu_subtitle.text.contains("INFERNO"),"same seed opens independent Inferno"):finish("SOLO");return
 	check(not g.changes.has(EDIT) and g.stock(g.STONE)!=3,"normal world edits and stock not loaded")
 	g.changes[EDIT]=g.WOOD;g.change_stock(g.STONE,7)
 	var inferno_path:String=g.active_save_path()
 	g=await exit_map(g)
 	check(empty(g) and FileAccess.get_file_as_bytes(normal_path)==normal_before and NAMES.read_name(inferno_path)=="Reino de fogo","Inferno save does not modify normal")
 	g.show_world_menu()
-	check(only_family(g.world_list,false) and choose(g.world_list,10,S) and not choose(g.world_list,11,S),"normal list still excludes Inferno")
+	check(only_family(g.world_list,false) and choose(g.world_list,10,S) and not choose(g.world_list,12,S),"normal list still excludes Inferno")
 	g.close_world_menu()
 	inferno_panel(g,"Jogar sozinho no Inferno")
-	check(only_family(g.world_list,true) and choose(g.world_list,11,S) and not choose(g.world_list,10,S),"Inferno list excludes normal world")
+	check(only_family(g.world_list,true) and choose(g.world_list,12,S) and not choose(g.world_list,10,S),"Inferno list excludes normal world")
 	var before:=FileAccess.get_file_as_bytes(inferno_path)
 	g.world_saved_title.text="Inferno do Davi";g.world_rename_button.pressed.emit()
 	check(NAMES.read_name(inferno_path)=="Inferno do Davi" and FileAccess.get_file_as_bytes(inferno_path)==before,"rename Inferno before play without changing terrain")
@@ -110,12 +110,12 @@ func start_host(g:Node,inferno:bool,fresh:bool)->Node:
 	check(g.lan_host_options.visible and only_family(g.lan_world_choice,inferno),"host selector separate family")
 	g.lan_address_list.clear();g.lan_address_list.add_item("127.0.0.1");g.lan_address_list.select(0)
 	if fresh:
-		check(choose(g.lan_world_choice,11 if inferno else 10,0),"correct preset before creating")
+		check(choose(g.lan_world_choice,12 if inferno else 10,0),"correct preset before creating")
 		check(g.lan_new_world_title.is_visible_in_tree(),"LAN name before playing")
 		g.lan_seed_input.text=str(S);g.lan_new_world_title.text="Inferno família" if inferno else "Normal família"
 		g.lan_pvp_option.button_pressed=inferno
 	else:
-		check(choose(g.lan_world_choice,11,S) and g.lan_pvp_option.button_pressed,"saved Inferno host PvP retained")
+		check(choose(g.lan_world_choice,12,S) and g.lan_pvp_option.button_pressed,"saved Inferno host PvP retained")
 	g.lan_start_button.pressed.emit();await scene_changed;return current_scene
 func host_case(g:Node)->void:
 	g=await start_host(g,false,true);g.set_physics_process(false)
@@ -125,7 +125,7 @@ func host_case(g:Node)->void:
 	g=await exit_map(g)
 	var normal_before:=FileAccess.get_file_as_bytes(normal_path)
 	g=await start_host(g,true,true);g.set_physics_process(false)
-	if not check(g.lan.hosting and g.lan.ready_for_play and g.terrain_generation==11 and g.lan.pvp and g.lan.world_path==SEEDS.path_for(S,true,11) and g.lan.world_id!=normal_id,"separate host save, new world ID, PvP on"):finish("HOST");return
+	if not check(g.lan.hosting and g.lan.ready_for_play and g.terrain_generation==12 and g.lan.pvp and g.lan.world_path==SEEDS.path_for(S,true,12) and g.lan.world_id!=normal_id,"separate host save, new world ID, PvP on"):finish("HOST");return
 	var id:String=g.lan.world_id
 	var path:String=g.lan.world_path
 	marker("inferno-menu-ready-1",id)
@@ -166,10 +166,10 @@ func guest_case(g:Node)->void:
 	check(g.lan_host_list.get_item_text(0).contains("Inferno") and g.lan_host_list.get_item_text(0).contains("PvP ligado"),"Inferno and PvP labels visible")
 	g.lan_join_button.pressed.emit();await scene_changed;g=current_scene;g.set_physics_process(false)
 	if not check(await wait_for(func():return g.lan.ready_for_play and g.stock(g.STONE)==7),"guest actually receives Inferno snapshot/stock"):finish("GUEST");return
-	check(g.terrain_generation==11 and g.terrain_seed==S and g.lan.pvp and g.menu_subtitle.text.contains("INFERNO"),"guest profile, seed and PvP authoritative")
+	check(g.terrain_generation==12 and g.terrain_seed==S and g.lan.pvp and g.menu_subtitle.text.contains("INFERNO"),"guest profile, seed and PvP authoritative")
 	var id:String=g.lan.world_id
 	g=await exit_map(g)
-	check(empty(g) and not SEEDS.exists(SEEDS.path_for(S,false,11)) and not SEEDS.exists(SEEDS.path_for(S,true,11)),"guest exit no local world file")
+	check(empty(g) and not SEEDS.exists(SEEDS.path_for(S,false,12)) and not SEEDS.exists(SEEDS.path_for(S,true,12)),"guest exit no local world file")
 	if not check(await wait_for(func():return FileAccess.file_exists("res://.godot/inferno-menu-ready-2")),"host reopened same save"):finish("GUEST");return
 	inferno_panel(g,"Entrar no Inferno LAN")
 	g.lan_manual_ip.text="127.0.0.1";g.lan_manual_button.pressed.emit();await scene_changed;g=current_scene;g.set_physics_process(false)
