@@ -67,8 +67,29 @@ func _run() -> void:
 	await click(button)
 	check(not book.visible and row.visible,"second actual click closes image book")
 	await click(button)
-	var first: Control=grid.get_child(0)
-	await click(first)
+	# Catalog order is presentation, not a recipe ID. New tools may appear
+	# before planks; explicitly choose the recipe the stock fixture can make.
+	var plank_index:=-1
+	var hoe_index:=-1
+	for i in range(entries.size()):
+		var entry:Array=entries[i]
+		if int(entry[0])==10 and entry[1].count(5)==1:plank_index=i
+		if int(entry[0])==76:hoe_index=i
+	check(plank_index>=0,"plank recipe present regardless of catalog order")
+	if plank_index<0:quit(1);return
+	# The new hoe can be selected even with missing ingredients, but only
+	# previews its ghost pattern; it may never grant a different recipe.
+	if hoe_index>=0:
+		var hoe:Control=grid.get_child(hoe_index)
+		book.ensure_control_visible(hoe)
+		await process_frame;await process_frame
+		await click(hoe)
+		check(not book.visible and row.visible and game.recipe_preview_index==hoe_index+1 and game.call("craft_grid_result")==Vector2i.ZERO and game.craft_result_button.disabled and snapshot()==before,"missing hoe renders ghost without consuming or creating stock")
+		await click(button)
+	var plank:Control=grid.get_child(plank_index)
+	book.ensure_control_visible(plank)
+	await process_frame;await process_frame
+	await click(plank)
 	check(not book.visible and row.visible,"selecting item returns to crafting")
 	check(game.call("craft_grid_result")==Vector2i(10,4) and snapshot()==before,"image selection previews without spending")
 	await click(game.get("craft_result_button"))
