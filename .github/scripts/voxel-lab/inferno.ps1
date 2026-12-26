@@ -70,3 +70,21 @@
               if ($h -notmatch 'INFERNO MENU HOST errors=0' -or $g -notmatch 'INFERNO MENU GUEST errors=0') { throw 'Menu, filtros e reentrada Inferno LAN falharam.' }
             } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
           } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
+
+          # Brightness must apply only to Inferno, including actual LAN guest profile.
+          $lightSolo = Run-Godot '--headless --path Voxel-Lab --script res://test_inferno_light.gd -- --world-inferno 987654' (Join-Path $testRoot 'inferno-light-solo')
+          if ($lightSolo -notmatch 'INFERNO LIGHT render .* errors=0 role=solo') { throw 'Iluminacao Inferno solo falhou.' }
+          $lightNormal = Run-Godot '--headless --path Voxel-Lab --script res://test_inferno_light.gd -- --classico' (Join-Path $testRoot 'inferno-light-normal')
+          if ($lightNormal -notmatch 'INFERNO LIGHT render .* errors=0 role=normal') { throw 'Iluminacao normal alterada.' }
+          $marker = 'inferno-light-host-ready'
+          Remove-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "Voxel-Lab/.godot/$marker") -Force -ErrorAction SilentlyContinue
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_inferno_light.gd -- --lan-host-inferno 127.0.0.1 987654' (Join-Path $testRoot 'inferno-light-host')
+          try {
+            Wait-InfernoReady $hostJob $marker
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_inferno_light.gd -- --lan-join 127.0.0.1 --inferno-only' (Join-Path $testRoot 'inferno-light-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'INFERNO LIGHT render .* errors=0 role=host' -or $g -notmatch 'INFERNO LIGHT render .* errors=0 role=guest') { throw 'Iluminacao Inferno LAN falhou.' }
+            } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
+          } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
