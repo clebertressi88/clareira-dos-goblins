@@ -657,8 +657,19 @@ var lan_address_list: OptionButton
 var lan_world_choice: OptionButton
 var lan_seed_input:LineEdit
 var lan_seed_row:HBoxContainer
+var lan_new_world_title:LineEdit
+var lan_rename_row:HBoxContainer
+var lan_saved_world_title:LineEdit
+var lan_world_rename:Button
 var world_menu:PanelContainer
 var world_seed_input:LineEdit
+var world_new_title:LineEdit
+var world_saved_title:LineEdit
+var world_rename_button:Button
+var active_lan_name_row:HBoxContainer
+var active_lan_title_field:LineEdit
+var active_lan_rename_button:Button
+const WORLD_NAMES=preload("res://world_names.gd")
 var world_list:OptionButton
 var world_status:Label
 var world_continue_button:Button
@@ -5083,8 +5094,17 @@ func make_menu(canvas: CanvasLayer) -> void:
 	menu_subtitle.name="WorldMenuSubtitle"
 	update_menu_subtitle()
 	menu_subtitle.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	menu_subtitle.clip_text=true
+	menu_subtitle.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
 	MENU_STYLE.label(menu_subtitle)
 	box.add_child(menu_subtitle)
+	if lan_mode:
+		active_lan_name_row=HBoxContainer.new()
+		box.add_child(active_lan_name_row)
+		active_lan_title_field=world_title_field(active_lan_name_row,"Nome deste mapa LAN (só no anfitrião)")
+		active_lan_rename_button=menu_button(active_lan_name_row,"Salvar nome","save",rename_active_lan_world)
+		active_lan_title_field.text_submitted.connect(func(_value:String):rename_active_lan_world())
+		active_lan_name_row.hide()
 	var grid:=GridContainer.new()
 	grid.columns=2
 	grid.add_theme_constant_override("h_separation",10)
@@ -5205,7 +5225,13 @@ func lan_rules_changed(pvp_enabled:bool,may_mine:bool)->void:
 	hud_update()
 
 func update_menu_subtitle()->void:
-	if is_instance_valid(menu_subtitle):menu_subtitle.text="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	if not is_instance_valid(menu_subtitle):return
+	var fallback:="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	# Guest sees only the normal seed/label, never a locally named host map.
+	var path: String=active_save_path() if not lan_mode else (str(lan.world_path) if is_instance_valid(lan) and lan.hosting else "")
+	var title:=WORLD_NAMES.read_name(path)
+	menu_subtitle.text=fallback if title.is_empty() else title+" · "+fallback
+	menu_subtitle.tooltip_text=menu_subtitle.text
 
 func fit_menu_panel(panel:PanelContainer,preferred:Vector2)->void:
 	if not is_inside_tree() or not is_instance_valid(panel):return
@@ -5241,6 +5267,93 @@ func seed_field(box:Container)->LineEdit:
 	box.add_child(entry)
 	return entry
 
+# Display labels are deliberately separate from OptionButton metadata and save paths.
+func world_title_field(box:Container,placeholder:String)->LineEdit:
+	var entry:=LineEdit.new()
+	entry.placeholder_text=placeholder
+	entry.max_length=WORLD_NAMES.MAX_LENGTH
+	entry.custom_minimum_size.y=42
+	entry.add_theme_font_size_override("font_size",18)
+	entry.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	box.add_child(entry)
+	return entry
+
+func world_choice_path(data:Dictionary,hosting:bool)->String:
+	var profile:=int(data.get("profile",0))
+	var seed:=int(data.get("seed",0))
+	if profile in [5,6,7]:return SEEDS.path_for(seed,hosting,profile)
+	if hosting:return [LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else ""
+	return {1:SAVE_PATH,-1:BIOMES_SAVE_PATH,2:CAVERN_V2_SAVE_PATH}.get(profile,"")
+
+func world_choice_default_label(data:Dictionary,hosting:bool)->String:
+	var profile:=int(data.get("profile",0))
+	var seed:=int(data.get("seed",0))
+	if profile in [5,6,7]:
+		if seed==0:return "Criar novo mundo (biomas + cavernas)"
+		if profile==5:return "Antigo · semente "+str(seed)
+		if profile==6:return ("Continuar · semente "+str(seed)+" (terreno anterior)") if hosting else ("Anterior · semente "+str(seed))
+		return ("Continuar · semente " if hosting else "Mundo · semente ")+str(seed)
+	var legacy: String=({1:"clássico",2:"cavernas",3:"biomas",4:"biomas e vilas"} if hosting else {1:"clássico",-1:"biomas",2:"cavernas"}).get(profile,"")
+	return "Antigo · "+legacy
+
+func world_choice_label(data:Dictionary,hosting:bool,fallback:String="")->String:
+	if fallback.is_empty():fallback=world_choice_default_label(data,hosting)
+	var title:=WORLD_NAMES.read_name(world_choice_path(data,hosting))
+	if title.is_empty():return fallback
+	var profile:=int(data["profile"])
+	var seed:=int(data["seed"])
+	var legacy:=fallback.trim_prefix("Antigo · ")
+	return title+" · semente "+str(seed)+" (v"+str(profile-4)+")" if profile in [5,6,7] else title+" · "+legacy
+
+func refresh_world_title_selection(hosting:bool)->void:
+	var choices:=lan_world_choice if hosting else world_list
+	var entry:=lan_saved_world_title if hosting else world_saved_title
+	var button:=lan_world_rename if hosting else world_rename_button
+	if not is_instance_valid(choices) or not is_instance_valid(entry) or not is_instance_valid(button):return
+	var data:Dictionary=choices.get_item_metadata(choices.selected) if choices.selected>=0 else {}
+	var path:=world_choice_path(data,hosting)
+	var exists:=SEEDS.exists(path)
+	entry.text=WORLD_NAMES.read_name(path) if exists else ""
+	entry.editable=exists
+	button.disabled=not exists
+	if hosting:
+		lan_seed_row.visible=not exists
+		lan_new_world_title.visible=not exists
+		lan_rename_row.visible=exists
+
+func rename_selected_world(hosting:bool)->void:
+	var choices:=lan_world_choice if hosting else world_list
+	var entry:=lan_saved_world_title if hosting else world_saved_title
+	var status:=lan_menu_status if hosting else world_status
+	if choices.selected<0:return
+	var data:Dictionary=choices.get_item_metadata(choices.selected)
+	var path:=world_choice_path(data,hosting)
+	if not SEEDS.exists(path):status.text="Não encontrei esse mundo salvo.";return
+	var title:=WORLD_NAMES.clean(entry.text)
+	if not WORLD_NAMES.write_name(path,title):status.text="Não foi possível salvar o nome. O mapa não foi alterado.";return
+	entry.text=title
+	choices.set_item_text(choices.selected,world_choice_label(data,hosting))
+	choices.set_item_tooltip(choices.selected,world_choice_label(data,hosting))
+	status.text="Nome padrão restaurado. Seu mundo está intacto." if title.is_empty() else "Nome salvo: "+title+". Seu mundo está intacto."
+	update_menu_subtitle()
+
+func refresh_active_lan_title()->void:
+	if not is_instance_valid(active_lan_name_row):return
+	var hosting:bool=lan_mode and is_instance_valid(lan) and lan.hosting and lan.ready_for_play and not lan_exit_pending
+	active_lan_name_row.visible=hosting
+	if hosting:active_lan_title_field.text=WORLD_NAMES.read_name(lan.world_path)
+
+func rename_active_lan_world()->void:
+	if not lan_mode or not is_instance_valid(lan) or not lan.hosting or not lan.ready_for_play or lan_exit_pending:return
+	var path:String=lan.world_path
+	if not SEEDS.exists(path):hit_text="Mapa LAN ainda não foi salvo.";hud_update();return
+	var title:=WORLD_NAMES.clean(active_lan_title_field.text)
+	if not WORLD_NAMES.write_name(path,title):hit_text="Não foi possível guardar o nome; o mapa está intacto.";hud_update();return
+	active_lan_title_field.text=title
+	update_menu_subtitle()
+	hit_text="Nome padrão restaurado." if title.is_empty() else "Mapa LAN: "+title
+	hud_update()
+
 func make_world_menu(root:Control)->void:
 	world_menu=PanelContainer.new()
 	root.add_child(world_menu)
@@ -5263,6 +5376,7 @@ func make_world_menu(root:Control)->void:
 	info.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(info)
 	box.add_child(info)
+	world_new_title=world_title_field(box,"Nome do novo mundo (opcional)")
 	var row:=HBoxContainer.new()
 	box.add_child(row)
 	world_seed_input=seed_field(row)
@@ -5270,7 +5384,7 @@ func make_world_menu(root:Control)->void:
 	menu_button(box,"Criar novo mundo","new",func():
 		var raw:=world_seed_input.text.strip_edges()
 		var seed:=SEEDS.random_unused(false,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
-		world_status.text=open_seeded_world(seed,false))
+		world_status.text=open_seeded_world(seed,false,SEEDS.NEW_PROFILE,world_new_title.text))
 	var sep:=HSeparator.new()
 	box.add_child(sep)
 	var saved_label:=Label.new()
@@ -5279,9 +5393,16 @@ func make_world_menu(root:Control)->void:
 	box.add_child(saved_label)
 	world_list=OptionButton.new()
 	world_list.custom_minimum_size.y=44
+	world_list.fit_to_longest_item=false
 	world_list.add_theme_font_size_override("font_size",18)
 	box.add_child(world_list)
 	world_continue_button=menu_button(box,"Continuar mundo salvo","play",continue_selected_world)
+	var rename_row:=HBoxContainer.new()
+	box.add_child(rename_row)
+	world_saved_title=world_title_field(rename_row,"Editar nome do mundo salvo")
+	world_rename_button=menu_button(rename_row,"Salvar nome","save",rename_selected_world.bind(false))
+	world_list.item_selected.connect(func(_index:int):refresh_world_title_selection(false))
+	world_saved_title.text_submitted.connect(func(_value:String):rename_selected_world(false))
 	world_status=Label.new()
 	world_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	world_status.custom_minimum_size.x=520
@@ -5291,8 +5412,11 @@ func make_world_menu(root:Control)->void:
 	world_menu.hide()
 
 func append_world_choice(list:OptionButton,label:String,profile:int,seed:int=0,id:int=-1)->void:
-	list.add_item(label,id)
-	list.set_item_metadata(list.item_count-1,{"profile":profile,"seed":seed})
+	var data:Dictionary={"profile":profile,"seed":seed}
+	var visible_name:=world_choice_label(data,list==lan_world_choice,label)
+	list.add_item(visible_name,id)
+	list.set_item_metadata(list.item_count-1,data)
+	list.set_item_tooltip(list.item_count-1,visible_name)
 
 func show_world_menu()->void:
 	if not is_instance_valid(world_menu) or lan_mode:return
@@ -5300,6 +5424,7 @@ func show_world_menu()->void:
 	world_menu.show()
 	world_list.clear()
 	world_seed_input.text=""
+	world_new_title.text=""
 	world_status.text=""
 	for seed:int in SEEDS.existing(false,7):append_world_choice(world_list,"Mundo · semente "+str(seed),7,seed)
 	for seed:int in SEEDS.existing(false,6):append_world_choice(world_list,"Anterior · semente "+str(seed),6,seed)
@@ -5307,8 +5432,10 @@ func show_world_menu()->void:
 	for old:Array in [[1,SAVE_PATH,"Antigo · clássico"],[-1,BIOMES_SAVE_PATH,"Antigo · biomas"],[2,CAVERN_V2_SAVE_PATH,"Antigo · cavernas"]]:
 		if SEEDS.exists(old[1]):append_world_choice(world_list,old[2],old[0])
 	world_continue_button.disabled=world_list.item_count==0
+	if world_list.item_count>0:world_list.select(0)
+	refresh_world_title_selection(false)
 	fit_game_menus.call_deferred()
-	world_seed_input.grab_focus()
+	world_new_title.grab_focus()
 
 func close_world_menu()->void:
 	if not is_instance_valid(world_menu):return
@@ -5324,7 +5451,7 @@ func continue_selected_world()->void:
 	if profile in [5,6,7]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
 	else:world_status.text=world_command(PackedStringArray(["/mundo","biomas" if profile==-1 else ("cavernas" if profile==2 else "classico")]))
 
-func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE)->String:
+func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE,new_world_title:String="")->String:
 	if profile not in [5,6,7]:return "Perfil de terreno inválido."
 	if not SEEDS.valid(seed):return "Digite uma semente de 1 a 2147483647 ou use Sortear."
 	if terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
@@ -5334,6 +5461,7 @@ func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE)->
 	if not continuing and found:return "Já existe um mundo com essa semente. Use Continuar."
 	if lan_mode:return "Saia da LAN antes de abrir outro mundo."
 	if not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
+	if not continuing and not WORLD_NAMES.write_name(SEEDS.path_for(seed,false,profile),new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(PackedStringArray([SEEDS.solo_arg(profile),str(seed)]))
 
 func switch_scene_args(args:PackedStringArray)->String:
@@ -5396,14 +5524,20 @@ func make_lan_menu(root: Control) -> void:
 	lan_world_choice=OptionButton.new()
 	lan_world_choice.add_theme_font_size_override("font_size",18)
 	lan_world_choice.custom_minimum_size.y=42
+	lan_world_choice.fit_to_longest_item=false
 	lan_host_options.add_child(lan_world_choice)
+	lan_new_world_title=world_title_field(lan_host_options,"Nome do novo mundo LAN (opcional)")
+	lan_rename_row=HBoxContainer.new()
+	lan_host_options.add_child(lan_rename_row)
+	lan_saved_world_title=world_title_field(lan_rename_row,"Editar nome do mundo LAN salvo")
+	lan_world_rename=menu_button(lan_rename_row,"Salvar nome","save",rename_selected_world.bind(true))
+	lan_saved_world_title.text_submitted.connect(func(_value:String):rename_selected_world(true))
 	lan_seed_row=HBoxContainer.new()
 	lan_host_options.add_child(lan_seed_row)
 	lan_seed_input=seed_field(lan_seed_row)
 	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true,SEEDS.NEW_PROFILE)))
 	lan_world_choice.item_selected.connect(func(_index:int):
-		var data:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
-		lan_seed_row.visible=int(data["profile"])==SEEDS.NEW_PROFILE and int(data["seed"])==0
+		refresh_world_title_selection(true)
 		refresh_lan_pvp_choice())
 	refresh_lan_world_choices()
 	lan_pvp_option=CheckBox.new()
@@ -5471,6 +5605,7 @@ func show_lan_menu(hosting: bool) -> void:
 	if hosting:
 		refresh_lan_world_choices()
 		lan_seed_input.text=""
+		lan_new_world_title.text=""
 		lan_address_list.clear()
 		var addresses:=LAN_SESSION.local_addresses()
 		for address: String in addresses:
@@ -5518,7 +5653,7 @@ func refresh_lan_world_choices()->void:
 	for old:Array in [[1,LAN_SESSION.HOST_SAVE,"Antigo · clássico"],[2,LAN_SESSION.HOST_CAVERN_SAVE,"Antigo · cavernas"],[3,LAN_SESSION.HOST_BIOMES_SAVE,"Antigo · biomas"],[4,LAN_SESSION.HOST_VILLAGES_SAVE,"Antigo · biomas e vilas"]]:
 		if SEEDS.exists(old[1]):append_world_choice(lan_world_choice,old[2],old[0])
 	lan_world_choice.select(0)
-	lan_seed_row.show()
+	refresh_world_title_selection(true)
 	refresh_lan_pvp_choice()
 
 func refresh_lan_pvp_choice()->void:
@@ -5537,8 +5672,10 @@ func start_lan_from_menu() -> void:
 	var profile:=int(data["profile"])
 	var seed:=int(data["seed"])
 	var args:=PackedStringArray(["/lan"])
+	var new_name:Variant=null
 	if profile in [5,6,7]:
 		if seed==0:
+			new_name=lan_new_world_title.text
 			var raw:=lan_seed_input.text.strip_edges()
 			seed=SEEDS.random_unused(true,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
 			if not SEEDS.valid(seed):
@@ -5551,7 +5688,7 @@ func start_lan_from_menu() -> void:
 	else:
 		args.append_array(PackedStringArray([["host","host-cavernas","host-biomas","host-vilas"][profile-1],address]))
 	if lan_pvp_option.button_pressed:args.append("pvp")
-	var result:=lan_command(args)
+	var result:=lan_command(args,new_name)
 	if not result.is_empty():lan_menu_status.text=result
 
 func join_lan_from_menu(address: String) -> void:
@@ -8794,7 +8931,7 @@ func execute_command(raw: String) -> String:
 	edge_anchor=false
 	return ""
 
-func lan_command(parts:PackedStringArray)->String:
+func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 	var help: String="LAN: mundo salvo no anfitrião. Use Criar LAN ou Entrar LAN. /lan host-seed IP semente [pvp], /lan join IP [nome], /lan sair. IPs: "+", ".join(LAN_SESSION.local_addresses())
 	if parts.size()<2:return help
 	var action:=parts[1].to_lower()
@@ -8827,6 +8964,10 @@ func lan_command(parts:PackedStringArray)->String:
 	if not lan_mode:
 		if not save_lab():return "Não foi possível salvar o mundo solo."
 		get_tree().root.set_meta(RETURN_SOLO_META,current_solo_boot_args())
+	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3"]:
+		var name_profile:=7 if args[0]=="--lan-host-seed-v3" else (6 if args[0]=="--lan-host-seed-v2" else 5)
+		var name_path:=SEEDS.path_for(SEEDS.parse(args[2]),true,name_profile)
+		if not SEEDS.exists(name_path) and not WORLD_NAMES.write_name(name_path,new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(args)
 
 func remember_command(raw: String) -> void:
@@ -9860,6 +10001,9 @@ void fragment() {
 		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
 		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6,7] else 0)
 		if not started and not hosting: lan.call("_mark_guest_disconnected",str(lan.get("status")).trim_prefix("LAN: "))
+		if started and hosting:
+			update_menu_subtitle()
+			refresh_active_lan_title()
 		hud_update()
 
 func movement_speed(running: bool) -> float:

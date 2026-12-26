@@ -834,6 +834,8 @@ jobs:
           if ($extra -notmatch 'SEEDED GENERATION OK') { throw 'Geracao unificada por semente falhou.' }
           $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_seeded_world.gd' (Join-Path $testRoot 'seeded-world-solo')
           if ($extra -notmatch 'SEEDED WORLD SOLO OK') { throw 'Troca de mundo solo e saves isolados falharam.' }
+          $worldNames = Run-Godot '--headless --path Voxel-Lab --script res://test_world_names.gd' (Join-Path $testRoot 'world-names-solo')
+          if ($worldNames -notmatch 'WORLD NAME SOLO errors=0') { throw 'Nomes locais de mundos, legado, separacao dos saves e renomeacao falharam.' }
           foreach ($phase in @('initial','resume')) {
             $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_seeded_lan.gd -- --lan-host-seed 127.0.0.1 324553 $phase" (Join-Path $testRoot 'seeded-lan-host')
             Start-Sleep -Seconds 6
