@@ -278,7 +278,10 @@ func lan_run(host: bool) -> void:
 		check(mark(world_id,"half_withdrawn"),"half withdrawal marker")
 		await create_timer(.3).timeout
 		await drag(chest_tile(game.WOOD),game.chest_inventory_buttons[game.WOOD])
-		if not check(await wait_for(func(): return stock(game.WOOD)==71 and amount(game.WOOD)==0),"guest actual drag all"): quit(1); return
+		if not check(await wait_for(func(): return stock(game.WOOD)==64 and amount(game.WOOD)==7),"guest drag first physical pile only"):quit(1);return
+		await create_timer(.15).timeout
+		await drag(chest_tile(game.WOOD),game.chest_inventory_buttons[game.WOOD])
+		if not check(await wait_for(func(): return stock(game.WOOD)==71 and amount(game.WOOD)==0),"guest actual drag second pile"):quit(1);return
 		check(mark(world_id,"guest_drag"),"drag marker")
 		if not check(await wait_for(func(): return observed(world_id,"race_ready") and amount(game.WOOD)==7,15),"race ready replicated"): quit(1); return
 		var tile:=chest_tile(game.WOOD)
