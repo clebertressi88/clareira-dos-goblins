@@ -63,7 +63,7 @@ func initial()->void:
 	var stone_before:int=game.stock(3)
 	var sand_before:int=game.stock(46)
 	await click(b)
-	check(not game.recipe_book_panel.visible and game.recipe_crafting_row.visible,"unavailable click opens real grid")
+	check(game.recipe_book_panel.visible and game.recipe_crafting_row.visible,"unavailable click previews in adjacent real grid")
 	check(game.recipe_preview_pattern==[3,3,3,0,11,0,0,11,0],"full expected recipe")
 	check(game.craft_cells==[3,0,0,0,0,0,0,0,0],"only owned stone reserved, no missing item in real grid")
 	var ghost_count:=0
@@ -76,7 +76,6 @@ func initial()->void:
 	check(game.craft_result_button.disabled and game.craft_grid_result()==Vector2i.ZERO and game.craft_result_icon.get("inventory_id")==18 and game.recipe_feedback.text.contains("Faltam"),"grey expected result; incomplete pick cannot become sand")
 	game.take_craft_result(false)
 	check(game.stock(3)==stone_before and game.stock(46)==sand_before and game.stock(18)==0 and not (game.lan_mode and game.lan.craft_pending),"incomplete preview never crafts/spends or sends LAN request")
-	await click(game.recipe_book_button)
 	await process_frame;await process_frame
 	game.recipe_book_panel.scroll_vertical=roundi(b.position.y)
 	await process_frame;await process_frame
