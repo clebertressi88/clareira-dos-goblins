@@ -1101,12 +1101,16 @@ jobs:
           } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
           $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
           if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
+          $brandIcon = Run-Godot '--headless --path Voxel-Lab --script res://test_brand_icon.gd' (Join-Path $testRoot 'brand-icon')
+          if ($brandIcon -notmatch 'REINO ICON TEST ERRORS 0') { throw 'Identidade visual Reino Goblin invalida.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
           $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
           $exe = Join-Path $dist 'Clareira-Voxel-Lab.exe'
           $null = Run-Godot "--headless --path Voxel-Lab --export-release `"Windows Desktop`" `"$exe`""
           if (-not (Test-Path $exe)) { throw 'EXE ausente.' }
+          $nativeIcon = Run-Godot "--headless --path Voxel-Lab --script res://verify_windows_icon.gd -- `"$exe`"" (Join-Path $testRoot 'native-icon-pe')
+          if ($nativeIcon -notmatch 'WINDOWS ICON PE OK') { throw 'EXE sem os seis icones nativos aprovados.' }
           $env:GITHUB_SHA | Set-Content -LiteralPath (Join-Path $dist 'versao-github.txt') -Encoding ascii
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Clareira-Voxel-Lab.exe" | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii

@@ -1,11 +1,13 @@
 config_version=5
 [application]
 config/name="Reino Goblin"
+config/icon="res://branding/reino-goblin.png"
+config/windows_native_icon="res://branding/reino-goblin.ico"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="Godot/app_userdata/Clareira - Laboratorio Voxel"
 config/custom_user_dir_name.linux="godot/app_userdata/Clareira - Laboratorio Voxel"
 config/custom_user_dir_name.bsd="godot/app_userdata/Clareira - Laboratorio Voxel"
-config/version="0.1.110"
+config/version="0.1.111"
 run/main_scene="res://startup_menu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 [display]

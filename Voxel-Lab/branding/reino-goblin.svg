@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+  <title>Reino Goblin — marca original</title>
+  <desc>Emblema facetado de um goblin com orelhas pontudas, olhos claros, presas e coroa de metal rústico.</desc>
+  <!-- Distinct cut-corner badge, transparent outside. No borrowed artwork. -->
+  <path d="M11 2H53L62 11V53L53 62H11L2 53V11Z" fill="#152725"/>
+  <path d="M12 4H52L60 12V52L52 60H12L4 52V12Z" fill="#253C35" stroke="#C7A66E" stroke-width="2.2" stroke-linejoin="bevel"/>
+  <path d="M12 7H52L57 12V15L52 10H12L7 15V12Z" fill="#53634D"/>
+  <path d="M7 48L15 56H49L57 48V51L52 57H12L7 52Z" fill="#182D29"/>
+
+  <!-- Long asymmetric facets make the goblin read even at shell-icon size. -->
+  <path d="M6 18L21 24L24 14H40L43 24L58 18L55 32L46 38L45 45L37 54H27L19 45L18 38L9 32Z" fill="#9EBB69" stroke="#101E1A" stroke-width="2.9" stroke-linejoin="bevel"/>
+  <path d="M9 21L20 27L18 34L11 29Z" fill="#E2C185"/>
+  <path d="M55 21L44 27L46 34L53 29Z" fill="#C9A76C"/>
+  <path d="M23 18H39L43 30L41 44L34 52H27L20 44L18 30Z" fill="#BCD18C"/>
+  <path d="M39 18L43 30L41 44L34 52H32L35 39L36 25Z" fill="#6D8C51"/>
+  <path d="M20 38L24 42L27 49L22 45Z" fill="#758F4D"/>
+  <path d="M24 21L32 19L39 22L37 28L24 27Z" fill="#D3DB9D"/>
+  <!-- Three-point crown, not a separate letter: recognisable kingdom silhouette. -->
+  <path d="M22 9L28 13L32 6L36 13L42 9L39 20H25Z" fill="#E6BB71" stroke="#16251E" stroke-width="2.4" stroke-linejoin="bevel"/>
+  <path d="M25 16H39L38 19H26Z" fill="#986234"/>
+  <path d="M32 7L34 13L32 16L30 13Z" fill="#F3E2AC"/>
+
+  <!-- Pale eyes against heavy dark brows; contrast works without colour. -->
+  <path d="M19 27L29 30L28 36L20 35Z M45 27L35 30L36 36L44 35Z" fill="#18251C"/>
+  <path d="M21 29L27 31L26 34L21 33Z M43 29L37 31L38 34L43 33Z" fill="#FCF1D0"/>
+  <path d="M24 30H26V34H24Z M38 30H40V34H38Z" fill="#31472D"/>
+  <path d="M32 31L28 38L32 40L36 38Z" fill="#557249" stroke="#263B29" stroke-width="1.2" stroke-linejoin="bevel"/>
+  <path d="M23 42L28 41L32 43L36 41L41 42L38 48L32 50L26 48Z" fill="#263126"/>
+  <path d="M26 42L29 43L27 47Z M38 42L35 43L37 47Z" fill="#F4E7BF"/>
+  <path d="M30 49H34L32 51Z" fill="#A6B978"/>
+</svg>
