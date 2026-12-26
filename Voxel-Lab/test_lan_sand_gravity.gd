@@ -58,7 +58,15 @@ func run()->void:
 		if not check(l.save_now(),"host checkpoint"): return
 		print("SAND LAN HOST READY")
 		if not check(await wait_for(func():return l.participants.size()==3,35),"two guests admitted"): return
-		if not resume:
+		if resume:
+			# Keep both restored guests connected until the host has observed
+			# all three simultaneous participants. A reliable test-only stock
+			# grant releases them; neither may leave during the join race.
+			for id:int in l.participants:
+				if id!=1:
+					if not check(int(l.inventories[id].get(g.STONE,0))==0 and l._stock_add(id,g.STONE,1),"resume barrier grant"): return
+					l._send_stock(id)
+		else:
 			if not check(await wait_for(func():
 				var near_guard:=false
 				var near_other:=false
@@ -98,6 +106,7 @@ func run()->void:
 		if not check(await wait_for(func():return l.ready_for_play,35),"guest ready"): return
 		if resume:
 			if not check(stacked(g) and pond_state(g) and g.stock(g.SAND)==0,"guest reconnect receives saved sand not inventory"): return
+			if not check(await wait_for(func():return g.stock(g.STONE)==1 and not l.disconnection_seen,40),"host observed both restored guests before release"): return
 		else:
 			g.player.position=Vector3(4.5,9.05,4.5) if guard else Vector3(8.5,10.0,4.5)
 			g.ensure_near(g.player.position)
