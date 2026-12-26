@@ -141,6 +141,7 @@ const TORCH_RULES=preload("res://lan_store.gd")
 const TORCH_RAY_LAYER:=8
 const DOOR_TOP := 33
 const DOOR_TOP_OPEN := 34
+const RABBIT_RUG:=TORCH_RULES.RABBIT_RUG
 const WINDOW_DOOR:=TORCH_RULES.WINDOW_DOOR
 const WINDOW_DOOR_OPEN:=TORCH_RULES.WINDOW_DOOR_OPEN
 const WINDOW_DOOR_TOP:=TORCH_RULES.WINDOW_DOOR_TOP
@@ -225,8 +226,8 @@ var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
 var charcoal_mesh: ArrayMesh
 var charcoal_material:=StandardMaterial3D.new()
-const STRUCTURE_ITEMS := [DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
-const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+const STRUCTURE_ITEMS := [DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,RABBIT_RUG,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
 var chest_lids: Dictionary={}
@@ -2596,9 +2597,13 @@ func advance_decay(dt: float) -> void:
 func selected_material() -> int:
 	return slot_items[selected-1] if slot_amounts[selected-1]>0 and stock(slot_items[selected-1])>0 else AIR
 
+func water_at_overlay(p:Vector3i)->bool:
+	var kind:=block_at(p)
+	return kind==WATER or (kind==RABBIT_RUG and flooded.has(p))
+
 func in_water(pos: Vector3) -> bool:
 	var p := Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
-	return block_at(p)==WATER and (block_at(p+Vector3i.UP)==WATER or pos.y-float(p.y)<=surface_height(p))
+	return water_at_overlay(p) and (water_at_overlay(p+Vector3i.UP) or pos.y-float(p.y)<=surface_height(p))
 
 # Remote underground generation: preserve the original spawn region and every saved edit.
 func deep_cavern(p: Vector3i,top: int) -> bool:
@@ -2647,7 +2652,8 @@ func solid_at(p: Vector3i) -> int:
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<MIN_Y or p.y>MAX_Y:
 		return AIR
 	if changes.has(p):
-		return int(changes[p])
+		var edited:=int(changes[p])
+		return AIR if edited==RABBIT_RUG else edited
 	if feature_blocks.has(p):
 		return int(feature_blocks[p])
 	if p.y==MIN_Y:
@@ -2676,7 +2682,9 @@ func solid_at(p: Vector3i) -> int:
 
 func block_at(p: Vector3i) -> int:
 	var solid := solid_at(p)
-	if solid==AIR and flooded.has(p): return WATER
+	if solid==AIR:
+		if int(changes.get(p,AIR))==RABBIT_RUG:return RABBIT_RUG
+		if flooded.has(p):return WATER
 	return solid
 
 func surface_height(p: Vector3i) -> float:
@@ -2741,7 +2749,7 @@ func refresh_bucket_water() -> void:
 func bucket_water_edit(p: Vector3i,collect: bool) -> bool:
 	if p.y<=MIN_Y or p.y>MAX_Y or p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or solid_at(p)!=AIR: return false
 	if collect:
-		if not bucket_available_source(p) or (not lan_mode and block_at(p)!=WATER): return false
+		if not bucket_available_source(p) or (not lan_mode and not water_at_overlay(p)): return false
 		if custom_water_sources.has(p): custom_water_sources.erase(p)
 		elif is_natural_water_source(p): removed_water_sources[p]=true
 		elif renewable_water_sources.has(p): return true # original renewable-water rule
@@ -2809,7 +2817,7 @@ func pour_water_in_view(kind: int=ITEM_WATER_BUCKET) -> bool:
 		var pos:=origin+direction*(float(i)*.05)
 		var p:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 		if solid_at(p)!=AIR: break
-		if block_at(p)==WATER and in_water(pos): return place_water(p,kind)
+		if water_at_overlay(p) and in_water(pos): return place_water(p,kind)
 	return false
 
 func pick_water_in_view(kind: int=ITEM_BUCKET) -> bool:
@@ -2819,7 +2827,7 @@ func pick_water_in_view(kind: int=ITEM_BUCKET) -> bool:
 		var pos:=origin+direction*(float(i)*.05)
 		var p:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 		if solid_at(p)!=AIR: break
-		if block_at(p)==WATER and bucket_available_source(p): return collect_water(p,kind)
+		if water_at_overlay(p) and bucket_available_source(p): return collect_water(p,kind)
 	hit_text="Mire numa fonte de água próxima."
 	return false
 
@@ -2981,7 +2989,7 @@ func _perf_advance_water(dt: float) -> void:
 				dirty[sector_at(p+n)]=true
 	var exposed_drains: Array[Vector3i]=[]
 	for p: Vector3i in draining.keys():
-		if block_at(p+Vector3i.UP)!=WATER: exposed_drains.append(p)
+		if not water_at_overlay(p+Vector3i.UP): exposed_drains.append(p)
 	for p: Vector3i in exposed_drains:
 		var progress := float(draining[p])-.075
 		if progress<=0.0:
@@ -3393,6 +3401,12 @@ func append_window_frame(st:SurfaceTool,p:Vector3i,kind:int,turn:int,world_neigh
 	return faces
 
 func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world_neighbors: bool=false) -> int:
+	if kind==RABBIT_RUG:
+		# Flattened pelt, light stitched border and offset rectangular sections
+		# keep the silhouette obvious, without relying on hue.
+		var count:=structure_box(st,p,Vector3(.045,.004,.075),Vector3(.955,.024,.925),BED_PELT_TILE,0,Color("#9c795b"))
+		count+=structure_box(st,p,Vector3(.095,.024,.125),Vector3(.905,.038,.875),BED_PELT_TILE,0,Color("#d9c4ab"))
+		return count
 	var faces:=0
 	if kind in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]:return append_window_frame(st,p,kind,turn,world_neighbors)
 	if kind in DOOR_PARTS:
@@ -3522,7 +3536,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 							glass.add_vertex(corners[i])
 						glass_faces+=1
 					continue
-				if kind==TORCH:
+				if kind in [TORCH,RABBIT_RUG]:
 					torch_faces+=append_structure_mesh(torch,p,kind,int(structure_orientation.get(p,0)),true)
 					continue
 				if kind==FARMLAND:
@@ -3763,7 +3777,7 @@ func rebuild_flooded_index() -> void:
 		index_flooded_cell(p)
 
 func water_mesh_height(p:Vector3i) -> float:
-	return 1.0 if block_at(p+Vector3i.UP)==WATER else surface_height(p)
+	return 1.0 if water_at_overlay(p+Vector3i.UP) else surface_height(p)
 
 func mark_water_mesh_neighbors(dirty:Dictionary,p:Vector3i) -> void:
 	dirty[sector_at(p)]=true
@@ -3779,6 +3793,7 @@ func build_water_sector(key: Vector2i) -> void:
 		for face: Array in FACE_DATA:
 			var n: Vector3i=face[0]
 			var neighbor := block_at(p+n)
+			if neighbor==RABBIT_RUG:neighbor=WATER if flooded.has(p+n) else AIR
 			var lower:=water_mesh_height(p+n) if neighbor==WATER and n.y==0 else 0.0
 			var low_water:=neighbor==WATER and n.y==0 and lower<height
 			# A solid ceiling does not make a partial water cell full. Its actual
@@ -4298,6 +4313,9 @@ func sand_apply_final(source:Vector3i,destination:Vector3i) -> void:
 	# Called by the local solo authority or by a host-authorized reliable RPC.
 	# Both overrides exist before physics rebuild/save: no falling entity in
 	# the save, no drop, no transfer of inventory and no partial transaction.
+	if not lan_mode:
+		detach_solo_rug(source+Vector3i.UP)
+		detach_solo_rug(destination)
 	sand_end_visual(source,false)
 	sand_end_visual(destination,false)
 	changes[source]=AIR
@@ -4562,6 +4580,7 @@ func player_dig_block(p: Vector3i) -> int:
 	for pos: Vector3i in stems:
 		lan_queue_tree_decay_after_edit(pos)
 		detach_solo_torches(pos)
+		detach_solo_rug(pos+Vector3i.UP)
 		drop_mined(pos,WOOD)
 	for pos: Vector3i in leaves: maybe_drop_apple(pos)
 	if wet: recompute_water(dirty)
@@ -4590,6 +4609,7 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 	var natural_leaf:=kind==LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES
 	changes[p]=AIR
 	detach_solo_torches(p)
+	detach_solo_rug(p+Vector3i.UP)
 	drop_detached_crop(p+Vector3i.UP)
 	drop_detached_sapling(p+Vector3i.UP)
 	if natural_leaf: maybe_drop_apple(p)
@@ -4653,12 +4673,20 @@ func detach_solo_torches(support: Vector3i) -> void:
 	if lan_mode: return
 	for p: Vector3i in attached_torches(support): dig_structure(p,TORCH,true)
 
+func rug_supported(p:Vector3i)->bool:
+	return p.y>MIN_Y and p.y<=MAX_Y and block_at(p)==AIR and not flooded.has(p) and not water_target.has(p) and not crop_growth.has(p) and not plantings.has(p) and solid_at(p+Vector3i.DOWN) in TORCH_RULES.RUG_SUPPORT
+
+func detach_solo_rug(cell:Vector3i)->void:
+	if lan_mode or block_at(cell)!=RABBIT_RUG:return
+	dig_structure(cell,RABBIT_RUG,true)
+
 func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
 	if kind==TORCH and not torch_mount_supported(p,mount): return false
+	if kind==RABBIT_RUG and not rug_supported(p):return false
 	if kind==WOOD_ROOF and mount not in [TORCH_RULES.ROOF_MOUNT_NORMAL,TORCH_RULES.ROOF_MOUNT_INVERTED]:return false
 	if kind==CHEST:
 		var turn:=TORCH_RULES.chest_turn_toward(p,player.position,player.rotation.y) if is_instance_valid(player) else 0
@@ -4666,9 +4694,9 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		if not TORCH_RULES.chest_placement_allowed(p,turn,block_at,structure_orientation):
 			hit_text="Use Shift + direito para colocar um baú separado ao lado."
 			return false
-	if is_instance_valid(mob_manager) and mob_manager.call("occupies",p) and kind!=TORCH: return false
+	if is_instance_valid(mob_manager) and mob_manager.call("occupies",p) and kind not in [TORCH,RABBIT_RUG]: return false
 	var airborne_foot_block:=false
-	if is_instance_valid(player) and kind!=TORCH:
+	if is_instance_valid(player) and kind not in [TORCH,RABBIT_RUG]:
 		var top:=float(p.y)+1.0
 		# Same capsule envelope as LAN, with only physics margin at the foot.
 		var bridge_at_feet:=top<=player.position.y+.005
@@ -4676,7 +4704,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		var near_footprint:=absf(player.position.x-float(p.x)-.5)<.82 and absf(player.position.z-float(p.z)-.5)<.82
 		airborne_foot_block=bridge_at_feet and top>=player.position.y-.25 and near_footprint and not player.is_on_floor() and not edge_anchor and not swimming
 		if airborne_foot_block and airborne_support_placed: return false
-	if is_instance_valid(goblin) and goblin_health>0 and kind!=TORCH:
+	if is_instance_valid(goblin) and goblin_health>0 and kind not in [TORCH,RABBIT_RUG]:
 		var npc_bounds:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 		if npc_bounds.intersects(AABB(Vector3(p),Vector3.ONE)): return false
 	if kind in BED_ITEMS:
@@ -5293,7 +5321,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.102"
+	title.text="Reino Goblin 0.1.103"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5963,6 +5991,7 @@ func item_name(kind: int) -> String:
 		ITEM_BOW: return "Arco"
 		ITEM_ARROW: return "Flecha"
 	if kind==HAY_BLOCK: return "Bloco de palha"
+	if kind==RABBIT_RUG:return "Tapete de pele de coelho"
 	if kind==ITEM_RABBIT_HIDE: return "Couro de coelho"
 	if kind==ITEM_WOLF_HIDE:return "Couro de lobo"
 	if kind==FARMLAND:return "Terra arada"
@@ -5990,7 +6019,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -8364,6 +8393,7 @@ func craft_grid_result() -> Vector2i:
 				if craft_cells[index]==PLANKS and craft_cells[index+1]==PLANKS and craft_cells[index+columns]==PLANKS and craft_cells[index+columns+1]==PLANKS: return Vector2i(WORKBENCH,1)
 	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
 	if craft_at_bench:
+		if LAN_SESSION.rug_preview(craft_cells):return Vector2i(RABBIT_RUG,1)
 		if craft_cells in TORCH_RULES.WINDOW_DOOR_PATTERNS:return Vector2i(WINDOW_DOOR,1)
 		if craft_cells in [[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0],[0,PLANKS,PLANKS,0,ITEM_STICK,0,0,ITEM_STICK,0]]:return Vector2i(ITEM_WOOD_HOE,1)
 		if filled==7 and craft_cells==[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]: return Vector2i(WOOD_SIGN,3)
@@ -8452,6 +8482,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[TORCH,[COAL_ORE,0,0,ITEM_STICK,0,0,0,0,0]],
 		[DOOR,[PLANKS,PLANKS,0,PLANKS,PLANKS,0,PLANKS,PLANKS,0]],
 		[WINDOW_DOOR,TORCH_RULES.WINDOW_DOOR_PATTERNS[0]],
+		[RABBIT_RUG,TORCH_RULES.RUG_PATTERN],
 		[WOOD_FENCE,[PLANKS,ITEM_STICK,PLANKS,PLANKS,ITEM_STICK,PLANKS,0,0,0]],
 		[WOOD_GATE,[ITEM_STICK,PLANKS,ITEM_STICK,ITEM_STICK,PLANKS,ITEM_STICK,0,0,0]],
 		[CHEST,[PLANKS,PLANKS,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS,PLANKS]],
@@ -8714,6 +8745,7 @@ func _direct_craft_plan(item:int)->Dictionary:
 		BED_LEATHER:return {"needs":{PLANKS:3,ITEM_RABBIT_HIDE:3},"amount":1}
 		DOOR:return {"needs":{PLANKS:6},"amount":1}
 		WINDOW_DOOR:return {"needs":{PLANKS:4,GLASS:2},"amount":1}
+		RABBIT_RUG:return {"needs":{ITEM_RABBIT_HIDE:2},"amount":1}
 		WOOD_FENCE:return {"needs":{PLANKS:4,ITEM_STICK:2},"amount":3}
 		WOOD_GATE:return {"needs":{PLANKS:2,ITEM_STICK:4},"amount":1}
 		WOOD_LADDER:return {"needs":{ITEM_STICK:7},"amount":3}
@@ -8790,6 +8822,11 @@ func craft_recipe(item: int) -> bool:
 		plank_count-=3
 		change_stock(padding,-3)
 		change_stock(item,1)
+		amount=1
+	elif item==RABBIT_RUG and craft_at_bench:
+		if stock(ITEM_RABBIT_HIDE)<2:return false
+		change_stock(ITEM_RABBIT_HIDE,-2)
+		change_stock(RABBIT_RUG,1)
 		amount=1
 	elif item==WINDOW_DOOR and craft_at_bench:
 		if plank_count<4 or stock(GLASS)<2:return false
@@ -10031,7 +10068,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,RABBIT_RUG,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -10139,7 +10176,7 @@ func load_lab(force_headless: bool=false) -> void:
 		for i in range(6):
 			if not TORCH_RULES.whole(saved_slots[i],0,TORCH_RULES.MAX_ITEM_KIND): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
 	backpack_slots=data.get("backpack_slots",[]).duplicate(true) if data.get("backpack_slots",[]) is Array else []
 	if data.get("hotbar_amounts",[]) is Array and data.get("hotbar_amounts",[]).size()==6:
 		slot_amounts.assign(data["hotbar_amounts"])
@@ -10165,7 +10202,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -10222,7 +10259,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.102"
+	get_window().title = "Reino Goblin 0.1.103"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -10497,7 +10534,7 @@ func swim_shore_lip(pos: Vector3,direction: Vector3) -> float:
 	return -INF
 
 func goblin_ground(cell: Vector3i) -> bool:
-	return solid_at(cell)!=AIR and block_at(cell+Vector3i.UP)==AIR and block_at(cell+Vector3i.UP*2)==AIR
+	return solid_at(cell)!=AIR and block_at(cell+Vector3i.UP) in [AIR,RABBIT_RUG] and block_at(cell+Vector3i.UP*2) in [AIR,RABBIT_RUG]
 
 func goblin_spawn_players() -> Array[Vector3]:
 	var out:Array[Vector3]=[]
@@ -11888,7 +11925,7 @@ func move_player_with_step(dt:float,allow_step:bool)->bool:
 	var support_point:Vector3=probe.get_position()-probe.get_normal()*.015
 	var support_cell:=Vector3i(floori(support_point.x),floori(support_point.y),floori(support_point.z))
 	var kind:=block_at(support_cell)
-	if kind in [AIR,WATER,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_LADDER,TORCH]:return false
+	if kind in [AIR,WATER,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_LADDER,TORCH]:return false
 	var target:=over.origin+probe.get_travel()
 	if in_water(target+Vector3.UP*.15):return false
 	# All three moves are the same swept queries just approved. If a moving
@@ -12634,7 +12671,7 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*mining_elapsed/duration)]
 
 func select_block_kind(kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0:
 		hit_text="Você não tem esse bloco no inventário."
 		return false
 	var slot:=slot_items.find(kind)
@@ -13001,7 +13038,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.102 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.103 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

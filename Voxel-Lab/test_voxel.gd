@@ -19,7 +19,7 @@ func _run() -> void:
 		actual_user_dir = actual_user_dir.to_lower()
 	var menu_title: Label = game.get("pause_panel").get_child(0).get_child(0)
 	var brand_hud: Label = game.get("hud")
-	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.102" or game.get_window().title!="Reino Goblin 0.1.102" or menu_title.text!="Reino Goblin 0.1.102" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.102") or actual_user_dir!=expected_user_dir:
+	if ProjectSettings.get_setting("application/config/name")!="Reino Goblin" or ProjectSettings.get_setting("application/config/version")!="0.1.103" or game.get_window().title!="Reino Goblin 0.1.103" or menu_title.text!="Reino Goblin 0.1.103" or not brand_hud.text.begins_with("REINO GOBLIN • 0.1.103") or actual_user_dir!=expected_user_dir:
 		printerr("VOXEL FAIL: Reino Goblin branding or legacy data directory: "+actual_user_dir+" expected "+expected_user_dir)
 		quit(1)
 		return
@@ -1500,7 +1500,7 @@ func _run() -> void:
 	print("BIOMES OK: classic terrain unchanged, five opt-in biomes, camps and mission rewards")
 	# Inspect every real inventory drop branch and its final mesh/material/visual alignment.
 	var visual_kinds: Array=game.call("inventory_kinds")
-	if visual_kinds.size()!=68:
+	if visual_kinds.size()!=69:
 		printerr("VOXEL FAIL: inventory kind audit changed")
 		quit(1)
 		return

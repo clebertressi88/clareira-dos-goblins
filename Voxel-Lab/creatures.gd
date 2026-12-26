@@ -660,6 +660,9 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		var next_kind: int=game.call("block_at",foot)
 		var support_kind: int=game.call("block_at",foot+Vector3i.DOWN)
 		var lower_kind: int=game.call("block_at",foot+Vector3i.DOWN*2)
+		if next_kind==83:next_kind=7 if game.call("in_water",Vector3(foot)+Vector3(.5,.1,.5)) else 0
+		if support_kind==83:support_kind=0
+		if lower_kind==83:lower_kind=0
 		var grounded:=body.is_on_floor()
 		var step_up:=false
 		if grounded and direction.length_squared()>.01:
