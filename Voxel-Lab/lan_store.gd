@@ -26,10 +26,32 @@ const BED_HAY := 37
 const BED_HAY_HEAD := 38
 const BED_LEATHER := 77
 const BED_LEATHER_HEAD := 78
+const WINDOW_DOOR:=79
+const WINDOW_DOOR_OPEN:=80
+const WINDOW_DOOR_TOP:=81
+const WINDOW_DOOR_TOP_OPEN:=82
+const MAX_ITEM_KIND:=WINDOW_DOOR
+const MAX_BLOCK_KIND:=WINDOW_DOOR_TOP_OPEN
+const DOOR_ITEMS:=[24,WINDOW_DOOR]
+const DOOR_BASES:=[24,25,WINDOW_DOOR,WINDOW_DOOR_OPEN]
+const DOOR_TOPS:=[33,34,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]
+const DOOR_PARTS:=DOOR_BASES+DOOR_TOPS
+const DOOR_OPEN_PARTS:=[25,34,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN]
+const WINDOW_DOOR_PARTS:=[WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]
+const WINDOW_DOOR_PATTERNS:=[[47,47,0,10,10,0,10,10,0],[0,47,47,0,10,10,0,10,10]]
+
+static func door_item(kind:int)->int:
+	return WINDOW_DOOR if kind in WINDOW_DOOR_PARTS else 24
+
+static func door_top(base:int)->int:
+	return base+2 if base in [WINDOW_DOOR,WINDOW_DOOR_OPEN] else base+9
+
+static func door_base_kind(top:int)->int:
+	return top-2 if top in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN] else top-9
 const BED_ITEMS := [BED_HAY,BED_LEATHER]
 const BED_PARTS := [BED_HAY,BED_HAY_HEAD,BED_LEATHER,BED_LEATHER_HEAD]
-const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65,75,77,78]
-const ORIENTED := [24,25,27,28,30,31,32,33,34,37,38,49,57,77,78]
+const BLOCKS := [1,2,3,5,6,10,15,24,25,26,27,28,30,31,32,33,34,37,38,40,41,46,47,48,49,57,65,75,77,78,79,80,81,82]
+const ORIENTED := [24,25,27,28,30,31,32,33,34,37,38,49,57,77,78,79,80,81,82]
 const TORCH_SUPPORT := [1,2,3,4,5,10,15,40,41,46,47]
 const TORCH_NORMALS := [Vector3i.UP,Vector3i.RIGHT,Vector3i.LEFT,Vector3i.BACK,Vector3i.FORWARD]
 const MINING_TOOL_IDS := [17,18,19,20,21,22,72,76]
@@ -43,7 +65,7 @@ static var cached_valley_levels:Dictionary={}
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const POND := Vector2i(-10,-7)
 const MAX_TOOL_STACK := 64
-const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77]
+const ITEMS := [1,2,3,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,26,27,30,31,32,36,37,40,41,43,44,45,46,47,48,49,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,76,77,79]
 const CROP_SEEDS := [44,58,60]
 const CROP_FOOD := {44:45,58:59,60:61}
 const MAX_SIGNS := 512
@@ -758,12 +780,12 @@ static func valid_profile(record: Variant) -> bool:
 	var slots: Variant=record.get("slots",null)
 	if not slots is Array or slots.size()!=6: return false
 	for slot in slots:
-		if not whole(slot,0,BED_LEATHER) or (int(slot)!=0 and int(slot) not in ITEMS): return false
+		if not whole(slot,0,MAX_ITEM_KIND) or (int(slot)!=0 and int(slot) not in ITEMS): return false
 	var rows: Variant=record.get("inventory",null)
 	if not rows is Array or rows.size()>ITEMS.size(): return false
 	var seen: Dictionary={}
 	for row in rows:
-		if not row is Array or row.size()!=2 or not whole(row[0],1,BED_LEATHER) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
+		if not row is Array or row.size()!=2 or not whole(row[0],1,MAX_ITEM_KIND) or int(row[0]) not in ITEMS or not whole(row[1],1,MAX_STOCK): return false
 		if seen.has(int(row[0])): return false
 		seen[int(row[0])]=true
 	if record.has("hotbar_amounts") and not hotbar_counts_valid(inventory_from_rows(rows),slots,record["hotbar_amounts"]):return false
@@ -835,7 +857,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		restricted_seen[identity]=true
 	var seen: Dictionary={}
 	for row in edits:
-		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,BED_LEATHER_HEAD): return false
+		if not row is Array or row.size()!=4 or not valid_cell(row[0],row[1],row[2]) or not whole(row[3],0,MAX_BLOCK_KIND): return false
 		if int(row[3])!=0 and int(row[3]) not in BLOCKS: return false
 		var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		if seen.has(p): return false
@@ -866,9 +888,9 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		if kind==32:
 			var support:=cell-torch_normal(int(turns[cell]))
 			if seen.has(support) and int(seen[support]) not in TORCH_SUPPORT: return false
-		if kind in [24,25,33,34]:
-			var other:=cell+Vector3i.UP if kind in [24,25] else cell+Vector3i.DOWN
-			var other_kind:=kind+9 if kind in [24,25] else kind-9
+		if kind in DOOR_PARTS:
+			var other:=cell+Vector3i.UP if kind in DOOR_BASES else cell+Vector3i.DOWN
+			var other_kind:=door_top(kind) if kind in DOOR_BASES else door_base_kind(kind)
 			if int(seen.get(other,0))!=other_kind or not turns.has(other) or turns[cell]!=turns[other]: return false
 		if kind in BED_PARTS:
 			var item:=bed_item(kind)
@@ -887,7 +909,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		var kinds: Dictionary={}
 		var occupied:=0
 		for item in row[3]:
-			if not item is Array or item.size()!=2 or not whole(item[0],1,BED_LEATHER) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
+			if not item is Array or item.size()!=2 or not whole(item[0],1,MAX_ITEM_KIND) or int(item[0]) not in ITEMS or int(item[0]) in TOOL_IDS or not whole(item[1],1,CHEST_SAVE_MAX_SLOTS*CHEST_STACK): return false
 			if kinds.has(int(item[0])): return false
 			kinds[int(item[0])]=true
 			occupied+=ceili(float(item[1])/CHEST_STACK)
@@ -939,7 +961,7 @@ static func valid_world(data: Variant,terrain_generation: int=1,seed:int=0) -> b
 		drop_ids[id]=true
 		if not valid_number(row[1]) or not valid_number(row[2]) or not valid_number(row[3]): return false
 		if absf(float(row[1]))>=100000.0 or absf(float(row[3]))>=100000.0 or float(row[2])< -12.0 or float(row[2])>26.0: return false
-		if not whole(row[4],1,BED_LEATHER) or int(row[4]) not in ITEMS: return false
+		if not whole(row[4],1,MAX_ITEM_KIND) or int(row[4]) not in ITEMS: return false
 		var durable:=int(row[4]) in TOOL_IDS
 		if durable:
 			if row.size()!=8 or not whole(row[7],1,tool_max(int(row[4]))): return false

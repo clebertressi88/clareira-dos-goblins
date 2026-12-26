@@ -50,25 +50,75 @@ func append_box(st: SurfaceTool,c: Vector3,s: Vector3,color: Color) -> void:
 		for i in [0,2,1,0,3,2]: st.add_vertex(corners[face[i]])
 
 # A single shared mesh with faceted ellipsoids; no skeleton, texture or additional draws.
-func append_round(st:SurfaceTool,c:Vector3,size:Vector3,color:Color,tilt:float=0.0)->void:
+func append_round(st:SurfaceTool,c:Vector3,size:Vector3,color:Color,tilt:float=0.0,sides:int=8)->void:
 	var rings:Array[Vector3]=[]
 	for y in [-PI*.5,-PI/6.0,PI/6.0,PI*.5]:
-		for j in range(8):
-			var a:=TAU*float(j)/8.0
+		for j in range(sides):
+			var a:=TAU*float(j)/float(sides)
 			var v:=Vector3(cos(a)*cos(y),sin(y),sin(a)*cos(y))*size*.5
 			rings.append(c+v.rotated(Vector3.RIGHT,tilt))
 	for r in range(3):
-		for j in range(8):
-			var a:=r*8+j
-			var b:=r*8+(j+1)%8
-			var d:=a+8
-			var e:=b+8
+		for j in range(sides):
+			var a:=r*sides+j
+			var b:=r*sides+(j+1)%sides
+			var d:=a+sides
+			var e:=b+sides
 			for face:Array in [[a,b,d],[b,e,d]]:
 				var n:Vector3=(rings[face[1]]-rings[face[0]]).cross(rings[face[2]]-rings[face[0]])
 				if n.length_squared()<.000000001:continue
 				st.set_color(color)
 				st.set_normal(-n.normalized())
 				for i:int in face:st.add_vertex(rings[i])
+
+# Low-poly tapered fur profile. A ring encodes (z, centerY, radiusX,
+# radiusY). Dorsal, flank and belly tones share the same vertex surface.
+func append_wolf_profile(st:SurfaceTool,rings:Array[Vector4],back:Color,flank:Color,belly:Color)->void:
+	var vertices:Array[Vector3]=[]
+	for r:Vector4 in rings:
+		for i in range(8):
+			var a:=TAU*float(i)/8.0+PI/8.0
+			vertices.append(Vector3(cos(a)*r.z,r.y+sin(a)*r.w,r.x))
+	for k in range(rings.size()-1):
+		for i in range(8):
+			var a:=k*8+i
+			var b:=k*8+(i+1)%8
+			var c:=a+8
+			var d:=b+8
+			var level:=sin(TAU*(float(i)+.5)/8.0+PI/8.0)
+			var shade:=back if level>.40 else (belly if level<-.40 else flank)
+			for face:Array in [[a,b,c],[b,d,c]]:
+				var normal:Vector3=(vertices[face[1]]-vertices[face[0]]).cross(vertices[face[2]]-vertices[face[0]]).normalized()
+				st.set_normal(normal)
+				st.set_color(shade)
+				for v:int in [face[0],face[2],face[1]]:st.add_vertex(vertices[v])
+	for end:int in [0,rings.size()-1]:
+		var r:Vector4=rings[end]
+		for i in range(8):
+			st.set_normal(Vector3.FORWARD if end==0 else Vector3.BACK)
+			st.set_color(flank)
+			st.add_vertex(Vector3(0,r.y,r.x))
+			st.add_vertex(vertices[end*8+((i+1)%8 if end!=0 else i)])
+			st.add_vertex(vertices[end*8+(i if end!=0 else (i+1)%8)])
+
+# Pointed upright ear silhouette with a contrasting inset.
+func append_wolf_ear(st:SurfaceTool,side:float,fur:Color,inner:Color)->void:
+	var front:Array[Vector3]=[Vector3(side*.077,.84,.47),Vector3(side*.215,.84,.45),Vector3(side*.163,1.07,.416)]
+	var rear:Array[Vector3]=[front[0]+Vector3(0,0,-.10),front[1]+Vector3(0,0,-.10),front[2]+Vector3(0,-.015,-.065)]
+	var points:Array[Vector3]=front+rear
+	var center:Vector3=(front[0]+front[1]+front[2])/3.0
+	for face:Array in [[0,1,2],[3,5,4],[0,3,4],[0,4,1],[1,4,5],[1,5,2],[0,2,5],[0,5,3]]:
+		var n:Vector3=(points[face[1]]-points[face[0]]).cross(points[face[2]]-points[face[0]]).normalized()
+		var outside:=((points[face[0]]+points[face[1]]+points[face[2]])/3.0-(center+Vector3(0,0,-.045))).dot(n)
+		if outside>0.0:face.reverse();n=-n
+		st.set_normal(-n)
+		st.set_color(fur)
+		for i:int in face:st.add_vertex(points[i])
+	st.set_normal(Vector3.BACK)
+	st.set_color(inner)
+	for p:Vector3 in front:st.add_vertex(center.lerp(p,.63)+Vector3(0,0,.007))
+
+func append_wolf_round(st:SurfaceTool,c:Vector3,size:Vector3,color:Color,tilt:float=0.0,sides:int=6)->void:
+	append_round(st,c,size,color,tilt,sides)
 
 func make_creature_mesh(species: String) -> ArrayMesh:
 	var st:=SurfaceTool.new()
@@ -89,21 +139,32 @@ func make_creature_mesh(species: String) -> ArrayMesh:
 			append_round(st,Vector3(side*.155,.07,-.18),Vector3(.17,.14,.34),fur.lightened(.05))
 		append_round(st,Vector3(0,.28,-.39),Vector3(.18,.18,.19),Color("#f0e7d7"))
 	else:
-		var fur:=Color("#747d80")
-		append_box(st,Vector3(0,.52,-.10),Vector3(.52,.46,.86),fur)
-		append_box(st,Vector3(0,.49,.23),Vector3(.45,.48,.37),fur.darkened(.08))
-		append_box(st,Vector3(0,.70,.43),Vector3(.41,.38,.40),fur)
-		append_box(st,Vector3(0,.57,.70),Vector3(.29,.20,.34),Color("#a4a5a0"))
-		append_box(st,Vector3(0,.62,.883),Vector3(.19,.10,.06),Color("#262c30"))
-		for side: float in [-1.,1.]:
-			append_box(st,Vector3(side*.147,.95,.40),Vector3(.10,.24,.13),fur.darkened(.2))
-			append_box(st,Vector3(side*.128,.75,.644),Vector3(.08,.062,.02),Color("#d8b56a"))
-			append_box(st,Vector3(side*.17,.17,.23),Vector3(.14,.34,.16),fur.darkened(.22))
-			append_box(st,Vector3(side*.17,.17,-.40),Vector3(.15,.34,.19),fur.darkened(.15))
-			append_box(st,Vector3(side*.17,.065,.29),Vector3(.14,.13,.24),Color("#50585a"))
-			append_box(st,Vector3(side*.17,.065,-.34),Vector3(.15,.13,.24),Color("#50585a"))
-		append_box(st,Vector3(0,.47,-.64),Vector3(.13,.17,.43),fur.darkened(.13))
-		append_box(st,Vector3(0,.42,-.86),Vector3(.13,.16,.16),fur.darkened(.28))
+		var back:=Color("#4c5357")
+		var fur:=Color("#798185")
+		var light:=Color("#b5b3a8")
+		var paw:=Color("#41494c")
+		# Long wolf torso, dark saddle, pale belly, narrower waist and ruff.
+		append_wolf_profile(st,[Vector4(-.54,.51,.165,.17),Vector4(-.36,.52,.255,.225),Vector4(-.08,.52,.23,.22),Vector4(.21,.55,.26,.23),Vector4(.37,.59,.17,.17)],back,fur,light)
+		append_wolf_round(st,Vector3(0,.61,.26),Vector3(.49,.54,.47),fur.darkened(.06),-.28)
+		append_wolf_round(st,Vector3(0,.49,.40),Vector3(.35,.38,.24),light.lightened(.06),-.22)
+		append_wolf_round(st,Vector3(0,.73,.44),Vector3(.40,.34,.40),fur)
+		append_wolf_profile(st,[Vector4(.51,.66,.178,.12),Vector4(.65,.643,.15,.095),Vector4(.84,.625,.092,.065)],back.lightened(.10),light,light.lightened(.13))
+		append_wolf_round(st,Vector3(0,.628,.854),Vector3(.173,.102,.09),Color("#242a2c"))
+		for side:float in [-1.,1.]:
+			append_wolf_ear(st,side,back.darkened(.05),Color("#b3a4a0"))
+			append_wolf_round(st,Vector3(side*.151,.691,.54),Vector3(.116,.16,.22),light)
+			append_wolf_round(st,Vector3(side*.134,.757,.568),Vector3(.073,.066,.064),back.darkened(.18))
+			append_wolf_round(st,Vector3(side*.147,.757,.593),Vector3(.043,.036,.030),Color("#dfbd77"),0.0,4)
+			append_wolf_round(st,Vector3(side*.151,.756,.607),Vector3(.020,.022,.016),Color("#202628"),0.0,4)
+			# Front legs straight; rear thighs and bent hocks.
+			append_wolf_round(st,Vector3(side*.168,.33,.20),Vector3(.16,.34,.18),fur.darkened(.05))
+			append_wolf_round(st,Vector3(side*.168,.17,.25),Vector3(.105,.27,.12),fur.darkened(.20),.12)
+			append_wolf_round(st,Vector3(side*.168,.064,.29),Vector3(.146,.128,.235),paw)
+			append_wolf_round(st,Vector3(side*.173,.32,-.37),Vector3(.21,.35,.305),fur.darkened(.07),-.20)
+			append_wolf_round(st,Vector3(side*.173,.16,-.42),Vector3(.113,.278,.13),fur.darkened(.18),-.18)
+			append_wolf_round(st,Vector3(side*.173,.061,-.345),Vector3(.15,.122,.22),paw)
+		# A low bushy tail, not a curled domestic dog tail.
+		append_wolf_profile(st,[Vector4(-.94,.28,.045,.055),Vector4(-.81,.36,.113,.105),Vector4(-.66,.43,.12,.115),Vector4(-.46,.49,.075,.08)],back.darkened(.14),fur.darkened(.18),light.darkened(.16))
 	return st.commit()
 
 func mob_sector(pos: Vector3) -> Vector2i:

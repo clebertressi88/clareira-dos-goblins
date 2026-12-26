@@ -137,7 +137,7 @@ jobs:
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
           if ($test -notmatch 'SIGN VISUAL OK' -or $test -notmatch 'ROOF VISUAL OK' -or $test -notmatch 'GLASS VISUAL OK' -or $test -notmatch 'BUILD VISUAL OK' -or $test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
-          if ($craftAudit -notmatch 'CRAFT AUDIT: 63 recipe cases, 67 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
+          if ($craftAudit -notmatch 'CRAFT AUDIT: 65 recipe cases, 68 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $inventoryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_tools.gd' (Join-Path $testRoot 'inventory-ui')
           if ($inventoryAudit -notmatch 'INVENTORY AUDIT:.*0 errors') { throw 'Auditoria de inventario falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
@@ -343,6 +343,40 @@ jobs:
           if ($wolves -notmatch 'WOLF TERRAIN OK') { throw 'Teste de terreno dos lobos nao passou.' }
           $wolves = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_population.gd' (Join-Path $testRoot 'wolf-population')
           if ($wolves -notmatch 'WOLF POPULATION OK') { throw 'Teste de populacao dos lobos nao passou.' }
+          $wolfVisual = Run-Godot '--headless --path Voxel-Lab --script res://test_wolf_visual.gd' (Join-Path $testRoot 'wolf-visual')
+          if ($wolfVisual -notmatch 'WOLF VISUAL ERRORS 0') { throw 'Visual e comportamento do lobo falharam.' }
+          $windowDoor = Run-Godot '--headless --path Voxel-Lab --script res://test_window_door.gd' (Join-Path $testRoot 'window-door')
+          if ($windowDoor -notmatch 'WINDOW DOOR ERRORS 0') { throw 'Porta de madeira com janela falhou.' }
+          $adminTpName = Run-Godot '--headless --path Voxel-Lab --script res://test_admin_tp_name.gd' (Join-Path $testRoot 'admin-tp-name')
+          if ($adminTpName -notmatch 'ADMIN TP NAME TEST errors=0') { throw 'Nome de jogador e teleporte administrativo falharam.' }
+          $worldNameProfile = Join-Path $testRoot 'world-names-solo'
+          $worldNames = Run-Godot '--headless --path Voxel-Lab --script res://test_world_names.gd' $worldNameProfile
+          if ($worldNames -notmatch 'WORLD NAME SOLO errors=0') { throw 'Nomes locais de mapas falharam.' }
+          $worldReopen = Run-Godot '--headless --path Voxel-Lab --script res://test_world_names.gd -- --names-reopen' $worldNameProfile
+          if ($worldReopen -notmatch 'WORLD NAME REOPEN errors=0') { throw 'Reabertura de mapa nomeado falhou.' }
+          foreach ($stage in @(1,2)) {
+            Remove-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "Voxel-Lab/.godot/world-name-ready-$stage") -Force -ErrorAction SilentlyContinue
+          }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_world_names.gd -- --names-host' (Join-Path $testRoot 'world-names-host')
+          try {
+            foreach ($stage in @(1,2)) {
+              $worldReady = Join-Path $env:GITHUB_WORKSPACE "Voxel-Lab/.godot/world-name-ready-$stage"
+              $deadline = (Get-Date).AddSeconds(90)
+              while (-not (Test-Path -LiteralPath $worldReady)) {
+                if ($hostJob.Proc.HasExited) { $null = Wait-Godot $hostJob; throw 'Host encerrou antes de abrir o mapa nomeado.' }
+                if ((Get-Date) -ge $deadline) { throw 'Host nao abriu o mapa nomeado a tempo.' }
+                Start-Sleep -Milliseconds 250
+              }
+              $resume = if ($stage -eq 2) { 'resume' } else { '' }
+              $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_world_names.gd -- --lan-join 127.0.0.1 $resume" (Join-Path $testRoot 'world-names-guest')
+              try {
+                $g = Wait-Godot $guestJob
+                if ($g -notmatch 'WORLD NAME LAN GUEST errors=0') { throw "Convidado mapa nomeado etapa $stage falhou." }
+              } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
+            }
+            $h = Wait-Godot $hostJob
+            if ($h -notmatch 'WORLD NAME LAN HOST errors=0') { throw 'Anfitriao mapa nomeado falhou.' }
+          } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
           $goblinWater = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_water.gd' (Join-Path $testRoot 'goblin-water')
           if ($goblinWater -notmatch 'GOBLIN WATER OK') { throw 'Teste de nado do goblin nao passou.' }
           $ecology = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_ecology.gd' (Join-Path $testRoot 'goblin-ecology')

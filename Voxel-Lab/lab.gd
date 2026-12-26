@@ -139,6 +139,12 @@ const TORCH_RULES=preload("res://lan_store.gd")
 const TORCH_RAY_LAYER:=8
 const DOOR_TOP := 33
 const DOOR_TOP_OPEN := 34
+const WINDOW_DOOR:=TORCH_RULES.WINDOW_DOOR
+const WINDOW_DOOR_OPEN:=TORCH_RULES.WINDOW_DOOR_OPEN
+const WINDOW_DOOR_TOP:=TORCH_RULES.WINDOW_DOOR_TOP
+const WINDOW_DOOR_TOP_OPEN:=TORCH_RULES.WINDOW_DOOR_TOP_OPEN
+const DOOR_ITEMS:=TORCH_RULES.DOOR_ITEMS
+const DOOR_PARTS:=TORCH_RULES.DOOR_PARTS
 const WOOD_STAIRS := 35
 const BED := 37
 const BED_HEAD := 38
@@ -217,8 +223,8 @@ var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
 var charcoal_mesh: ArrayMesh
 var charcoal_material:=StandardMaterial3D.new()
-const STRUCTURE_ITEMS := [DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
-const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+const STRUCTURE_ITEMS := [DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
 var chest_lids: Dictionary={}
@@ -303,7 +309,7 @@ var craft_right_handled:=false
 var craft_left_handled:=false
 var craft_left_origin:=-1
 var craft_hotbar_shortcut:=false
-const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL]
+const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,GLASS]
 var craft_brush_kind:=AIR
 var craft_shift_click:=false
 var craft_icons: Array[Control]=[]
@@ -657,8 +663,19 @@ var lan_address_list: OptionButton
 var lan_world_choice: OptionButton
 var lan_seed_input:LineEdit
 var lan_seed_row:HBoxContainer
+var lan_new_world_title:LineEdit
+var lan_rename_row:HBoxContainer
+var lan_saved_world_title:LineEdit
+var lan_world_rename:Button
 var world_menu:PanelContainer
 var world_seed_input:LineEdit
+var world_new_title:LineEdit
+var world_saved_title:LineEdit
+var world_rename_button:Button
+var active_lan_name_row:HBoxContainer
+var active_lan_title_field:LineEdit
+var active_lan_rename_button:Button
+const WORLD_NAMES=preload("res://world_names.gd")
 var world_list:OptionButton
 var world_status:Label
 var world_continue_button:Button
@@ -671,6 +688,9 @@ var lan_host_list: OptionButton
 var lan_join_button: Button
 var lan_manual_ip: LineEdit
 var lan_nickname: LineEdit
+var player_name_entry: LineEdit
+var player_name_status: Label
+const PLAYER_NAME_PATH := "user://voxel_player_name.cfg"
 var lan_manual_button: Button
 var lan_menu_status: Label
 var lan_discovery: Node
@@ -1699,8 +1719,15 @@ func prepare_dropped_blocks() -> void:
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		append_structure_mesh(st,Vector3i.ZERO,kind,0)
 		if kind in BED_ITEMS: append_structure_mesh(st,Vector3i.BACK,TORCH_RULES.bed_head(kind),0)
-		if kind==DOOR: append_structure_mesh(st,Vector3i.UP,DOOR_TOP,0)
+		if kind in DOOR_ITEMS: append_structure_mesh(st,Vector3i.UP,TORCH_RULES.door_top(kind),0)
 		var mesh:=st.commit()
+		if kind==WINDOW_DOOR:
+			mesh.surface_set_material(0,material)
+			var pane:=SurfaceTool.new()
+			pane.begin(Mesh.PRIMITIVE_TRIANGLES)
+			append_window_glass(pane,Vector3i.UP,WINDOW_DOOR_TOP,0,false)
+			pane.commit(mesh)
+			mesh.surface_set_material(1,glass_material)
 		dropped_structure_meshes[kind]=mesh
 		# Structure mesh shares the terrain atlas. Center/scale it in update_apples.
 	dropped_block_mesh.size=Vector3(.32,.32,.32)
@@ -1920,10 +1947,10 @@ func configure_item_visual(node: MeshInstance3D,kind: int) -> void:
 		node.material_override=material
 	elif kind in STRUCTURE_ITEMS:
 		node.mesh=dropped_structure_meshes[kind]
-		node.material_override=material
+		node.material_override=null if kind==WINDOW_DOOR else material
 		var extent:=node.mesh.get_aabb().size
 		node.scale=Vector3.ONE*minf(.35,.60/maxf(extent.x,maxf(extent.y,extent.z)))
-		if kind in [DOOR,WOOD_LADDER]: node.rotation.x=PI/2.0
+		if kind in [DOOR,WINDOW_DOOR,WOOD_LADDER]: node.rotation.x=PI/2.0
 	elif kind in NEW_TOOLS:
 		node.mesh=dropped_tool_meshes.get(kind,dropped_sword_mesh)
 		node.material_override=dropped_tool_material
@@ -3012,12 +3039,12 @@ func structure_box(st: SurfaceTool,p: Vector3i,lo: Vector3,hi: Vector3,tile: int
 		var center:=midpoint+n*extent*.5
 		var corners: Array[Vector3]=[center-half_u-half_v,center+half_u-half_v,center+half_u+half_v,center-half_u+half_v]
 		var uv: Array[Vector2]=[Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
-		st.set_color(tint)
+		if tile>0:st.set_color(tint) # Glass batch uses UVs/normals but no vertex color.
 		st.set_normal(local_transform.basis*n.rotated(Vector3.UP,yaw))
 		for index in [0,2,1,0,3,2]:
 			var coord: Vector2=uv[index]
 			var vertex: Vector3=local_transform*((corners[index]-Vector3(.5,0,.5)).rotated(Vector3.UP,yaw)+Vector3(.5,0,.5))+Vector3(p)
-			st.set_uv(Vector2((float(tile-1)*32.0+.5+coord.x*31.0)/float(ATLAS_WIDTH),(.5+coord.y*31.0)/32.0))
+			st.set_uv(coord if tile==0 else Vector2((float(tile-1)*32.0+.5+coord.x*31.0)/float(ATLAS_WIDTH),(.5+coord.y*31.0)/32.0))
 			st.add_vertex(vertex)
 	return 5 if skip_top else 6
 
@@ -3092,7 +3119,7 @@ func fence_connects(p: Vector3i) -> bool:
 # unpaired (ambiguous), and an isolated or legacy door keeps its old hinge.
 func complete_door_facing(base: Vector3i,turn: int) -> bool:
 	var kind:=block_at(base)
-	return kind in [DOOR,DOOR_OPEN] and block_at(base+Vector3i.UP)==kind+9 and int(structure_orientation.get(base,0))==turn and int(structure_orientation.get(base+Vector3i.UP,0))==turn
+	return kind in TORCH_RULES.DOOR_BASES and block_at(base+Vector3i.UP)==TORCH_RULES.door_top(kind) and int(structure_orientation.get(base,0))==turn and int(structure_orientation.get(base+Vector3i.UP,0))==turn
 
 func door_pair_hinge(base: Vector3i,turn: int) -> int:
 	if not complete_door_facing(base,turn): return 0
@@ -3300,13 +3327,67 @@ func append_bed_half(st:SurfaceTool,p:Vector3i,kind:int,turn:int,joined:bool)->i
 		faces+=structure_box(st,p,Vector3(.04,.27,.94),Vector3(.96,.77,1.0),6,turn)
 	return faces
 
+# Coordinates mirror the unchanged ordinary-door leaf, including mixed
+# double doors. The window replaces upper panel geometry, not its footprint.
+func window_panel_geometry(p:Vector3i,kind:int,turn:int,world_neighbors:bool)->Dictionary:
+	var base:=p-Vector3i.UP
+	var hinge:=door_pair_hinge(base,turn) if world_neighbors else 0
+	var opened:=kind==WINDOW_DOOR_TOP_OPEN
+	if hinge==0:
+		return {"lo":Vector3(.02,0,.035),"hi":Vector3(.98,1,.135),"turn":posmod(turn+1,4) if opened else turn,"along_z":false}
+	if not opened:
+		return {"lo":Vector3(.02 if hinge<0 else 0.0,0,.035),"hi":Vector3(1.0 if hinge<0 else .98,1,.135),"turn":turn,"along_z":false}
+	var panel_x:=.035 if hinge<0 else .865
+	return {"lo":Vector3(panel_x,0,.035),"hi":Vector3(panel_x+.10,1,.995),"turn":turn,"along_z":true}
+
+func window_opening(geo:Dictionary)->AABB:
+	var lo:Vector3=geo["lo"]
+	var hi:Vector3=geo["hi"]
+	var wide:=bool(geo["along_z"])
+	var hole_lo:=Vector3(lo.x,.25,lo.z)
+	var hole_hi:=Vector3(hi.x,.77,hi.z)
+	if wide:hole_lo.z+=.22;hole_hi.z-=.22
+	else:hole_lo.x+=.22;hole_hi.x-=.22
+	return AABB(hole_lo,hole_hi-hole_lo)
+
+func append_window_glass(st:SurfaceTool,p:Vector3i,kind:int,turn:int,world_neighbors:bool)->int:
+	if kind not in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]:return 0
+	var geo:=window_panel_geometry(p,kind,turn,world_neighbors)
+	var opening:=window_opening(geo)
+	var lo:=opening.position
+	var hi:=opening.end
+	# A genuine transparent pane with collision on both sides. Frame
+	# stays its original width; no invisible collision in the doorway.
+	if bool(geo["along_z"]):lo.x+=.02;hi.x-=.02
+	else:lo.z+=.02;hi.z-=.02
+	return structure_box(st,p,lo,hi,0,int(geo["turn"]))
+
+func append_window_frame(st:SurfaceTool,p:Vector3i,kind:int,turn:int,world_neighbors:bool)->int:
+	var geo:=window_panel_geometry(p,kind,turn,world_neighbors)
+	var lo:Vector3=geo["lo"]
+	var hi:Vector3=geo["hi"]
+	var opening:=window_opening(geo)
+	var aperture_lo:=opening.position
+	var aperture_hi:=opening.end
+	var facing:=int(geo["turn"])
+	var faces:=structure_box(st,p,lo,Vector3(hi.x,aperture_lo.y,hi.z),8,facing)
+	faces+=structure_box(st,p,Vector3(lo.x,aperture_hi.y,lo.z),hi,8,facing)
+	if bool(geo["along_z"]):
+		faces+=structure_box(st,p,Vector3(lo.x,aperture_lo.y,lo.z),Vector3(hi.x,aperture_hi.y,aperture_lo.z),6,facing)
+		faces+=structure_box(st,p,Vector3(lo.x,aperture_lo.y,aperture_hi.z),Vector3(hi.x,aperture_hi.y,hi.z),6,facing)
+	else:
+		faces+=structure_box(st,p,Vector3(lo.x,aperture_lo.y,lo.z),Vector3(aperture_lo.x,aperture_hi.y,hi.z),6,facing)
+		faces+=structure_box(st,p,Vector3(aperture_hi.x,aperture_lo.y,lo.z),Vector3(hi.x,aperture_hi.y,hi.z),6,facing)
+	return faces
+
 func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world_neighbors: bool=false) -> int:
 	var faces:=0
-	if kind in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
-		var base:=p-Vector3i.UP if kind in [DOOR_TOP,DOOR_TOP_OPEN] else p
+	if kind in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]:return append_window_frame(st,p,kind,turn,world_neighbors)
+	if kind in DOOR_PARTS:
+		var base:=p-Vector3i.UP if kind in TORCH_RULES.DOOR_TOPS else p
 		var hinge:=door_pair_hinge(base,turn) if world_neighbors else 0
-		var opened:=kind in [DOOR_OPEN,DOOR_TOP_OPEN]
-		var bottom:=kind in [DOOR,DOOR_OPEN]
+		var opened:=kind in TORCH_RULES.DOOR_OPEN_PARTS
+		var bottom:=kind in TORCH_RULES.DOOR_BASES
 		if hinge==0:
 			var angle:=posmod(turn+1,4) if opened else turn
 			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,angle)
@@ -3433,6 +3514,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					faces+=append_farmland_mesh(st,p)
 					continue
 				if kind in STRUCTURE_BLOCKS:
+					if kind in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]:glass_faces+=append_window_glass(glass,p,kind,int(structure_orientation.get(p,0)),true)
 					faces+=append_structure_mesh(st,p,kind,int(structure_orientation.get(p,0)),true)
 					continue
 				var variation := 0.91+float(absi(hash(p))%19)*.01
@@ -4145,7 +4227,7 @@ func rebuild_around(p: Vector3i,radius: int=1) -> void:
 			build_sector(key)
 func structure_item(kind: int) -> int:
 	if kind in BED_PARTS: return TORCH_RULES.bed_item(kind)
-	if kind in [DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]: return DOOR
+	if kind in DOOR_PARTS: return TORCH_RULES.door_item(kind)
 	if kind==WOOD_GATE_OPEN: return WOOD_GATE
 	return kind
 
@@ -4281,10 +4363,10 @@ func dig_structure(p: Vector3i,kind: int,to_ground: bool=false) -> int:
 			structure_orientation.erase(cell)
 			grass_after_edit(cell)
 		for cell: Vector3i in cells: rebuild_around(cell)
-	elif item==DOOR:
-		var base:=p-Vector3i.UP if kind in [DOOR_TOP,DOOR_TOP_OPEN] else p
+	elif item in DOOR_ITEMS:
+		var base:=p-Vector3i.UP if kind in TORCH_RULES.DOOR_TOPS else p
 		for cell: Vector3i in [base,base+Vector3i.UP]:
-			if block_at(cell) in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
+			if block_at(cell) in DOOR_PARTS and TORCH_RULES.door_item(block_at(cell))==item:
 				changes[cell]=AIR
 				structure_orientation.erase(cell)
 				grass_after_edit(cell)
@@ -4459,7 +4541,7 @@ func detach_solo_torches(support: Vector3i) -> void:
 	for p: Vector3i in attached_torches(support): dig_structure(p,TORCH,true)
 
 func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
@@ -4494,7 +4576,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		changes[head]=TORCH_RULES.bed_head(kind)
 		structure_orientation[head]=turn
 		grass_after_edit(head)
-	if kind==DOOR:
+	if kind in DOOR_ITEMS:
 		var top:=p+Vector3i.UP
 		if is_instance_valid(mob_manager) and mob_manager.call("occupies",top): return false
 		if top.y>MAX_Y or block_at(top) not in [AIR,WATER] or solid_at(p+Vector3i.DOWN)==AIR: return false
@@ -4504,7 +4586,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 			var mob_box:=AABB(goblin.position+Vector3(-.29,.02,-.29),Vector3(.58,1.58,.58))
 			if mob_box.intersects(AABB(Vector3(top),Vector3.ONE)): return false
 		lan_displace_water_source(top)
-		changes[top]=DOOR_TOP
+		changes[top]=TORCH_RULES.door_top(kind)
 		structure_orientation[top]=structure_turn(kind)
 		grass_after_edit(top)
 	if kind in STRUCTURE_BLOCKS:
@@ -4530,7 +4612,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		IRON_ORE: iron_ore_count-=1
 		_: 
 			if kind in STRUCTURE_ITEMS: change_stock(kind,-1)
-	if kind==DOOR: rebuild_door_neighborhood(p)
+	if kind in DOOR_ITEMS: rebuild_door_neighborhood(p)
 	else: rebuild_around(p)
 	if kind==CHEST:
 		var pair:=chest_pair_for(p)
@@ -4551,16 +4633,18 @@ func structure_turn(kind: int) -> int:
 
 func toggle_structure(p: Vector3i) -> bool:
 	var kind:=block_at(p)
-	if kind in [DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN]:
-		var base:=p-Vector3i.UP if kind in [DOOR_TOP,DOOR_TOP_OPEN] else p
-		var open:=block_at(base)==DOOR_OPEN
-		if block_at(base) not in [DOOR,DOOR_OPEN]: return false
+	if kind in DOOR_PARTS:
+		var base:=p-Vector3i.UP if kind in TORCH_RULES.DOOR_TOPS else p
+		var base_kind:=block_at(base)
+		if base_kind not in TORCH_RULES.DOOR_BASES or block_at(base+Vector3i.UP)!=TORCH_RULES.door_top(base_kind):return false
+		var open:=base_kind in TORCH_RULES.DOOR_OPEN_PARTS
+		var item:=TORCH_RULES.door_item(base_kind)
 		if open and is_instance_valid(player):
 			var body_box:=AABB(player.position+Vector3(-.3,0,-.3),Vector3(.6,1.65,.6))
 			if body_box.intersects(AABB(Vector3(base),Vector3(1,2,1))): return false
-		changes[base]=DOOR if open else DOOR_OPEN
-		changes[base+Vector3i.UP]=DOOR_TOP if open else DOOR_TOP_OPEN
-		rebuild_around(base)
+		changes[base]=item if open else item+1
+		changes[base+Vector3i.UP]=TORCH_RULES.door_top(int(changes[base]))
+		rebuild_door_neighborhood(base)
 		hit_text="Porta fechada" if open else "Porta aberta"
 		return true
 	if kind in [WOOD_GATE,WOOD_GATE_OPEN]:
@@ -5047,6 +5131,27 @@ func recover_player() -> void:
 	set_menu(false)
 	hit_text="Você voltou a um local seguro."
 
+func load_player_name(path:String=PLAYER_NAME_PATH)->String:
+	var config:=ConfigFile.new()
+	if config.load(path)!=OK:return ""
+	return LAN_SESSION.STORE.clean_name(str(config.get_value("player","name","")))
+
+func save_player_name(raw:String,path:String=PLAYER_NAME_PATH)->bool:
+	var name:=LAN_SESSION.STORE.clean_name(raw)
+	var config:=ConfigFile.new()
+	config.set_value("player","name",name)
+	return config.save(path)==OK
+
+func _save_name_from_menu()->void:
+	var clean:=LAN_SESSION.STORE.clean_name(player_name_entry.text)
+	if not save_player_name(clean):
+		player_name_status.text="Não foi possível guardar seu nome."
+		return
+	player_name_entry.text=clean
+	if is_instance_valid(lan_nickname):lan_nickname.text=clean
+	player_name_status.text="Nome salvo neste dispositivo." if not clean.is_empty() else "Sem apelido novo; nome padrão da sessão."
+	player_name_entry.release_focus()
+
 func make_menu(canvas: CanvasLayer) -> void:
 	var root := Control.new()
 	canvas.add_child(root)
@@ -5075,7 +5180,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.98"
+	title.text="Reino Goblin 0.1.99"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5083,8 +5188,17 @@ func make_menu(canvas: CanvasLayer) -> void:
 	menu_subtitle.name="WorldMenuSubtitle"
 	update_menu_subtitle()
 	menu_subtitle.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	menu_subtitle.clip_text=true
+	menu_subtitle.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
 	MENU_STYLE.label(menu_subtitle)
 	box.add_child(menu_subtitle)
+	if lan_mode:
+		active_lan_name_row=HBoxContainer.new()
+		box.add_child(active_lan_name_row)
+		active_lan_title_field=world_title_field(active_lan_name_row,"Nome deste mapa LAN (só no anfitrião)")
+		active_lan_rename_button=menu_button(active_lan_name_row,"Salvar nome","save",rename_active_lan_world)
+		active_lan_title_field.text_submitted.connect(func(_value:String):rename_active_lan_world())
+		active_lan_name_row.hide()
 	var grid:=GridContainer.new()
 	grid.columns=2
 	grid.add_theme_constant_override("h_separation",10)
@@ -5104,6 +5218,29 @@ func make_menu(canvas: CanvasLayer) -> void:
 	menu_button(grid,"Salvar e sair","exit",_save_and_quit)
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
 	_update_performance_button()
+	if not lan_mode:
+		var name_row:=HBoxContainer.new()
+		var name_label:=Label.new()
+		name_label.text="Seu nome"
+		MENU_STYLE.label(name_label)
+		name_row.add_child(name_label)
+		player_name_entry=LineEdit.new()
+		player_name_entry.name="PlayerName"
+		player_name_entry.placeholder_text="Ex.: Kleber, Davi, Paulo"
+		player_name_entry.max_length=16
+		player_name_entry.text=load_player_name()
+		player_name_entry.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		name_row.add_child(player_name_entry)
+		player_name_entry.text_submitted.connect(func(_value:String):_save_name_from_menu())
+		var name_save:=Button.new()
+		name_save.text="Salvar"
+		name_save.pressed.connect(_save_name_from_menu)
+		name_row.add_child(name_save)
+		box.add_child(name_row)
+		player_name_status=Label.new()
+		player_name_status.text="O nome aparece para os outros jogadores."
+		MENU_STYLE.label(player_name_status)
+		box.add_child(player_name_status)
 	install_button=menu_button(box,"Instalar atualização","download",func():updater.call("download_and_install"))
 	install_button.disabled=true
 	update_label=Label.new()
@@ -5205,7 +5342,13 @@ func lan_rules_changed(pvp_enabled:bool,may_mine:bool)->void:
 	hud_update()
 
 func update_menu_subtitle()->void:
-	if is_instance_valid(menu_subtitle):menu_subtitle.text="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	if not is_instance_valid(menu_subtitle):return
+	var fallback:="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	# Guest sees only the normal seed/label, never a locally named host map.
+	var path: String=active_save_path() if not lan_mode else (str(lan.world_path) if is_instance_valid(lan) and lan.hosting else "")
+	var title:=WORLD_NAMES.read_name(path)
+	menu_subtitle.text=fallback if title.is_empty() else title+" · "+fallback
+	menu_subtitle.tooltip_text=menu_subtitle.text
 
 func fit_menu_panel(panel:PanelContainer,preferred:Vector2)->void:
 	if not is_inside_tree() or not is_instance_valid(panel):return
@@ -5241,6 +5384,93 @@ func seed_field(box:Container)->LineEdit:
 	box.add_child(entry)
 	return entry
 
+# Display labels are deliberately separate from OptionButton metadata and save paths.
+func world_title_field(box:Container,placeholder:String)->LineEdit:
+	var entry:=LineEdit.new()
+	entry.placeholder_text=placeholder
+	entry.max_length=WORLD_NAMES.MAX_LENGTH
+	entry.custom_minimum_size.y=42
+	entry.add_theme_font_size_override("font_size",18)
+	entry.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	box.add_child(entry)
+	return entry
+
+func world_choice_path(data:Dictionary,hosting:bool)->String:
+	var profile:=int(data.get("profile",0))
+	var seed:=int(data.get("seed",0))
+	if profile in [5,6,7]:return SEEDS.path_for(seed,hosting,profile)
+	if hosting:return [LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else ""
+	return {1:SAVE_PATH,-1:BIOMES_SAVE_PATH,2:CAVERN_V2_SAVE_PATH}.get(profile,"")
+
+func world_choice_default_label(data:Dictionary,hosting:bool)->String:
+	var profile:=int(data.get("profile",0))
+	var seed:=int(data.get("seed",0))
+	if profile in [5,6,7]:
+		if seed==0:return "Criar novo mundo (biomas + cavernas)"
+		if profile==5:return "Antigo · semente "+str(seed)
+		if profile==6:return ("Continuar · semente "+str(seed)+" (terreno anterior)") if hosting else ("Anterior · semente "+str(seed))
+		return ("Continuar · semente " if hosting else "Mundo · semente ")+str(seed)
+	var legacy: String=({1:"clássico",2:"cavernas",3:"biomas",4:"biomas e vilas"} if hosting else {1:"clássico",-1:"biomas",2:"cavernas"}).get(profile,"")
+	return "Antigo · "+legacy
+
+func world_choice_label(data:Dictionary,hosting:bool,fallback:String="")->String:
+	if fallback.is_empty():fallback=world_choice_default_label(data,hosting)
+	var title:=WORLD_NAMES.read_name(world_choice_path(data,hosting))
+	if title.is_empty():return fallback
+	var profile:=int(data["profile"])
+	var seed:=int(data["seed"])
+	var legacy:=fallback.trim_prefix("Antigo · ")
+	return title+" · semente "+str(seed)+" (v"+str(profile-4)+")" if profile in [5,6,7] else title+" · "+legacy
+
+func refresh_world_title_selection(hosting:bool)->void:
+	var choices:=lan_world_choice if hosting else world_list
+	var entry:=lan_saved_world_title if hosting else world_saved_title
+	var button:=lan_world_rename if hosting else world_rename_button
+	if not is_instance_valid(choices) or not is_instance_valid(entry) or not is_instance_valid(button):return
+	var data:Dictionary=choices.get_item_metadata(choices.selected) if choices.selected>=0 else {}
+	var path:=world_choice_path(data,hosting)
+	var exists:=SEEDS.exists(path)
+	entry.text=WORLD_NAMES.read_name(path) if exists else ""
+	entry.editable=exists
+	button.disabled=not exists
+	if hosting:
+		lan_seed_row.visible=not exists
+		lan_new_world_title.visible=not exists
+		lan_rename_row.visible=exists
+
+func rename_selected_world(hosting:bool)->void:
+	var choices:=lan_world_choice if hosting else world_list
+	var entry:=lan_saved_world_title if hosting else world_saved_title
+	var status:=lan_menu_status if hosting else world_status
+	if choices.selected<0:return
+	var data:Dictionary=choices.get_item_metadata(choices.selected)
+	var path:=world_choice_path(data,hosting)
+	if not SEEDS.exists(path):status.text="Não encontrei esse mundo salvo.";return
+	var title:=WORLD_NAMES.clean(entry.text)
+	if not WORLD_NAMES.write_name(path,title):status.text="Não foi possível salvar o nome. O mapa não foi alterado.";return
+	entry.text=title
+	choices.set_item_text(choices.selected,world_choice_label(data,hosting))
+	choices.set_item_tooltip(choices.selected,world_choice_label(data,hosting))
+	status.text="Nome padrão restaurado. Seu mundo está intacto." if title.is_empty() else "Nome salvo: "+title+". Seu mundo está intacto."
+	update_menu_subtitle()
+
+func refresh_active_lan_title()->void:
+	if not is_instance_valid(active_lan_name_row):return
+	var hosting:bool=lan_mode and is_instance_valid(lan) and lan.hosting and lan.ready_for_play and not lan_exit_pending
+	active_lan_name_row.visible=hosting
+	if hosting:active_lan_title_field.text=WORLD_NAMES.read_name(lan.world_path)
+
+func rename_active_lan_world()->void:
+	if not lan_mode or not is_instance_valid(lan) or not lan.hosting or not lan.ready_for_play or lan_exit_pending:return
+	var path:String=lan.world_path
+	if not SEEDS.exists(path):hit_text="Mapa LAN ainda não foi salvo.";hud_update();return
+	var title:=WORLD_NAMES.clean(active_lan_title_field.text)
+	if not WORLD_NAMES.write_name(path,title):hit_text="Não foi possível guardar o nome; o mapa está intacto.";hud_update();return
+	active_lan_title_field.text=title
+	update_menu_subtitle()
+	hit_text="Nome padrão restaurado." if title.is_empty() else "Mapa LAN: "+title
+	hud_update()
+
 func make_world_menu(root:Control)->void:
 	world_menu=PanelContainer.new()
 	root.add_child(world_menu)
@@ -5263,6 +5493,7 @@ func make_world_menu(root:Control)->void:
 	info.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(info)
 	box.add_child(info)
+	world_new_title=world_title_field(box,"Nome do novo mundo (opcional)")
 	var row:=HBoxContainer.new()
 	box.add_child(row)
 	world_seed_input=seed_field(row)
@@ -5270,7 +5501,7 @@ func make_world_menu(root:Control)->void:
 	menu_button(box,"Criar novo mundo","new",func():
 		var raw:=world_seed_input.text.strip_edges()
 		var seed:=SEEDS.random_unused(false,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
-		world_status.text=open_seeded_world(seed,false))
+		world_status.text=open_seeded_world(seed,false,SEEDS.NEW_PROFILE,world_new_title.text))
 	var sep:=HSeparator.new()
 	box.add_child(sep)
 	var saved_label:=Label.new()
@@ -5279,9 +5510,16 @@ func make_world_menu(root:Control)->void:
 	box.add_child(saved_label)
 	world_list=OptionButton.new()
 	world_list.custom_minimum_size.y=44
+	world_list.fit_to_longest_item=false
 	world_list.add_theme_font_size_override("font_size",18)
 	box.add_child(world_list)
 	world_continue_button=menu_button(box,"Continuar mundo salvo","play",continue_selected_world)
+	var rename_row:=HBoxContainer.new()
+	box.add_child(rename_row)
+	world_saved_title=world_title_field(rename_row,"Editar nome do mundo salvo")
+	world_rename_button=menu_button(rename_row,"Salvar nome","save",rename_selected_world.bind(false))
+	world_list.item_selected.connect(func(_index:int):refresh_world_title_selection(false))
+	world_saved_title.text_submitted.connect(func(_value:String):rename_selected_world(false))
 	world_status=Label.new()
 	world_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	world_status.custom_minimum_size.x=520
@@ -5291,8 +5529,11 @@ func make_world_menu(root:Control)->void:
 	world_menu.hide()
 
 func append_world_choice(list:OptionButton,label:String,profile:int,seed:int=0,id:int=-1)->void:
-	list.add_item(label,id)
-	list.set_item_metadata(list.item_count-1,{"profile":profile,"seed":seed})
+	var data:Dictionary={"profile":profile,"seed":seed}
+	var visible_name:=world_choice_label(data,list==lan_world_choice,label)
+	list.add_item(visible_name,id)
+	list.set_item_metadata(list.item_count-1,data)
+	list.set_item_tooltip(list.item_count-1,visible_name)
 
 func show_world_menu()->void:
 	if not is_instance_valid(world_menu) or lan_mode:return
@@ -5300,6 +5541,7 @@ func show_world_menu()->void:
 	world_menu.show()
 	world_list.clear()
 	world_seed_input.text=""
+	world_new_title.text=""
 	world_status.text=""
 	for seed:int in SEEDS.existing(false,7):append_world_choice(world_list,"Mundo · semente "+str(seed),7,seed)
 	for seed:int in SEEDS.existing(false,6):append_world_choice(world_list,"Anterior · semente "+str(seed),6,seed)
@@ -5307,8 +5549,10 @@ func show_world_menu()->void:
 	for old:Array in [[1,SAVE_PATH,"Antigo · clássico"],[-1,BIOMES_SAVE_PATH,"Antigo · biomas"],[2,CAVERN_V2_SAVE_PATH,"Antigo · cavernas"]]:
 		if SEEDS.exists(old[1]):append_world_choice(world_list,old[2],old[0])
 	world_continue_button.disabled=world_list.item_count==0
+	if world_list.item_count>0:world_list.select(0)
+	refresh_world_title_selection(false)
 	fit_game_menus.call_deferred()
-	world_seed_input.grab_focus()
+	world_new_title.grab_focus()
 
 func close_world_menu()->void:
 	if not is_instance_valid(world_menu):return
@@ -5324,7 +5568,7 @@ func continue_selected_world()->void:
 	if profile in [5,6,7]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
 	else:world_status.text=world_command(PackedStringArray(["/mundo","biomas" if profile==-1 else ("cavernas" if profile==2 else "classico")]))
 
-func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE)->String:
+func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE,new_world_title:String="")->String:
 	if profile not in [5,6,7]:return "Perfil de terreno inválido."
 	if not SEEDS.valid(seed):return "Digite uma semente de 1 a 2147483647 ou use Sortear."
 	if terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
@@ -5334,6 +5578,7 @@ func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE)->
 	if not continuing and found:return "Já existe um mundo com essa semente. Use Continuar."
 	if lan_mode:return "Saia da LAN antes de abrir outro mundo."
 	if not save_lab():return "Não foi possível salvar o mundo atual. Troca cancelada."
+	if not continuing and not WORLD_NAMES.write_name(SEEDS.path_for(seed,false,profile),new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(PackedStringArray([SEEDS.solo_arg(profile),str(seed)]))
 
 func switch_scene_args(args:PackedStringArray)->String:
@@ -5396,14 +5641,20 @@ func make_lan_menu(root: Control) -> void:
 	lan_world_choice=OptionButton.new()
 	lan_world_choice.add_theme_font_size_override("font_size",18)
 	lan_world_choice.custom_minimum_size.y=42
+	lan_world_choice.fit_to_longest_item=false
 	lan_host_options.add_child(lan_world_choice)
+	lan_new_world_title=world_title_field(lan_host_options,"Nome do novo mundo LAN (opcional)")
+	lan_rename_row=HBoxContainer.new()
+	lan_host_options.add_child(lan_rename_row)
+	lan_saved_world_title=world_title_field(lan_rename_row,"Editar nome do mundo LAN salvo")
+	lan_world_rename=menu_button(lan_rename_row,"Salvar nome","save",rename_selected_world.bind(true))
+	lan_saved_world_title.text_submitted.connect(func(_value:String):rename_selected_world(true))
 	lan_seed_row=HBoxContainer.new()
 	lan_host_options.add_child(lan_seed_row)
 	lan_seed_input=seed_field(lan_seed_row)
 	menu_button(lan_seed_row,"Sortear","dice",func():lan_seed_input.text=str(SEEDS.random_unused(true,SEEDS.NEW_PROFILE)))
 	lan_world_choice.item_selected.connect(func(_index:int):
-		var data:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
-		lan_seed_row.visible=int(data["profile"])==SEEDS.NEW_PROFILE and int(data["seed"])==0
+		refresh_world_title_selection(true)
 		refresh_lan_pvp_choice())
 	refresh_lan_world_choices()
 	lan_pvp_option=CheckBox.new()
@@ -5420,7 +5671,8 @@ func make_lan_menu(root: Control) -> void:
 	guest_hint.text="Partidas encontradas na mesma rede:"
 	lan_join_options.add_child(guest_hint)
 	lan_nickname=LineEdit.new()
-	lan_nickname.placeholder_text="Nome opcional (ex.: Zico)"
+	lan_nickname.placeholder_text="Seu nome (opcional)"
+	lan_nickname.text=load_player_name()
 	lan_nickname.max_length=16
 	lan_join_options.add_child(lan_nickname)
 	lan_host_list=OptionButton.new()
@@ -5471,6 +5723,7 @@ func show_lan_menu(hosting: bool) -> void:
 	if hosting:
 		refresh_lan_world_choices()
 		lan_seed_input.text=""
+		lan_new_world_title.text=""
 		lan_address_list.clear()
 		var addresses:=LAN_SESSION.local_addresses()
 		for address: String in addresses:
@@ -5502,7 +5755,8 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 		var address: String=host["address"]
 		var profile:=int(host.get("terrain_generation",1))
 		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios","Mundo unificado · rios e vegetação"][clampi(profile,1,7)-1]
-		lan_host_list.add_item("Reino Goblin · %s · %s · %d/%d · PvP %s" % [address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
+		var host_name:=LAN_SESSION.STORE.clean_name(str(host.get("host_name","")))
+		lan_host_list.add_item("Reino Goblin · %s · %s · %s · %d/%d · PvP %s" % [host_name if not host_name.is_empty() else "Anfitrião",address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
 	lan_join_button.disabled=hosts.is_empty()
@@ -5518,7 +5772,7 @@ func refresh_lan_world_choices()->void:
 	for old:Array in [[1,LAN_SESSION.HOST_SAVE,"Antigo · clássico"],[2,LAN_SESSION.HOST_CAVERN_SAVE,"Antigo · cavernas"],[3,LAN_SESSION.HOST_BIOMES_SAVE,"Antigo · biomas"],[4,LAN_SESSION.HOST_VILLAGES_SAVE,"Antigo · biomas e vilas"]]:
 		if SEEDS.exists(old[1]):append_world_choice(lan_world_choice,old[2],old[0])
 	lan_world_choice.select(0)
-	lan_seed_row.show()
+	refresh_world_title_selection(true)
 	refresh_lan_pvp_choice()
 
 func refresh_lan_pvp_choice()->void:
@@ -5537,8 +5791,10 @@ func start_lan_from_menu() -> void:
 	var profile:=int(data["profile"])
 	var seed:=int(data["seed"])
 	var args:=PackedStringArray(["/lan"])
+	var new_name:Variant=null
 	if profile in [5,6,7]:
 		if seed==0:
+			new_name=lan_new_world_title.text
 			var raw:=lan_seed_input.text.strip_edges()
 			seed=SEEDS.random_unused(true,SEEDS.NEW_PROFILE) if raw.is_empty() else SEEDS.parse(raw)
 			if not SEEDS.valid(seed):
@@ -5551,12 +5807,17 @@ func start_lan_from_menu() -> void:
 	else:
 		args.append_array(PackedStringArray([["host","host-cavernas","host-biomas","host-vilas"][profile-1],address]))
 	if lan_pvp_option.button_pressed:args.append("pvp")
-	var result:=lan_command(args)
+	var result:=lan_command(args,new_name)
 	if not result.is_empty():lan_menu_status.text=result
 
 func join_lan_from_menu(address: String) -> void:
 	var args:=PackedStringArray(["/lan","join",address.strip_edges()])
-	if is_instance_valid(lan_nickname) and not lan_nickname.text.strip_edges().is_empty(): args.append(lan_nickname.text.strip_edges())
+	if is_instance_valid(lan_nickname):
+		var clean:=LAN_SESSION.STORE.clean_name(lan_nickname.text)
+		if not save_player_name(clean):
+			lan_menu_status.text="Não foi possível guardar seu nome."
+			return
+		if not clean.is_empty():args.append(clean)
 	var result:=lan_command(args)
 	if not result.is_empty(): lan_menu_status.text=result
 
@@ -5565,6 +5826,7 @@ func join_discovered_lan() -> void:
 	join_lan_from_menu(str(lan_host_list.get_item_metadata(lan_host_list.selected)))
 
 func item_name(kind: int) -> String:
+	if kind in TORCH_RULES.WINDOW_DOOR_PARTS:return "Porta com janela aberta" if kind in TORCH_RULES.DOOR_OPEN_PARTS else "Porta de madeira com janela"
 	if kind==ITEM_IRON_PICK:return "Picareta de ferro"
 	if kind==ITEM_WOOD_BOWL:return "Gamela de madeira"
 	if kind==ITEM_VEGETABLE_STEW:return "Ensopado de legumes"
@@ -5606,7 +5868,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -7894,6 +8156,7 @@ func craft_grid_result() -> Vector2i:
 				if craft_cells[index]==PLANKS and craft_cells[index+1]==PLANKS and craft_cells[index+columns]==PLANKS and craft_cells[index+columns+1]==PLANKS: return Vector2i(WORKBENCH,1)
 	if filled==2 and int(counts.get(ITEM_STICK,0))==1 and (int(counts.get(ITEM_CHARCOAL,0))==1 or int(counts.get(COAL_ORE,0))==1): return Vector2i(TORCH,4)
 	if craft_at_bench:
+		if craft_cells in TORCH_RULES.WINDOW_DOOR_PATTERNS:return Vector2i(WINDOW_DOOR,1)
 		if craft_cells in [[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0],[0,PLANKS,PLANKS,0,ITEM_STICK,0,0,ITEM_STICK,0]]:return Vector2i(ITEM_WOOD_HOE,1)
 		if filled==7 and craft_cells==[PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,PLANKS,0,ITEM_STICK,0]: return Vector2i(WOOD_SIGN,3)
 		if filled==3 and int(counts.get(PLANKS,0))==3:
@@ -7980,6 +8243,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[TORCH,[ITEM_CHARCOAL,0,0,ITEM_STICK,0,0,0,0,0]],
 		[TORCH,[COAL_ORE,0,0,ITEM_STICK,0,0,0,0,0]],
 		[DOOR,[PLANKS,PLANKS,0,PLANKS,PLANKS,0,PLANKS,PLANKS,0]],
+		[WINDOW_DOOR,TORCH_RULES.WINDOW_DOOR_PATTERNS[0]],
 		[WOOD_FENCE,[PLANKS,ITEM_STICK,PLANKS,PLANKS,ITEM_STICK,PLANKS,0,0,0]],
 		[WOOD_GATE,[ITEM_STICK,PLANKS,ITEM_STICK,ITEM_STICK,PLANKS,ITEM_STICK,0,0,0]],
 		[CHEST,[PLANKS,PLANKS,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS,PLANKS]],
@@ -8241,6 +8505,7 @@ func _direct_craft_plan(item:int)->Dictionary:
 			return {"needs":{PLANKS:3,padding:3},"amount":1}
 		BED_LEATHER:return {"needs":{PLANKS:3,ITEM_RABBIT_HIDE:3},"amount":1}
 		DOOR:return {"needs":{PLANKS:6},"amount":1}
+		WINDOW_DOOR:return {"needs":{PLANKS:4,GLASS:2},"amount":1}
 		WOOD_FENCE:return {"needs":{PLANKS:4,ITEM_STICK:2},"amount":3}
 		WOOD_GATE:return {"needs":{PLANKS:2,ITEM_STICK:4},"amount":1}
 		WOOD_LADDER:return {"needs":{ITEM_STICK:7},"amount":3}
@@ -8317,6 +8582,12 @@ func craft_recipe(item: int) -> bool:
 		plank_count-=3
 		change_stock(padding,-3)
 		change_stock(item,1)
+		amount=1
+	elif item==WINDOW_DOOR and craft_at_bench:
+		if plank_count<4 or stock(GLASS)<2:return false
+		plank_count-=4
+		change_stock(GLASS,-2)
+		change_stock(WINDOW_DOOR,1)
 		amount=1
 	elif item in STRUCTURE_ITEMS and craft_at_bench and item not in [TORCH,SAND,GLASS,HAY_BLOCK]:
 		var planks:=0
@@ -8603,6 +8874,43 @@ func set_inventory(open: bool,bench: bool=false,bench_cell: Vector3i=Vector3i(0,
 		craft_amounts.fill(0)
 		craft_amount_kinds.fill(0)
 
+func command_help_text()->String:
+	if lan_mode:
+		if is_instance_valid(lan) and lan.hosting:return "/tp X Y Z | /tp nome X Y Z | /jogadores | /spawn | /dia | /noite"
+		return "/tp X Y Z | /spawn | /jogadores"
+	return "/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
+
+# Strict host-admin landing: two empty blocks, full safe floor, and no
+# intersecting mob. The host separately rejects overlap with other players.
+func lan_admin_teleport_point(cell:Vector3i)->Vector3:
+	if cell.x<MIN_X or cell.x>=MAX_X or cell.z<MIN_Z or cell.z>=MAX_Z or cell.y<=MIN_Y or cell.y>MAX_Y:return Vector3.INF
+	ensure_dynamic_tree(sector_at(cell))
+	if block_at(cell)!=AIR or block_at(cell+Vector3i.UP)!=AIR or not bed_floor_ok(cell+Vector3i.DOWN):return Vector3.INF
+	var point:=Vector3(cell)+Vector3(.5,.05,.5)
+	if not position_is_clear(point) or lan_mob_occupies(cell) or lan_mob_occupies(cell+Vector3i.UP):return Vector3.INF
+	return point
+
+func lan_admin_apply_teleport(point:Vector3)->void:
+	cancel_mining()
+	if active_storage_kind in [CHEST,FURNACE] or inventory_open:set_inventory(false)
+	lan_sleeping=false
+	clear_sleep_presentation()
+	lan_crouching=false
+	lan_clear_player_contact()
+	player_knockback_timer=0.0
+	player_knockback=Vector3.ZERO
+	player.position=point
+	ensure_near(point)
+	player.velocity=Vector3.ZERO
+	fall_tracking=false
+	edge_anchor=false
+	lan_last_clear_position=point
+	lan_last_clear_ms=Time.get_ticks_msec()
+	lan_blocked_placement=Vector3i(0,-999,0)
+	lan_blocked_candidates.clear()
+	hit_text="Teletransportado pelo anfitrião."
+	hud_update()
+
 func make_command_panel(root: Control) -> void:
 	command_panel=PanelContainer.new()
 	root.add_child(command_panel)
@@ -8614,7 +8922,8 @@ func make_command_panel(root: Control) -> void:
 	var box := VBoxContainer.new()
 	command_panel.add_child(box)
 	command_hint=Label.new()
-	command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
+	command_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	command_hint.text=command_help_text()
 	box.add_child(command_hint)
 	command_entry=LineEdit.new()
 	command_entry.placeholder_text="/tp 5 3 10"
@@ -8631,7 +8940,7 @@ func set_command(open: bool) -> void:
 		command_entry.clear()
 		history_index=command_history.size()
 		history_draft=""
-		command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
+		command_hint.text=command_help_text()
 		command_entry.call_deferred("grab_focus")
 	else:
 		command_entry.release_focus()
@@ -8755,6 +9064,19 @@ func execute_command(raw: String) -> String:
 	if not parts.is_empty() and parts[0].to_lower() in ["/missao","/missão"]: return mission_command(parts)
 	if not parts.is_empty() and parts[0].to_lower()=="/lan":
 		return lan_command(parts)
+	if lan_mode and parts.size()==1 and parts[0].to_lower()=="/jogadores":
+		return lan.player_list_text()
+	if lan_mode and parts.size()>=5 and parts[0].to_lower()=="/tp":
+		if not lan.hosting:return "Apenas o anfitrião pode teleportar outro jogador."
+		var coord_start:=parts.size()-3
+		for i:int in range(coord_start,parts.size()):
+			if not parts[i].is_valid_int():return "Use /tp nome X Y Z com coordenadas inteiras."
+		var tx:=int(parts[coord_start])
+		var ty:=int(parts[coord_start+1])
+		var tz:=int(parts[coord_start+2])
+		if tx<MIN_X or tx>=MAX_X or tz<MIN_Z or tz>=MAX_Z or ty<=MIN_Y or ty>MAX_Y:return "Destino fora do mapa."
+		var selector:=" ".join(parts.slice(1,coord_start))
+		return lan.admin_teleport_player(selector,Vector3i(tx,ty,tz))
 	if lan_mode and parts.size()>=2 and parts[1].to_lower()=="goblin":
 		return "Goblin desativado na LAN experimental."
 	if parts.is_empty(): return "Digite /tp X Y Z, /spawn, /dia ou /noite."
@@ -8794,7 +9116,7 @@ func execute_command(raw: String) -> String:
 	edge_anchor=false
 	return ""
 
-func lan_command(parts:PackedStringArray)->String:
+func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 	var help: String="LAN: mundo salvo no anfitrião. Use Criar LAN ou Entrar LAN. /lan host-seed IP semente [pvp], /lan join IP [nome], /lan sair. IPs: "+", ".join(LAN_SESSION.local_addresses())
 	if parts.size()<2:return help
 	var action:=parts[1].to_lower()
@@ -8827,6 +9149,10 @@ func lan_command(parts:PackedStringArray)->String:
 	if not lan_mode:
 		if not save_lab():return "Não foi possível salvar o mundo solo."
 		get_tree().root.set_meta(RETURN_SOLO_META,current_solo_boot_args())
+	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3"]:
+		var name_profile:=7 if args[0]=="--lan-host-seed-v3" else (6 if args[0]=="--lan-host-seed-v2" else 5)
+		var name_path:=SEEDS.path_for(SEEDS.parse(args[2]),true,name_profile)
+		if not SEEDS.exists(name_path) and not WORLD_NAMES.write_name(name_path,new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(args)
 
 func remember_command(raw: String) -> void:
@@ -9487,7 +9813,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -9593,9 +9919,9 @@ func load_lab(force_headless: bool=false) -> void:
 	var saved_slots: Variant=data.get("slots",[])
 	if saved_slots is Array and saved_slots.size()==6:
 		for i in range(6):
-			if not TORCH_RULES.whole(saved_slots[i],0,BED_LEATHER): continue
+			if not TORCH_RULES.whole(saved_slots[i],0,TORCH_RULES.MAX_ITEM_KIND): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
 	backpack_slots=data.get("backpack_slots",[]).duplicate(true) if data.get("backpack_slots",[]) is Array else []
 	if data.get("hotbar_amounts",[]) is Array and data.get("hotbar_amounts",[]).size()==6:
 		slot_amounts.assign(data["hotbar_amounts"])
@@ -9621,7 +9947,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE] else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -9676,7 +10002,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.98"
+	get_window().title = "Reino Goblin 0.1.99"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -9854,12 +10180,15 @@ void fragment() {
 		lan=LAN_SESSION.new()
 		lan.name="LAN"
 		add_child(lan)
-		var lan_name: String=""
+		var lan_name: String=load_player_name()
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
 		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3"]
 		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
 		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6,7] else 0)
 		if not started and not hosting: lan.call("_mark_guest_disconnected",str(lan.get("status")).trim_prefix("LAN: "))
+		if started and hosting:
+			update_menu_subtitle()
+			refresh_active_lan_title()
 		hud_update()
 
 func movement_speed(running: bool) -> float:
@@ -11040,7 +11369,7 @@ const CAVE_SKY_DIRECTIONS: Array[Vector3i]=[Vector3i.LEFT,Vector3i.RIGHT,Vector3
 func cave_light_passes(kind: int) -> bool:
 	# Foliage lets daylight through. Its geometry already casts local shade;
 	# a canopy must never dim the entire scene as if the sky were sealed by rock.
-	return kind in [AIR,WATER,LEAVES,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN]
+	return kind in [AIR,WATER,LEAVES,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN,WINDOW_DOOR_TOP]
 
 func cave_column_sees_sky(cell: Vector3i) -> bool:
 	for y in range(maxi(MIN_Y,cell.y+1),MAX_Y+1):
@@ -11331,7 +11660,7 @@ func move_player_with_step(dt:float,allow_step:bool)->bool:
 	var support_point:Vector3=probe.get_position()-probe.get_normal()*.015
 	var support_cell:=Vector3i(floori(support_point.x),floori(support_point.y),floori(support_point.z))
 	var kind:=block_at(support_cell)
-	if kind in [AIR,WATER,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_LADDER,TORCH]:return false
+	if kind in [AIR,WATER,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_LADDER,TORCH]:return false
 	var target:=over.origin+probe.get_travel()
 	if in_water(target+Vector3.UP*.15):return false
 	# All three moves are the same swept queries just approved. If a moving
@@ -12076,7 +12405,7 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*mining_elapsed/duration)]
 
 func select_block_kind(kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0:
 		hit_text="Você não tem esse bloco no inventário."
 		return false
 	var slot:=slot_items.find(kind)
@@ -12220,7 +12549,7 @@ func lan_right_click(shift: bool) -> void:
 			CHEST,FURNACE:
 				open_storage(cell,block_at(cell))
 				return
-			DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN:
+			DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN:
 				lan.call("request_toggle",cell)
 				return
 	var held:=selected_material()
@@ -12236,7 +12565,7 @@ func lan_right_click(shift: bool) -> void:
 	var destination:=build_target(hit.position,hit.normal)
 	# Inset interactive meshes (furnace, chest, doors) can return their own
 	# occupied cell from the usual .015 offset. Shift means place alongside.
-	if shift and block_at(destination) in [CHEST,FURNACE,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN,WOOD_SIGN,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD]:
+	if shift and block_at(destination) in [CHEST,FURNACE,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_GATE,WOOD_GATE_OPEN,WOOD_SIGN,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD]:
 		var inside:Vector3=hit.position-hit.normal*.015
 		var cell:=Vector3i(floori(inside.x),floori(inside.y),floori(inside.z))
 		if destination==cell:
@@ -12443,7 +12772,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.98 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.99 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

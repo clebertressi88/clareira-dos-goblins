@@ -1,9 +1,10 @@
 extends Node
+const STORE=preload("res://lan_store.gd")
 # Apenas anúncios UDP locais. O jogo ENet continua ligado ao IP privado escolhido.
 signal hosts_changed(hosts: Array)
 const GAME_PORT := 24863
 const PORT := 24864
-const PROTOCOL := 31
+const PROTOCOL := 32
 const MAX_PLAYERS := 8
 const MARKER := "clareira-voxel-lan"
 const TTL_MS := 4000
@@ -20,6 +21,7 @@ var advert_ready := false
 var advert_players := 1
 var advert_capacity := MAX_PLAYERS
 var advert_terrain_generation:=1
+var advert_host_name:=""
 
 static func private_address(address: String) -> bool:
 	var pieces:=address.split(".")
@@ -43,10 +45,11 @@ func stop_listening() -> void:
 	if receiver!=null: receiver.close(); receiver=null
 	if not hosts.is_empty(): hosts.clear(); hosts_changed.emit([])
 
-func start_advertising(address: String,pvp: bool,target: String="255.255.255.255",terrain_generation: int=1) -> bool:
+func start_advertising(address: String,pvp: bool,target: String="255.255.255.255",terrain_generation: int=1,host_name:String="") -> bool:
 	stop_advertising()
 	if not private_address(address) or terrain_generation not in [1,2,3,4,5,6,7]: return false
 	advert_terrain_generation=terrain_generation
+	advert_host_name=STORE.clean_name(host_name)
 	sender=PacketPeerUDP.new()
 	if sender.bind(0,address)!=OK:
 		sender.close(); sender=null
@@ -82,7 +85,7 @@ func set_pvp(enabled:bool)->void:
 
 func broadcast_now() -> void:
 	if sender==null or not advertising or not advert_ready: return
-	var data: Dictionary={"app":MARKER,"protocol":PROTOCOL,"port":GAME_PORT,"address":advert_address,"pvp":advert_pvp,"players":advert_players,"capacity":advert_capacity,"terrain_generation":advert_terrain_generation}
+	var data: Dictionary={"app":MARKER,"protocol":PROTOCOL,"port":GAME_PORT,"address":advert_address,"pvp":advert_pvp,"players":advert_players,"capacity":advert_capacity,"terrain_generation":advert_terrain_generation,"host_name":advert_host_name}
 	sender.put_packet(JSON.stringify(data).to_utf8_buffer())
 
 func ingest(packet: PackedByteArray,source: String,time_ms: int) -> bool:
@@ -96,8 +99,11 @@ func ingest(packet: PackedByteArray,source: String,time_ms: int) -> bool:
 	var count: Variant=info.get("players")
 	if (not count is int and not count is float) or not is_finite(float(count)) or floorf(float(count))!=float(count) or int(count)<1 or int(count)>=MAX_PLAYERS or info.get("capacity")!=MAX_PLAYERS: return false
 	if not hosts.has(source) and hosts.size()>=MAX_HOSTS: return false
-	var changed: bool=not hosts.has(source) or bool(hosts[source]["pvp"])!=bool(info["pvp"]) or int(hosts[source]["players"])!=int(count) or int(hosts[source].get("terrain_generation",1))!=int(terrain)
-	hosts[source]={"address":source,"pvp":info["pvp"],"players":int(count),"capacity":MAX_PLAYERS,"terrain_generation":int(terrain),"seen":time_ms}
+	var raw_name:Variant=info.get("host_name","")
+	if not raw_name is String:return false
+	var host_name:=STORE.clean_name(raw_name)
+	var changed: bool=not hosts.has(source) or bool(hosts[source]["pvp"])!=bool(info["pvp"]) or int(hosts[source]["players"])!=int(count) or int(hosts[source].get("terrain_generation",1))!=int(terrain) or str(hosts[source].get("host_name",""))!=host_name
+	hosts[source]={"address":source,"pvp":info["pvp"],"players":int(count),"capacity":MAX_PLAYERS,"terrain_generation":int(terrain),"host_name":host_name,"seen":time_ms}
 	return changed
 
 func list_hosts() -> Array:
@@ -105,7 +111,7 @@ func list_hosts() -> Array:
 	addresses.sort()
 	var result: Array=[]
 	for address: String in addresses:
-		result.append({"address":address,"pvp":hosts[address]["pvp"],"players":hosts[address]["players"],"capacity":hosts[address]["capacity"],"terrain_generation":int(hosts[address].get("terrain_generation",1))})
+		result.append({"address":address,"pvp":hosts[address]["pvp"],"players":hosts[address]["players"],"capacity":hosts[address]["capacity"],"terrain_generation":int(hosts[address].get("terrain_generation",1)),"host_name":str(hosts[address].get("host_name",""))})
 	return result
 
 func _process(dt: float) -> void:

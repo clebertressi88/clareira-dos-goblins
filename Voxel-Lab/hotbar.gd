@@ -377,6 +377,15 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(-12,-9),p+Vector2(5,-16),Color("#77716a"),3,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Carvão veg.",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
+	elif item==79 and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_rect(Rect2(p+Vector2(-14,-24),Vector2(28,43)),Color("#ad8a54"))
+		draw_rect(Rect2(p+Vector2(-10,-20),Vector2(20,19)),Color("#5a4128"))
+		draw_rect(Rect2(p+Vector2(-7,-17),Vector2(14,13)),Color("#b8e7fa"))
+		draw_line(p+Vector2(-5,-7),p+Vector2(4,-15),Color.WHITE,2,true)
+		draw_circle(p+Vector2(8,5),3,Color("#45423d"))
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name:draw_string(font,center+Vector2(-38,54),"P. janela",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item in [24,26,27,29,30,31,32,35] and amount>0:
 		var p:=center+Vector2(0,-1)
 		var wood:=Color("#ad8a54")
