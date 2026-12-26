@@ -13,6 +13,7 @@ const WOOD:=5
 const PLANKS:=10
 const GLASS:=47
 const WORKBENCH:=15
+const ROOF:=49
 const BASE_OFFSETS: Array[Vector2i]=[Vector2i(-8,-6),Vector2i(8,-6),Vector2i(-8,6),Vector2i(8,6),Vector2i(0,-13)]
 const BASE_FACING: Array[Vector2i]=[Vector2i.RIGHT,Vector2i.LEFT,Vector2i.RIGHT,Vector2i.LEFT,Vector2i.DOWN]
 const CARDINALS: Array[Vector2i]=[Vector2i.RIGHT,Vector2i.LEFT,Vector2i.DOWN,Vector2i.UP]
@@ -38,14 +39,15 @@ static func cell(p:Vector2i,y:int)->Vector3i:
 	return Vector3i(p.x,y,p.y)
 
 # Footprints only; do not emit geometry until all houses and connected paths pass.
-static func plan_house(center:Vector2i,facing:Vector2i,variant:int,height:Callable,wet:Callable)->Dictionary:
+static func plan_house(center:Vector2i,facing:Vector2i,variant:int,height:Callable,wet:Callable,sloped:bool=false)->Dictionary:
 	var right:=Vector2i(-facing.y,facing.x)
 	var half_width:=3 if variant==1 else 2
 	var half_depth:=2
+	var side_max:=half_width-1 if sloped else half_width
 	var low:=MAX_Y
 	var high:=-999
 	var columns:Dictionary={}
-	for side in range(-half_width,half_width+1):
+	for side in range(-half_width,side_max+1):
 		for front in range(-half_depth,half_depth+1):
 			var p:=center+right*side+facing*front
 			var y:=ground(p,height,wet)
@@ -59,7 +61,34 @@ static func plan_house(center:Vector2i,facing:Vector2i,variant:int,height:Callab
 	var approach:=door+facing
 	var outside:=ground(approach,height,wet)
 	if outside==-999 or absi(floor_y-outside)>MAX_FOUNDATION+1:return {}
-	return {"center":center,"facing":facing,"right":right,"variant":variant,"width":half_width,"depth":half_depth,"floor":floor_y,"columns":columns,"door":door,"approach":approach}
+	var plan:Dictionary={"center":center,"facing":facing,"right":right,"variant":variant,"width":half_width,"depth":half_depth,"floor":floor_y,"columns":columns,"door":door,"approach":approach}
+	if sloped:
+		# Even-numbered side columns put the ridge between two opposing
+		# wedges. The one-voxel eaves are guaranteed dry, clear and in bounds.
+		plan["side_max"]=side_max
+		plan["wall_height"]=4 if variant==2 else 3
+		var roof:Dictionary={}
+		var high_left:=roof_turn(right)
+		var high_right:=roof_turn(-right)
+		for side in range(-half_width-1,half_width+1):
+			var rise:=half_width+1+side if side<0 else half_width-side
+			var roof_y:=floor_y+int(plan.wall_height)+rise
+			for front in range(-half_depth-1,half_depth+2):
+				var p:=center+right*side+facing*front
+				var y:=ground(p,height,wet)
+				if y==-999 or roof_y<=y or roof_y>MAX_Y or roof_y-y>10:return {}
+				roof[p]=[roof_y,high_left if side<0 else high_right]
+		plan["roof"]=roof
+	return plan
+
+# The roof's unrotated slope rises toward world +Z. Matches the
+# existing player's four quarter-turn orientations exactly.
+static func roof_turn(high:Vector2i)->int:
+	match high:
+		Vector2i.RIGHT:return 1
+		Vector2i.UP:return 2
+		Vector2i.LEFT:return 3
+		_:return 0
 
 static func path_add(p:Vector2i,paths:Dictionary,terrain:Dictionary,occupied:Dictionary,height:Callable,wet:Callable)->bool:
 	if occupied.has(p):return false
@@ -151,7 +180,42 @@ static func emit_house(h:Dictionary,blocks:Dictionary)->void:
 				for y in range(floor_y+4,roof_y):blocks[cell(p,y)]=WOOD if side==0 else PLANKS
 	# Open, two-block-tall doorway; no stateful door/chest/loot generated.
 
-static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Callable,stable_climate:Callable=Callable(),seed:int=0)->Dictionary:
+# Profile 8 only: solid wood eave slopes, uninterrupted apex and filled
+# gable ends. Interior remains hollow; doorway remains two blocks high.
+static func emit_sloped_house(h:Dictionary,blocks:Dictionary,turns:Dictionary)->void:
+	var center:Vector2i=h.center
+	var right:Vector2i=h.right
+	var facing:Vector2i=h.facing
+	var floor_y:=int(h.floor)
+	var width:=int(h.width)
+	var side_max:=int(h.side_max)
+	var depth:=int(h.depth)
+	var wall_height:=int(h.wall_height)
+	for side in range(-width,side_max+1):
+		for front in range(-depth,depth+1):
+			var p:=center+right*side+facing*front
+			for y in range(int(h.columns[p])+1,floor_y):blocks[cell(p,y)]=STONE
+			blocks[cell(p,floor_y)]=PLANKS
+			var side_edge:=side in [-width,side_max]
+			var front_edge:=absi(front)==depth
+			if side_edge or front_edge:
+				for y in range(1,wall_height+1):
+					if p==h.door and y<=2:continue
+					var window:=y==2 and ((side_edge and front==0) or (front==-depth and side==0))
+					blocks[cell(p,floor_y+y)]=WOOD if side_edge and front_edge else (GLASS if window else PLANKS)
+			if front_edge:
+				# Close vertical triangular end wall all the way to its
+				# matching wedge; the actual inclined top is not a cube.
+				var roof_y:=int(h.roof[p][0])
+				for y in range(floor_y+wall_height+1,roof_y):
+					blocks[cell(p,y)]=WOOD if side in [-1,0] else PLANKS
+	for p:Vector2i in h.roof:
+		var info:Array=h.roof[p]
+		var roof_cell:=cell(p,int(info[0]))
+		blocks[roof_cell]=ROOF
+		turns[roof_cell]=int(info[1])
+
+static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Callable,stable_climate:Callable=Callable(),seed:int=0,sloped:bool=false)->Dictionary:
 	# One opportunity per region, with gaps; minimum inter-region center spacing
 	# is at least 65 blocks even when neighboring candidates jitter toward one another.
 	# New seeded worlds have rare, clustered settlements: 3/20 eligible
@@ -169,6 +233,7 @@ static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Calla
 		var count:=4+roll(region,792,2,seed)
 		var houses:Array=[]
 		var occupied:Dictionary={}
+		var roof_claimed:Dictionary={}
 		var valid:=true
 		var variety:=roll(region,880,3,seed)
 		for i in range(count):
@@ -179,7 +244,7 @@ static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Calla
 			if stable_climate.is_valid() and (not bool(stable_climate.call(home_center.x,home_center.y)) or int(biome.call(home_center.x,home_center.y))!=center_biome):
 				valid=false
 				break
-			var h:=plan_house(home_center,turn(BASE_FACING[i],rot),(variety+i)%3,height,wet)
+			var h:=plan_house(home_center,turn(BASE_FACING[i],rot),(variety+i)%3,height,wet,sloped)
 			if h.is_empty():
 				valid=false
 				break
@@ -189,12 +254,22 @@ static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Calla
 					break
 				occupied[p]=true
 			if not valid:break
+			if sloped:
+				for p:Vector2i in h.roof:
+					if roof_claimed.has(p):
+						valid=false
+						break
+					roof_claimed[p]=true
+			if not valid:break
 			houses.append(h)
 		if not valid:continue
 		var path_plan:=plan_paths(center,rot,houses,occupied,height,wet)
 		if path_plan.is_empty():continue
 		var blocks:Dictionary={}
-		for h in houses:emit_house(h,blocks)
+		var turns:Dictionary={}
+		for h in houses:
+			if sloped:emit_sloped_house(h,blocks,turns)
+			else:emit_house(h,blocks)
 		for p:Vector2i in path_plan.heights:
 			var top:=int(path_plan.heights[p])
 			for y in range(int(path_plan.terrain[p]),top+1):blocks[cell(p,y)]=STONE
@@ -213,10 +288,14 @@ static func plan_region(region:Vector2i,height:Callable,wet:Callable,biome:Calla
 		# Reserve a two-block halo to exclude existing tree canopies; no loaded
 		# tree history, no player edits and no extra nodes.
 		var reserved:Dictionary={}
-		for p:Vector2i in occupied:
+		var reservations:=occupied.duplicate()
+		if sloped:reservations.merge(roof_claimed,true)
+		for p:Vector2i in reservations:
 			for dx in range(-2,3):
 				for dz in range(-2,3):reserved[p+Vector2i(dx,dz)]=true
-		return {"region":region,"center":center,"biome":center_biome,"houses":houses,"paths":path_plan.heights,"path_terrain":path_plan.terrain,"exits":path_plan.exits,"blocks":blocks,"sectors":by_sector,"reserved":reserved,"bench":bench}
+		var plan:Dictionary={"region":region,"center":center,"biome":center_biome,"houses":houses,"paths":path_plan.heights,"path_terrain":path_plan.terrain,"exits":path_plan.exits,"blocks":blocks,"sectors":by_sector,"reserved":reserved,"bench":bench}
+		if sloped:plan["roof_turns"]=turns
+		return plan
 	return {}
 
 static func sector_blocks(plan:Dictionary,key:Vector2i)->Dictionary:
