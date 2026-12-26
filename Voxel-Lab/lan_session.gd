@@ -8,7 +8,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 34
+const PROTOCOL := 35
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -1803,7 +1803,7 @@ func request_block(placing: bool,cell: Vector3i,kind: int,mount: int=4) -> void:
 		# Placement is reliable, but periodic poses are not. Check the exact
 		# clicked pose locally, then include it as an additional server guard.
 		var pos:Vector3=game.player.position
-		if placing and kind!=32 and placement_overlaps_player(cell,pos): return
+		if placing and kind not in [32,STORE.RABBIT_RUG] and placement_overlaps_player(cell,pos): return
 		if placing and kind in STORE.DOOR_ITEMS and placement_overlaps_player(cell+Vector3i.UP,pos): return
 		if placing and kind in STORE.BED_ITEMS and placement_overlaps_player(cell+STORE.bed_direction(_local_placement_turn()),pos): return
 		_block_request.rpc_id(1,placing,cell,kind,mount,pos)
@@ -1822,7 +1822,7 @@ func _block_request(placing: bool,cell: Vector3i,kind: int,mount: int,click_pos:
 		# clear. This prevents stale reports authorizing self-intersection.
 		if not positions.has(id) or not click_pos.is_finite():return
 		if click_pos.distance_to(positions[id])>3.0:return
-		if kind!=32 and placement_overlaps_player(cell,click_pos):return
+		if kind not in [32,STORE.RABBIT_RUG] and placement_overlaps_player(cell,click_pos):return
 		if kind in STORE.DOOR_ITEMS and placement_overlaps_player(cell+Vector3i.UP,click_pos):return
 		if kind in STORE.BED_ITEMS and placement_overlaps_player(cell+STORE.bed_direction(_turn_for(id)),click_pos):return
 	_apply_request(id,placing,cell,kind,-1,mount)
@@ -2135,6 +2135,15 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 		if wet and (kind not in [1,2,3,5,6,10,40,41,46,47,65] or (water_aware and game.custom_water_sources.has(cell))): return
 	# The direct legacy block RPC must not bypass the rock or trunk timer.
 	if not placing and (hard_rock(old) or old==5) and mining_tool<0: return
+	if placing and kind==STORE.RABBIT_RUG:
+		if old!=0 or game.crop_growth.has(cell) or (game.has_method("lan_has_sapling") and game.lan_has_sapling(cell)):return
+		if game.solid_at(cell+Vector3i.DOWN) not in STORE.RUG_SUPPORT:return
+		if game.has_method("rug_supported") and not game.rug_supported(cell):return
+		if not _stock_add(id,kind,-1,false,false,_selected_source(id,kind)):return
+		_apply_block(cell,kind,id,kind,-1)
+		for peer:int in participants:
+			if peer!=1:_commit_block.rpc_id(peer,cell,kind,id,kind,-1)
+		return
 	if placing and kind==32:
 		if old!=0 or game.crop_growth.has(cell) or mount<4 or mount>8: return
 		var support:=cell-STORE.torch_normal(mount)
@@ -2162,6 +2171,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	var materials: Array[int]=[]
 	var detached: Array[Vector3i]=[]
 	var above:=cell+Vector3i.UP
+	var detached_rug:bool=not placing and game.block_at(above)==STORE.RABBIT_RUG
 	var detached_crop:bool=not placing and game.crop_growth.has(above)
 	var detached_sapling:bool=not placing and game.has_method("lan_has_sapling") and game.lan_has_sapling(above)
 	var crop_max:=((3 if float(game.crop_growth[above])>=40.0 else 1) if detached_crop else 0)
@@ -2181,7 +2191,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 			var turn:=int(orientations.get(adjacent,0))
 			if turn>=4 and turn<=8 and STORE.torch_normal(turn)==normal and game.block_at(adjacent)==32:
 				detached.append(adjacent)
-		var loot_max:=materials.size()+detached.size()+crop_max+(1 if detached_sapling else 0)+int(chest_plan.get("total",0))
+		var loot_max:=materials.size()+detached.size()+(1 if detached_rug else 0)+crop_max+(1 if detached_sapling else 0)+int(chest_plan.get("total",0))
 		if loot_max>0 and not _can_spawn_ground(loot_max): return
 	# A furnace containing only spent/paid residual heat may be broken. Clear
 	# that credit only after all edit/loot-capacity checks have succeeded.
@@ -2193,6 +2203,7 @@ func _apply_request(id: int,placing: bool,cell: Vector3i,kind: int,mining_tool: 
 	for peer: int in participants:
 		if peer!=1: _commit_block.rpc_id(peer,cell,next,id,stock_kind,delta)
 	if not placing:
+		if detached_rug:_detach_rug(above)
 		if detached_crop: _drop_detached_crop(above)
 		if detached_sapling:
 			_send_sapling(above,-1.0)
@@ -3047,12 +3058,26 @@ func _sign_sync(cell:Vector3i,text:String) -> void:
 	else: shared_signs[cell]=text
 	if game.has_method("lan_apply_sign"): game.lan_apply_sign(cell,text)
 
+# Only authoritative callers use this after reserving ground-drop capacity.
+func _detach_rug(cell:Vector3i)->void:
+	if not hosting or game.block_at(cell)!=STORE.RABBIT_RUG:return
+	_apply_block(cell,0,0,STORE.RABBIT_RUG,0)
+	for peer:int in participants:
+		if peer!=1:_commit_block.rpc_id(peer,cell,0,0,STORE.RABBIT_RUG,0)
+	_spawn_ground_materials(cell,[STORE.RABBIT_RUG])
+
 # Atomic, authority-only gravity transaction. No block-request RPC and no
 # stock/drop conversion: moving a sand voxel is not mining or placing it.
 func commit_sand_move(source:Vector3i,destination:Vector3i) -> bool:
 	if not hosting or not ready_for_play or save_failed or session_ending or not _room_for_edits([source,destination]): return false
 	if source==destination or source.x!=destination.x or source.z!=destination.z or destination.y>=source.y: return false
 	if game.solid_at(source)!=46 or game.solid_at(destination)!=0 or game.sand_target(source)!=destination or not game.sand_path_clear(source,destination): return false
+	var rugs:Array[Vector3i]=[]
+	for p:Vector3i in [source+Vector3i.UP,destination]:
+		if game.block_at(p)==STORE.RABBIT_RUG and p not in rugs:rugs.append(p)
+	if not rugs.is_empty():
+		if not _can_spawn_ground(rugs.size()):return false
+		for p:Vector3i in rugs:_detach_rug(p)
 	for cell:Vector3i in [source,destination]: recent_placements.erase(cell)
 	for peer:int in mine_tickets.keys():
 		if mine_tickets[peer]["cell"] in [source,destination]:
@@ -3105,7 +3130,7 @@ func _apply_block(cell: Vector3i,kind: int,id: int,stock_kind: int,delta: int) -
 	game.changes[cell]=kind
 	if hosting and game.has_method("lan_queue_grass_after_edit"): game.lan_queue_grass_after_edit(cell)
 	if kind==0 and game.has_method("lan_clear_blocked_placement"): game.lan_clear_blocked_placement(cell)
-	if delta<0 and kind!=old and kind not in [0,7,32] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47,65])
+	if delta<0 and kind!=old and kind not in [0,7,32,STORE.RABBIT_RUG] and game.has_method("lan_resolve_new_blocks"): game.lan_resolve_new_blocks([cell],kind in [1,2,3,5,6,10,15,40,41,46,47,65])
 	if hosting and kind==0 and game.has_method("lan_queue_tree_decay_after_edit"): game.lan_queue_tree_decay_after_edit(cell)
 	if kind==0:
 		shared_chest_slots.erase(cell)
@@ -3125,10 +3150,18 @@ static func cooking_preview(cells:Array)->Vector2i:
 	if cells.count(73)==1 and cells.count(45)==1 and cells.count(61)==1 and cells.count(0)==cells.size()-3:return Vector2i(74,1)
 	return Vector2i.ZERO
 
+static func rug_preview(cells:Array)->bool:
+	if cells.size()!=9 or cells.count(66)!=2 or cells.count(0)!=7:return false
+	for y in range(3):
+		for x in range(2):
+			if cells[y*3+x]==66 and cells[y*3+x+1]==66:return true
+	return false
+
 static func craft_preview(cells: Array) -> Vector2i:
 	var n:=cells.size()
 	if n!=4 and n!=9: return Vector2i.ZERO
 	if n==9:
+		if rug_preview(cells):return Vector2i(STORE.RABBIT_RUG,1)
 		if cells in STORE.WINDOW_DOOR_PATTERNS:return Vector2i(STORE.WINDOW_DOOR,1)
 		if cells in [[10,10,0,0,11,0,0,11,0],[0,10,10,0,11,0,0,11,0]]:return Vector2i(76,1)
 		for k:int in WOLF.ITEMS:
@@ -3246,7 +3279,7 @@ func _apply_craft(id: int,cells: Array,batches: int=1,bench: Vector3i=Vector3i(0
 	var result: Dictionary=inventories[id].duplicate()
 	var layout:=_profile_hotbar(id)
 	var permitted:=recipe.x!=0 and _rate_limit(id)
-	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,76,STORE.WINDOW_DOOR]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
+	if recipe.x in EQUIP.ITEMS or recipe.x in [16,23,76,STORE.WINDOW_DOOR,STORE.RABBIT_RUG]:permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 	if maximum:
 		permitted=permitted and cells.size()==9 and _within_reach(id,bench) and game.block_at(bench)==15
 		batches=0
