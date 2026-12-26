@@ -279,6 +279,18 @@ var mining_view: Node3D
 var mining_view_arm: MeshInstance3D
 var mining_view_tool: MeshInstance3D
 var mining_view_kind: int=-1
+# Camera-local, visual-only pose. Collision clearance never feeds into the
+# real player, camera, aim or mining/weapon transaction.
+const VIEW_WALL_RETRACT_Y:=.22
+const VIEW_WALL_MIN_VISIBLE:=.18
+var mining_view_pose_position:=MINING_VIEW_IDLE
+var mining_view_pose_rotation:=Vector3.ZERO
+var mining_view_clearance:=1.0
+var mining_view_local_bounds:=AABB()
+var mining_view_wall_box:=BoxShape3D.new()
+var mining_view_wall_query:=PhysicsShapeQueryParameters3D.new()
+var mining_view_wall_ray:=PhysicsRayQueryParameters3D.new()
+const VIEW_WALL_FULL_BLOCKS:=[GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]
 # Short-lived local break FX; pooled meshes share the existing block atlas.
 const DEBRIS_POOL_GROUPS:=3
 const DEBRIS_GROUP_CAPACITY:=18
@@ -1812,6 +1824,7 @@ func age_drop(id: int,dt: float) -> bool:
 
 func merge_drops(keep: int,other: int) -> void:
 	if keep==other or not apple_drops.has(keep) or not apple_drops.has(other): return
+	if durable_item(int(drop_kinds.get(keep,ITEM_APPLE))) or durable_item(int(drop_kinds.get(other,ITEM_APPLE))):return
 	if drop_amount(keep)+drop_amount(other)>LAN_SESSION.STORE.GROUND_STACK: return
 	if int(drop_kinds.get(keep,ITEM_APPLE))!=int(drop_kinds.get(other,ITEM_APPLE)) or int(drop_club_durability.get(keep,0))!=int(drop_club_durability.get(other,0)): return
 	var batches: Array=drop_batches.get(keep,[[drop_amount(keep),float(drop_lifetime.get(keep,300.0))]])
@@ -5261,7 +5274,9 @@ func advance_survival(dt: float,head_under: bool,moving: bool,running: bool,embe
 		update_health()
 
 func update_health() -> void:
-	if is_instance_valid(hotbar): hotbar.call("set_health",health)
+	if is_instance_valid(hotbar):
+		hotbar.call("set_health",health)
+		hotbar.call("set_protection",armor_protection())
 
 func recover_player() -> void:
 	if lan_mode and (not is_instance_valid(lan) or not bool(lan.get("ready_for_play"))): return
@@ -5322,7 +5337,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.104"
+	title.text="Reino Goblin 0.1.105"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -7243,15 +7258,9 @@ func toggle_armor(kind:int,source_bag:int=-1,source_hot:int=0,expected_uses:int=
 
 func armor_protection() -> int:
 	var rating:=0
-	for kind: int in ALL_ARMOR_ITEMS:
-		if int(worn_armor.get(kind,0))<=0: continue
-		rating+=int(WOLF.PROTECTION.get(kind,0))
-		match kind:
-			ITEM_HELMET: rating+=10
-			ITEM_CHESTPLATE: rating+=20
-			ITEM_LEGGINGS: rating+=15
-			ITEM_BOOTS: rating+=5
-	return rating
+	for kind:int in ALL_ARMOR_ITEMS:
+		if int(worn_armor.get(kind,0))>0:rating+=int(EQUIP.PROTECTION.get(kind,0))
+	return clampi(rating,0,100)
 
 func _armor_placeholder(slot:int)->Texture2D:
 	# Distinct profiles in subdued high-contrast outline; no color-only cues.
@@ -9462,6 +9471,9 @@ func set_menu(open: bool) -> void:
 	if is_instance_valid(lan_menu) and lan_menu.visible: close_lan_menu()
 	if is_instance_valid(world_menu) and world_menu.visible:close_world_menu()
 	menu_open=open
+	# Pause menus are modal and may cover the bottom region on small screens.
+	# Hide only the new armor meter while paused; restore it on resume.
+	if is_instance_valid(hotbar):hotbar.call("set_protection_visible",not open)
 	if is_instance_valid(lan_rules_panel):lan_rules_panel.hide()
 	pause_panel.visible=open
 	refresh_lan_rules_menu()
@@ -10232,7 +10244,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6,7,8] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.104"
+	get_window().title = "Reino Goblin 0.1.105"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -12179,6 +12191,16 @@ func prepare_mining_feedback() -> void:
 	mining_view_tool.rotation.z=.16
 	mining_view.add_child(mining_view_tool)
 	mining_view_tool.hide()
+	mining_view_wall_query.shape=mining_view_wall_box
+	mining_view_wall_query.collision_mask=1
+	mining_view_wall_query.collide_with_bodies=true
+	mining_view_wall_query.collide_with_areas=false
+	mining_view_wall_query.margin=.025
+	mining_view_wall_query.exclude=[player.get_rid()]
+	mining_view_wall_ray.collision_mask=1
+	mining_view_wall_ray.exclude=[player.get_rid()]
+	mining_view_wall_ray.collide_with_areas=false
+	mining_view_local_bounds=mining_view_arm.transform*mining_view_arm.mesh.get_aabb()
 	mining_view.hide()
 	prepare_mining_debris()
 
@@ -12299,8 +12321,10 @@ func reset_mining_feedback() -> void:
 	crack_stage=-1
 	if is_instance_valid(crack_overlay): crack_overlay.hide()
 	if is_instance_valid(mining_view):
-		mining_view.position=MINING_VIEW_IDLE
-		mining_view.rotation=Vector3.ZERO
+		# No teleport back through nearby terrain during input cancellation;
+		# the next physics update safely returns the idle pose.
+		mining_view_pose_position=MINING_VIEW_IDLE
+		mining_view_pose_rotation=Vector3.ZERO
 
 func refresh_mining_view(dt: float) -> void:
 	if not is_instance_valid(mining_view): return
@@ -12315,7 +12339,9 @@ func update_mining_view_pose(dt: float) -> void:
 	if mining_view_kind!=held:
 		mining_view_kind=held
 		configure_held_visual(mining_view_tool,held)
-	mining_view.show()
+		mining_view_local_bounds=mining_view_arm.transform*mining_view_arm.mesh.get_aabb()
+		if mining_view_tool.visible and mining_view_tool.mesh!=null:
+			mining_view_local_bounds=mining_view_local_bounds.merge(mining_view_tool.transform*mining_view_tool.mesh.get_aabb())
 	var strike:=0.0
 	if mining_kind!=AIR:
 		var duration:=mining_seconds(mining_kind,mining_item)
@@ -12326,8 +12352,87 @@ func update_mining_view_pose(dt: float) -> void:
 	var target_position:=MINING_VIEW_IDLE+Vector3(-.21,.105,-.09)*strike
 	var target_rotation:=Vector3(-.64,0,.70)*strike
 	var response: float=clampf(dt*22.0,0.0,1.0)
-	mining_view.position=mining_view.position.lerp(target_position,response)
-	mining_view.rotation=mining_view.rotation.lerp(target_rotation,response)
+	mining_view_pose_position=mining_view_pose_position.lerp(target_position,response)
+	mining_view_pose_rotation=mining_view_pose_rotation.lerp(target_rotation,response)
+	var pose:=Transform3D(Basis.from_euler(mining_view_pose_rotation),mining_view_pose_position)
+	# Include the entire animated arm and held mesh, their route back
+	# toward the camera, and the downward retreat. Scaling this camera-local
+	# volume gives nested conservative bounds even for angled slabs/roofs.
+	var box:=pose*mining_view_local_bounds
+	box=box.merge(AABB(box.position-Vector3.UP*VIEW_WALL_RETRACT_Y,box.size)).expand(Vector3.ZERO)
+	var safe:=mining_view_wall_clearance(box)
+	# Clamp inward immediately: interpolation through a wall is not safe.
+	# The return is eased over several ticks as the wall moves away.
+	mining_view_clearance=minf(safe,move_toward(mining_view_clearance,safe,dt*5.0))
+	if mining_view_clearance<VIEW_WALL_MIN_VISIBLE:
+		mining_view.hide()
+		return
+	mining_view.show()
+	var retreat:=Vector3.DOWN*VIEW_WALL_RETRACT_Y*(1.0-mining_view_clearance)
+	mining_view.position=(mining_view_pose_position+retreat)*mining_view_clearance
+	mining_view.rotation=mining_view_pose_rotation
+	mining_view.scale=Vector3.ONE*mining_view_clearance
+
+func mining_view_wall_clearance(box:AABB)->float:
+	# A concave sector collider can report no overlap once the centre of
+	# the test box is already behind a one-sided triangle (notably a side
+	# wall). Full voxel solids therefore also constrain our expanding
+	# camera-centred AABB analytically, independent of triangle winding.
+	var camera_pos:=camera.global_position
+	var world_box:=camera.global_transform*box
+	var cells:=world_box.grow(.025)
+	var cap:=1.0
+	var partial:=false
+	for x in range(floori(cells.position.x),floori(cells.end.x)+1):
+		for y in range(floori(cells.position.y),floori(cells.end.y)+1):
+			for z in range(floori(cells.position.z),floori(cells.end.z)+1):
+				var cell:=Vector3i(x,y,z)
+				var kind:=solid_at(cell)
+				if kind in VIEW_WALL_FULL_BLOCKS:
+					var obstacle:=AABB(Vector3(cell),Vector3.ONE).grow(.025)
+					var required:=0.0
+					for axis in range(3):
+						if camera_pos[axis]<obstacle.position[axis]:
+							var span:=world_box.end[axis]-camera_pos[axis]
+							required=maxf(required,(obstacle.position[axis]-camera_pos[axis])/span if span>.00001 else INF)
+						elif camera_pos[axis]>obstacle.end[axis]:
+							var span:=camera_pos[axis]-world_box.position[axis]
+							required=maxf(required,(camera_pos[axis]-obstacle.end[axis])/span if span>.00001 else INF)
+					cap=minf(cap,maxf(0.0,required-.005))
+				elif kind in STRUCTURE_BLOCKS or kind==FARMLAND:partial=true
+	if cap<VIEW_WALL_MIN_VISIBLE:return cap
+	var space:=get_world_3d().direct_space_state
+	# A ray fan is only needed next to partial geometry. It catches thin
+	# sides while the volume query covers interior faces/corners. Do not
+	# replace inclined roofs or slabs with full block collision.
+	if partial:
+		mining_view_wall_ray.from=camera_pos
+		for i in range(8):
+			var tip:=box.get_endpoint(i)
+			var endpoint:=camera.global_transform*(tip*cap)
+			var length:=camera_pos.distance_to(endpoint)
+			if length<.001:continue
+			mining_view_wall_ray.to=endpoint
+			var hit:=space.intersect_ray(mining_view_wall_ray)
+			if not hit.is_empty():
+				cap=minf(cap,cap*maxf(0.0,(camera_pos.distance_to(hit.position)-.025)/length))
+				if cap<VIEW_WALL_MIN_VISIBLE:return cap
+	# One reusable query in the open; bounded extra refinements only
+	# next to real colliders. No changes to world/character physics.
+	if mining_view_wall_fits(space,box,cap):return cap
+	var lo:=0.0
+	var hi:=cap
+	for i in range(4):
+		var mid:=(lo+hi)*.5
+		if mining_view_wall_fits(space,box,mid):lo=mid
+		else:hi=mid
+	return lo
+
+func mining_view_wall_fits(space:PhysicsDirectSpaceState3D,box:AABB,factor:float)->bool:
+	mining_view_wall_box.size=box.size*factor
+	var offset:=Transform3D(Basis.IDENTITY,box.get_center()*factor)
+	mining_view_wall_query.transform=camera.global_transform*offset
+	return space.intersect_shape(mining_view_wall_query,1).is_empty()
 
 func mining_seconds(kind: int,tool: int) -> float:
 	return LAN_SESSION.mining_duration(kind,tool if tool_remaining(tool)>0 else 0)
@@ -13005,6 +13110,9 @@ func hud_update() -> void:
 	performance_logger.record_work("hud",Time.get_ticks_usec()-started)
 
 func _perf_hud_update() -> void:
+	if is_instance_valid(hotbar):
+		hotbar.call("set_protection",armor_protection())
+		hotbar.call("set_protection_visible",not menu_open and not lan_disconnected and not lan_exit_pending)
 	if not is_instance_valid(hud):
 		return
 	# While the guest has no confirmed terrain, motion MUST stay paused.
@@ -13017,7 +13125,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.104 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.105 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"

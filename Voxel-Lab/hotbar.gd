@@ -5,6 +5,10 @@ var item_ids := PackedInt32Array([1,2,3,5,6,8])
 var health := 100
 var hunger := 100
 var oxygen := 100
+var protection := 0
+var protection_damage_reduction:=0
+var protection_meter_visible:=true
+const MAX_ARMOR_PROTECTION:=50
 var durability_fraction:=PackedFloat32Array([-1,-1,-1,-1,-1,-1])
 var loss := 0
 var loss_until := 0
@@ -29,6 +33,33 @@ func set_survival(food: int,air: int) -> void:
 	hunger=clampi(food,0,100)
 	oxygen=clampi(air,0,100)
 	queue_redraw()
+
+# Armor is a permanent sum from currently equipped, unbroken pieces.
+# The temporary right-button shield stance is deliberately not included.
+func set_protection(value:int)->void:
+	var damage:=clampi(value,0,MAX_ARMOR_PROTECTION)
+	var normalized:=roundi(float(damage)*100.0/MAX_ARMOR_PROTECTION)
+	if protection==normalized and protection_damage_reduction==damage:return
+	protection=normalized
+	protection_damage_reduction=damage
+	queue_redraw()
+
+func set_protection_visible(active:bool)->void:
+	if protection_meter_visible==active:return
+	protection_meter_visible=active
+	queue_redraw()
+
+func survival_meter_rect(index:int)->Rect2:
+	# Three horizontal meters fit within the six-slot HUD, above life.
+	# Keep the two short survival labels and reserve a wide third meter
+	# for both relative armor completeness and actual damage reduction.
+	return Rect2(Vector2(size.x*.5-232.0+float(index)*118.0,8),Vector2(228 if index==2 else 112,18))
+
+func life_meter_rect()->Rect2:
+	return Rect2(Vector2(size.x*.5-115,32),Vector2(230,20))
+
+func protection_meter_text()->String:
+	return "Armadura %d%% · Dano −%d%%" % [protection,protection_damage_reduction]
 
 func flash_damage(amount: int) -> void:
 	loss=amount
@@ -78,14 +109,24 @@ func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	var step := 78.0
 	var x0 := (size.x-step*6.0)/2.0+step/2.0
-	for i in range(2):
-		var status_meter:=Rect2(Vector2(size.x/2.0-115+i*118,8),Vector2(112,18))
-		var value: int=hunger if i==0 else oxygen
+	for i in range(3):
+		if i==2 and not protection_meter_visible:continue
+		var status_meter:=survival_meter_rect(i)
+		var value:int=[hunger,oxygen,protection][i]
 		draw_rect(Rect2(status_meter.position-Vector2(2,2),status_meter.size+Vector2(4,4)),Color("#101b20e8"))
 		draw_rect(status_meter,Color("#454548"))
-		draw_rect(Rect2(status_meter.position,Vector2(status_meter.size.x*float(value)/100.0,status_meter.size.y)),Color("#d39448") if i==0 else Color("#368ac6"))
-		draw_string(font,status_meter.position+Vector2(0,14),("Fome %d%%" if i==0 else "Ar %d%%") % value,HORIZONTAL_ALIGNMENT_CENTER,112,13,Color.WHITE)
-	var meter := Rect2(Vector2(size.x/2.0-115,32),Vector2(230,20))
+		draw_rect(Rect2(status_meter.position,Vector2(status_meter.size.x*float(value)/100.0,status_meter.size.y)),[Color("#d39448"),Color("#368ac6"),Color("#718c99")][i])
+		if i==2:
+			# Shape plus visible percentage works even without color perception.
+			var p:=status_meter.position+Vector2(7,3)
+			var shield:=PackedVector2Array([p,p+Vector2(12,0),p+Vector2(11,7),p+Vector2(6,12),p+Vector2(1,7),p])
+			draw_colored_polygon(shield,Color("#16242c"))
+			draw_polyline(shield,Color.WHITE,1.4,true)
+			draw_string_outline(font,status_meter.position+Vector2(19,14),protection_meter_text(),HORIZONTAL_ALIGNMENT_CENTER,209,13,3,Color.BLACK)
+			draw_string(font,status_meter.position+Vector2(19,14),protection_meter_text(),HORIZONTAL_ALIGNMENT_CENTER,209,13,Color.WHITE)
+		else:
+			draw_string(font,status_meter.position+Vector2(0,14),("Fome %d%%" if i==0 else "Ar %d%%") % value,HORIZONTAL_ALIGNMENT_CENTER,112,13,Color.WHITE)
+	var meter:=life_meter_rect()
 	draw_rect(Rect2(meter.position-Vector2(3,3),meter.size+Vector2(6,6)),Color("#101b20e8"))
 	draw_rect(meter,Color("#454548"))
 	draw_rect(Rect2(meter.position,Vector2(meter.size.x*float(health)/100.0,meter.size.y)),Color("#c34b4d"))
