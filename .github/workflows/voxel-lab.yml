@@ -930,6 +930,30 @@ jobs:
           if ($bedVariants -notmatch 'BED VARIANTS errors=0') { throw 'Camas feno e couro falhou.' }
           $perfLog = Run-Godot '--headless --path Voxel-Lab --script res://test_performance_log.gd' (Join-Path $testRoot 'test-performance-log')
           if ($perfLog -notmatch 'PERFORMANCE LOG TEST errors=0') { throw 'Diagnostico de desempenho opt-in falhou.' }
+          $perfId = Run-Godot '--headless --path Voxel-Lab --script res://test_performance_identity.gd' (Join-Path $testRoot 'performance-id')
+          if ($perfId -notmatch 'PERF ID ERRORS 0') { throw 'Identidade local e metadados de diagnostico falharam.' }
+          $viewProfile = Join-Path $testRoot 'view-distance-solo'
+          $viewSolo = Run-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd' $viewProfile
+          if ($viewSolo -notmatch 'VIEW DISTANCE SOLO errors=0') { throw 'Distancia visual local e colisoes falharam.' }
+          $viewReopen = Run-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --view-reopen' $viewProfile
+          if ($viewReopen -notmatch 'VIEW DISTANCE REOPEN errors=0') { throw 'Preferencia visual nao persistiu.' }
+          $viewReady = Join-Path $env:GITHUB_WORKSPACE 'Voxel-Lab/.godot/local-view-ready'
+          Remove-Item -LiteralPath $viewReady -Force -ErrorAction SilentlyContinue
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --view-host' (Join-Path $testRoot 'view-host')
+          try {
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not (Test-Path -LiteralPath $viewReady)) {
+              if ($hostJob.Proc.HasExited) { $null = Wait-Godot $hostJob; throw 'Anfitriao de distancia visual encerrou antes de pronto.' }
+              if ((Get-Date) -ge $deadline) { throw 'Anfitriao de distancia visual nao ficou pronto a tempo.' }
+              Start-Sleep -Milliseconds 250
+            }
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'view-guest')
+            try {
+              $g = Wait-Godot $guestJob
+              $h = Wait-Godot $hostJob
+              if ($g -notmatch 'VIEW DISTANCE GUEST errors=0' -or $h -notmatch 'VIEW DISTANCE HOST errors=0') { throw 'Distancias diferentes no host e convidado falharam.' }
+            } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
+          } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
           $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
           if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
           $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
