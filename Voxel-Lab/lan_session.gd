@@ -781,6 +781,8 @@ func _perf__process(dt: float) -> void:
 		crop_timer+=dt
 		if crop_timer>=1.0:
 			_advance_crops(crop_timer)
+			# Saplings share the host cultivation cadence, never guest ticks.
+			_advance_saplings(crop_timer)
 			crop_timer=0.0
 		if save_timer>=5.0: save_now(); save_timer=0.0
 	render_timer+=dt
