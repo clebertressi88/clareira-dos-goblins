@@ -377,6 +377,13 @@ func draw_item_icon(center: Vector2,item: int,amount: int,show_name: bool) -> vo
 		draw_line(p+Vector2(-12,-9),p+Vector2(5,-16),Color("#77716a"),3,true)
 		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
 		if show_name: draw_string(font,center+Vector2(-38,54),"Carvão veg.",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
+	elif item==83 and amount>0:
+		var p:=center+Vector2(0,-1)
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-25,-10),p+Vector2(11,-23),p+Vector2(25,7),p+Vector2(-11,19)]),Color("#9c795b"))
+		draw_colored_polygon(PackedVector2Array([p+Vector2(-20,-9),p+Vector2(10,-18),p+Vector2(20,6),p+Vector2(-10,14)]),Color("#d9c4ab"))
+		for i:int in range(4):draw_line(p+Vector2(-15+7*i,-9),p+Vector2(-7+7*i,8),Color("#baa38c"),1.3)
+		draw_string(font,center+Vector2(-20,27),str(amount),HORIZONTAL_ALIGNMENT_RIGHT,40,14,Color.WHITE)
+		if show_name:draw_string(font,center+Vector2(-38,54),"Tapete",HORIZONTAL_ALIGNMENT_CENTER,76,13,Color.WHITE)
 	elif item==79 and amount>0:
 		var p:=center+Vector2(0,-1)
 		draw_rect(Rect2(p+Vector2(-14,-24),Vector2(28,43)),Color("#ad8a54"))

@@ -118,9 +118,11 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	var roofs:Dictionary={}
 	var roof_turns:Dictionary={}
 	var edit_occurrences:Dictionary={}
+	var edited_kinds:Dictionary={}
 	for row:Array in edits:
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
 		edit_occurrences[cell]=int(edit_occurrences.get(cell,0))+1
+		edited_kinds[cell]=int(row[3])
 		if int(row[3])==LAN_STORE.ROOF:roofs[cell]=true
 		if int(row[3]) in LAN_STORE.WINDOW_DOOR_PARTS:
 			if doors.has(cell):return false
@@ -128,6 +130,8 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		if int(row[3]) in [LAN_STORE.BED_LEATHER,LAN_STORE.BED_LEATHER_HEAD]:
 			if bed_edits.has(cell):return false
 			bed_edits[cell]=int(row[3])
+	for cell:Vector3i in edited_kinds:
+		if edited_kinds[cell]==LAN_STORE.RABBIT_RUG and (int(edit_occurrences[cell])!=1 or (edited_kinds.has(cell+Vector3i.DOWN) and int(edited_kinds[cell+Vector3i.DOWN]) not in LAN_STORE.RUG_SUPPORT)):return false
 	if not roofs.is_empty():
 		for row:Array in data.get("structure_orientation",[]):
 			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))

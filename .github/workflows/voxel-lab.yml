@@ -137,7 +137,7 @@ jobs:
           $test = Run-Godot '--headless --path Voxel-Lab --script res://test_voxel.gd' (Join-Path $testRoot 'voxel')
           if ($test -notmatch 'SIGN VISUAL OK' -or $test -notmatch 'ROOF VISUAL OK' -or $test -notmatch 'GLASS VISUAL OK' -or $test -notmatch 'BUILD VISUAL OK' -or $test -notmatch 'BRAND OK' -or $test -notmatch 'VOXEL LAB OK' -or $test -notmatch 'IRON OK' -or $test -notmatch 'CREATURES OK' -or $test -notmatch 'TOOLS OK' -or $test -notmatch 'UPDATE ASSET OK' -or $test -notmatch 'GEAR OK' -or $test -notmatch 'BED OK' -or $test -notmatch 'BIOMES OK' -or $test -notmatch 'GOBLIN REFINEMENT OK' -or $test -notmatch 'ITEM VISUAL OK') { throw 'Teste das etapas do laboratorio nao passou.' }
           $craftAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_crafting_ui.gd' (Join-Path $testRoot 'craft-ui')
-          if ($craftAudit -notmatch 'CRAFT AUDIT: 65 recipe cases, 68 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
+          if ($craftAudit -notmatch 'CRAFT AUDIT: 66 recipe cases, 69 inventory items, 0 errors') { throw 'Auditoria de crafting falhou.' }
           $inventoryAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_tools.gd' (Join-Path $testRoot 'inventory-ui')
           if ($inventoryAudit -notmatch 'INVENTORY AUDIT:.*0 errors') { throw 'Auditoria de inventario falhou.' }
           $lifeAudit = Run-Godot '--headless --path Voxel-Lab --script res://test_item_lifecycle.gd' (Join-Path $testRoot 'item-lifecycle')
@@ -296,6 +296,8 @@ jobs:
           if ($trees -notmatch 'TREE SOIL totals.*errors=0') { throw 'Arvores e solo do perfil 7 falharam.' }
           $glassShatter = Run-Godot '--headless --path Voxel-Lab --script res://test_glass_shatter.gd' (Join-Path $testRoot 'glass-shatter')
           if ($glassShatter -notmatch 'GLASS SHATTER ERRORS 0') { throw 'Vidro estilhacado falhou.' }
+          $rabbitRug = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_rug.gd' (Join-Path $testRoot 'rabbit-rug')
+          if ($rabbitRug -notmatch 'RUG ERRORS 0') { throw 'Tapete de coelho, colocacao, suporte e persistencia LAN falharam.' }
           $lanSwords = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_swords.gd' (Join-Path $testRoot 'lan-swords')
           if ($lanSwords -notmatch 'LAN SWORDS TEST errors=0') { throw 'Espadas LAN falharam.' }
           $ironArmor = Run-Godot '--headless --path Voxel-Lab --script res://test_iron_armor_lan.gd' (Join-Path $testRoot 'iron-armor')
