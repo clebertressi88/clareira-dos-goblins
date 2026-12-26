@@ -4,12 +4,14 @@ const SPECIES=preload("res://wood_species.gd")
 const SEEDS=preload("res://world_seeds.gd")
 const STORE = preload("res://lan_store.gd")
 const FURNACE_QUEUE=preload("res://furnace_queue.gd")
+const INFERNO_MOBS=preload("res://inferno_mobs.gd")
+var lava_elapsed:Dictionary={}
 const SUFFOCATION=preload("res://suffocation.gd")
 const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 40
+const PROTOCOL := 41
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -184,7 +186,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4,5,6,7,8,9,10] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9,10] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9,10] and (map_seed!=0 or world_path.begins_with("user://"+SEEDS.LAN_PREFIX))):
+		if map_generation not in [1,2,3,4,5,6,7,8,9,10,11] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9,10,11] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9,10,11] and (map_seed!=0 or (world_path.begins_with("user://"+SEEDS.LAN_PREFIX) or world_path.begins_with("user://"+SEEDS.LAN_INFERNO_PREFIX)))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
@@ -303,9 +305,9 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int,seed:int=0) -> bool:
-	if value not in [1,2,3,4,5,6,7,8,9,10]: return false
+	if value not in [1,2,3,4,5,6,7,8,9,10,11]: return false
 	if game.has_method("lan_prepare_generation"):
-		if value in [5,6,7,8,9,10]:return bool(game.call("lan_prepare_generation",value,seed))
+		if value in [5,6,7,8,9,10,11]:return bool(game.call("lan_prepare_generation",value,seed))
 		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -381,8 +383,8 @@ func _perf_save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation in [4,5,6,7,8,9,10]: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10] else 0):
+	if terrain_generation in [4,5,6,7,8,9,10,11]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10,11] else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -634,6 +636,7 @@ func _reject(reason: String) -> void:
 func _peer_left(id: int) -> void:
 	if session_ending: return # shutdown snapshot already saved, do not broadcast to exiting peers
 	suffocation_elapsed.erase(id)
+	lava_elapsed.erase(id)
 	sleep_votes.erase(id)
 	sleep_round_acks.erase(id)
 	bucket_request_seen.erase(id)
@@ -685,7 +688,10 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9,10] or (not SEEDS.valid(seed) if value in [5,6,7,8,9,10] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9,10] else 0):
+	if value in [1,2,3,4,5,6,7,8,9,10,11] and game.has_method("accepts_world_category") and not game.accepts_world_category(value):
+		_mark_guest_disconnected("Esta partida é do Inferno. Entre pelo menu Inferno." if value==11 else "Esta partida é de um mundo normal. Entre pelo menu de mundos.")
+		return
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9,10,11] or (not SEEDS.valid(seed) if value in [5,6,7,8,9,10,11] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9,10,11] else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -718,8 +724,8 @@ func _snapshot_crops(rows: Array) -> void:
 
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
-	if hosting or ready_for_play: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9,10]:
+	if hosting or ready_for_play or disconnection_seen: return
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9,10,11]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -784,6 +790,7 @@ func _perf__process(dt: float) -> void:
 	if hosting:
 		_advance_sleep_consensus(dt)
 		_advance_oxygen(dt)
+		_advance_lava(dt)
 		_advance_suffocation(dt)
 		_advance_hunger(dt)
 		_advance_regeneration(dt)
@@ -817,6 +824,7 @@ func _perf__process(dt: float) -> void:
 	if multiplayer.is_server():
 		_capture_host()
 		if terrain_generation in [9,10] and game.has_method("refresh_distributed_water"):game.refresh_distributed_water()
+		if terrain_generation==11 and game.has_method("refresh_inferno_water"):game.refresh_inferno_water()
 		_advance_player_contacts()
 		for viewer: int in chest_viewers.keys():
 			var cell: Vector3i=chest_viewers[viewer]
@@ -949,7 +957,7 @@ func _advance_regeneration(dt: float) -> void:
 		var hp:=int(game.health) if id==1 else int(record["health"])
 		var food:=float(record.get("hunger",100.0))
 		var timer:=float(game.regeneration_timer) if id==1 else float(regeneration_elapsed.get(id,-HUNGER_RULES.DAMAGE_DELAY))
-		var safe:=float(record.get("oxygen",100.0))>=99.99 and not suffocation_elapsed.has(id)
+		var safe:=float(record.get("oxygen",100.0))>=99.99 and not suffocation_elapsed.has(id) and not lava_elapsed.has(id)
 		if id!=1:
 			# Never heal a stale reported pose or race a pending host damage event.
 			safe=safe and now-int(hunger_pose_ms.get(id,-1000))<=750 and not bool(drown_pending.get(id,false))
@@ -966,6 +974,20 @@ func _advance_regeneration(dt: float) -> void:
 			game.lan_set_health(hp)
 			game.lan_set_hunger(food)
 		else: _send_survival_event(id,0,false,positions[id],"Regeneração")
+
+func _advance_lava(dt:float)->void:
+	if not hosting or save_failed or terrain_generation!=INFERNO_MOBS.PROFILE or not game.has_method("lava_contact"):return
+	var now:=Time.get_ticks_msec()
+	for id:int in participants:
+		if not positions.has(id):continue
+		if id!=1 and (now-int(hunger_pose_ms.get(id,-1000))>750 or bool(drown_pending.get(id,false))):
+			lava_elapsed.erase(id)
+			continue
+		var pos:Vector3=game.player.position if id==1 else positions[id]
+		var result:=INFERNO_MOBS.burn_step(float(lava_elapsed.get(id,0.0)),dt,bool(game.call("lava_contact",pos)))
+		if result.x>0.0:lava_elapsed[id]=result.x
+		else:lava_elapsed.erase(id)
+		if int(result.y)>0:_apply_survival_damage(id,int(result.y),"Lava")
 
 func _advance_suffocation(dt: float) -> void:
 	if not hosting or not game.has_method("head_embedded_in_solid") or not game.has_method("survival_head_center"): return
@@ -996,6 +1018,7 @@ func _apply_survival_damage(id: int,amount: int,reason: String) -> void:
 	var hp:=int(game.health) if id==1 else int(record["health"])
 	var dead:=hp<=amount
 	if dead:
+		lava_elapsed.erase(id)
 		suffocation_elapsed.erase(id)
 		shield_stances.erase(id)
 	if id==1:
@@ -1167,6 +1190,7 @@ func admin_teleport_player(selector:String,cell:Vector3i)->String:
 	hunger_activity[id]=HUNGER_RULES.IDLE
 	hunger_pose_ms[id]=Time.get_ticks_msec()
 	suffocation_elapsed.erase(id)
+	lava_elapsed.erase(id)
 	var serial:=int(admin_tp_serials.get(id,0))+1
 	admin_tp_serials[id]=serial
 	_admin_teleport.rpc_id(id,serial,point)
@@ -2136,6 +2160,12 @@ func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
 	_publish_ground_drops(dirty,[])
 
 # Called only by the authoritative creature death transition, never by RPC.
+func spawn_ember_charcoal(cell:Vector3i)->bool:
+	if not hosting or save_failed or terrain_generation!=INFERNO_MOBS.PROFILE or not _can_spawn_ground(1):return false
+	if cell.y< -12 or cell.y>25 or not STORE.valid_cell(cell.x,clampi(cell.y,-11,24),cell.z):return false
+	_spawn_ground_materials(cell,[36])
+	return true
+
 func spawn_wolf_hide(cell:Vector3i)->bool:
 	if not hosting or save_failed or not _can_spawn_ground(1):return false
 	if cell.y< -12 or cell.y>25 or not STORE.valid_cell(cell.x,clampi(cell.y,-11,24),cell.z):return false
@@ -3191,7 +3221,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10] else 0): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10,11] else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:
@@ -4131,7 +4161,7 @@ func mob_damage_player(id: int,amount: int,source: Vector3,reason: String) -> vo
 	var hp:=int(game.health) if id==1 else int(profiles[participants[id]]["health"])
 	amount=_wolf_armor_damage(id,_shield_damage(id,amount,source))
 	_apply_survival_damage(id,amount,reason)
-	if hp<=amount or reason!="Ataque do goblin": return
+	if hp<=amount or reason not in ["Ataque do goblin","Ataque do goblin esqueleto"]: return
 	if id==1:
 		if game.has_method("lan_mob_knockback"): game.lan_mob_knockback(source,reason)
 	else: _mob_knockback.rpc_id(id,int(drown_serials.get(id,0)),source,reason)

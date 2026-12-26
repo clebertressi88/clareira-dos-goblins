@@ -4,6 +4,7 @@ extends RefCounted
 static func icon(name:String)->Texture2D:
 	var shapes:=""
 	match name:
+		"flame":shapes='<path d="M33 5 Q45 20 43 29 Q48 28 51 22 Q59 40 48 51 Q41 60 32 60 Q10 60 10 41 Q10 31 23 19 Q24 28 29 31 Q36 21 33 5Z M32 38 Q19 50 32 56 Q45 50 32 38Z" fill="none"/>'
 		"play":shapes='<path d="M23 12 L49 32 L23 52 Z" fill="#f6e2a6" stroke="#f6e2a6"/>'
 		"world":shapes='<circle cx="32" cy="32" r="22" fill="none"/><ellipse cx="32" cy="32" rx="11" ry="22" fill="none"/><path d="M11 24h42M11 40h42"/>'
 		"new":shapes='<circle cx="25" cy="32" r="18" fill="none"/><path d="M7 32h36M25 14v36M49 9v22M38 20h22"/>'
