@@ -38,7 +38,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		if not whole(v,0,2147483647): return false
 	for row in edits:
 		if not row is Array or row.size()!=4 or not valid_xyz(row) or not whole(row[3],0,255): return false
-	for key in ["apples","slots","hotbar_amounts","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn","signs"]:
+	for key in ["apples","slots","hotbar_amounts","plantings","planted","water_sources","removed_water_sources","suppressed_trees","structure_orientation","chest_contents","chest_slot_layouts","furnace_states","crops","club_durability","sword_durability","command_history","player_pose","bed_spawn","signs"]:
 		if data.has(key) and not data[key] is Array: return false
 	for key in ["tool_durability","structure_counts","worn_armor","farm_stock"]:
 		if data.has(key) and not data[key] is Dictionary: return false
@@ -106,6 +106,10 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			if not entry is Array or entry.size()!=2 or not numeric(entry[0]) or not entry[1] is Array: return false
 			for value in entry[1]:
 				if not numeric(value): return false
+	# Layout metadata can be absent in old saves. Validate envelope; the
+	# actual aggregate match is checked on restore, falling back without loss.
+	for row in data.get("chest_slot_layouts",[]):
+		if not row is Array or row.size()!=4 or not valid_xyz(row) or not row[3] is Array or row[3].size()>4096:return false
 	for row in data.get("furnace_states",[]):
 		if FURNACE_QUEUE.from_save(row[3]).is_empty(): return false
 	return true

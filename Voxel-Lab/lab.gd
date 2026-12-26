@@ -162,6 +162,8 @@ const SLEEP_WAKE_SECONDS:=.85
 
 const ITEM_CHARCOAL := 36
 var charcoal_count:=0
+const CHEST_LAYOUT=preload("res://chest_slots.gd")
+var chest_slot_layouts:Dictionary={}
 var chest_contents: Dictionary={}
 var furnace_states: Dictionary={}
 # Materials are escrowed in three shared/local stacks, each capped at 64.
@@ -3024,44 +3026,71 @@ func structure_polygon(st: SurfaceTool,p: Vector3i,points: Array[Vector3],normal
 			st.add_vertex((v-Vector3(.5,0,.5)).rotated(Vector3.UP,yaw)+Vector3(.5,0,.5)+Vector3(p))
 	return 1
 
-func append_chest_body(st: SurfaceTool,p: Vector3i,opened: bool) -> int:
-	# Keep the closed mesh identical. During the lid animation the fixed
-	# lid collider still covers the same top, while the visible body has
-	# a real recess, not a painted top or an extra draw call.
-	var faces:=structure_box(st,p,Vector3(.07,0,.07),Vector3(.93,.58,.93),8,0,Color.WHITE,Transform3D.IDENTITY,opened)
-	if not opened: return faces
-	var a:=.07
-	var b:=.93
-	var x:=.16
-	var z:=.84
+# A pair extends each render half to the shared cell boundary and omits
+# the seam face entirely. This keeps sector meshing/collision local.
+func _chest_box(st:SurfaceTool,p:Vector3i,lo:Vector3,hi:Vector3,tile:int,turn:int=0,seam:int=0,skip_top:bool=false)->int:
+	var middle:Vector3=(lo+hi)*.5
+	var extent:Vector3=hi-lo
+	var count:=0
+	for face:Array in FACE_DATA:
+		var n:Vector3=Vector3(face[0])
+		if (skip_top and n.y>0.0) or (seam!=0 and n.x==float(seam)):continue
+		var u:Vector3=Vector3(face[1])*extent*.5
+		var v:Vector3=Vector3(face[2])*extent*.5
+		var center:=middle+n*extent*.5
+		var points:Array[Vector3]=[center-u-v,center+u-v,center+u+v,center-u+v]
+		count+=structure_polygon(st,p,points,n,tile,turn)
+	return count
+
+func _chest_local_side(cell:Vector3i,partner:Vector3i,turn:int)->int:
+	if partner==cell:return 0
+	return roundi(Vector3(partner-cell).rotated(Vector3.UP,-float(posmod(turn,4))*PI*.5).x)
+
+func _chest_visual_anchor(cell:Vector3i)->Vector3i:
+	return chest_group(cell)[0]
+
+func _chest_lid_for(cell:Vector3i)->Variant:
+	# Pair may have just been split or joined. Use the members recorded by
+	# the existing hinge rather than relying only on the new pairing.
+	if chest_lids.has(cell):return cell
+	for anchor:Vector3i in chest_lids:
+		if cell in chest_lids[anchor].get("cells",[anchor]):return anchor
+	return null
+
+func append_chest_body(st:SurfaceTool,p:Vector3i,opened:bool,turn:int=0,seam:int=0)->int:
+	var a:=0.0 if seam<0 else .07
+	var b:=1.0 if seam>0 else .93
+	var x:=0.0 if seam<0 else .16
+	var z:=1.0 if seam>0 else .84
 	var top:=.58
 	var bottom:=.12
-	# The four narrow rim strips partition the top without overlapping faces.
-	faces+=structure_polygon(st,p,[Vector3(a,top,a),Vector3(b,top,a),Vector3(b,top,x),Vector3(a,top,x)],Vector3.UP,8)
-	faces+=structure_polygon(st,p,[Vector3(a,top,z),Vector3(b,top,z),Vector3(b,top,b),Vector3(a,top,b)],Vector3.UP,8)
-	faces+=structure_polygon(st,p,[Vector3(a,top,x),Vector3(x,top,x),Vector3(x,top,z),Vector3(a,top,z)],Vector3.UP,8)
-	faces+=structure_polygon(st,p,[Vector3(z,top,x),Vector3(b,top,x),Vector3(b,top,z),Vector3(z,top,z)],Vector3.UP,8)
+	# Original single footprint; pair is one cavity without a center wall.
+	var faces:=_chest_box(st,p,Vector3(a,0,.07),Vector3(b,top,.93),8,turn,seam,opened)
+	if not opened:return faces
+	faces+=structure_polygon(st,p,[Vector3(a,top,.07),Vector3(b,top,.07),Vector3(b,top,.16),Vector3(a,top,.16)],Vector3.UP,8,turn)
+	faces+=structure_polygon(st,p,[Vector3(a,top,.84),Vector3(b,top,.84),Vector3(b,top,.93),Vector3(a,top,.93)],Vector3.UP,8,turn)
+	if seam>=0:faces+=structure_polygon(st,p,[Vector3(a,top,.16),Vector3(x,top,.16),Vector3(x,top,.84),Vector3(a,top,.84)],Vector3.UP,8,turn)
+	if seam<=0:faces+=structure_polygon(st,p,[Vector3(z,top,.16),Vector3(b,top,.16),Vector3(b,top,.84),Vector3(z,top,.84)],Vector3.UP,8,turn)
 	var side_tint:=Color("#a78a69")
 	var floor_tint:=Color("#bb9b75")
-	faces+=structure_polygon(st,p,[Vector3(x,bottom,x),Vector3(z,bottom,x),Vector3(z,bottom,z),Vector3(x,bottom,z)],Vector3.UP,8,0,floor_tint)
-	faces+=structure_polygon(st,p,[Vector3(x,bottom,x),Vector3(z,bottom,x),Vector3(z,top,x),Vector3(x,top,x)],Vector3.BACK,8,0,side_tint)
-	faces+=structure_polygon(st,p,[Vector3(x,bottom,z),Vector3(z,bottom,z),Vector3(z,top,z),Vector3(x,top,z)],Vector3.FORWARD,8,0,side_tint)
-	faces+=structure_polygon(st,p,[Vector3(x,bottom,x),Vector3(x,bottom,z),Vector3(x,top,z),Vector3(x,top,x)],Vector3.RIGHT,8,0,side_tint)
-	faces+=structure_polygon(st,p,[Vector3(z,bottom,x),Vector3(z,bottom,z),Vector3(z,top,z),Vector3(z,top,x)],Vector3.LEFT,8,0,side_tint)
+	faces+=structure_polygon(st,p,[Vector3(x,bottom,.16),Vector3(z,bottom,.16),Vector3(z,bottom,.84),Vector3(x,bottom,.84)],Vector3.UP,8,turn,floor_tint)
+	faces+=structure_polygon(st,p,[Vector3(x,bottom,.16),Vector3(z,bottom,.16),Vector3(z,top,.16),Vector3(x,top,.16)],Vector3.BACK,8,turn,side_tint)
+	faces+=structure_polygon(st,p,[Vector3(x,bottom,.84),Vector3(z,bottom,.84),Vector3(z,top,.84),Vector3(x,top,.84)],Vector3.FORWARD,8,turn,side_tint)
+	if seam>=0:faces+=structure_polygon(st,p,[Vector3(x,bottom,.16),Vector3(x,bottom,.84),Vector3(x,top,.84),Vector3(x,top,.16)],Vector3.RIGHT,8,turn,side_tint)
+	if seam<=0:faces+=structure_polygon(st,p,[Vector3(z,bottom,.16),Vector3(z,bottom,.84),Vector3(z,top,.84),Vector3(z,top,.16)],Vector3.LEFT,8,turn,side_tint)
 	return faces
 
-# Extend each half only to its own cell boundary, so adjacent sector meshes
-# share a seam without overlap. The animated lid uses the same extension.
-func _chest_join_box(st: SurfaceTool,p: Vector3i,side: Vector3i,lid: bool,turn: int=0) -> int:
-	if side==Vector3i.ZERO: return 0
-	var inset:=.05 if lid else .07
-	var lo:=Vector3(inset,.58 if lid else 0,inset)
-	var hi:=Vector3(1.0-inset,.76 if lid else .58,1.0-inset)
-	if side.x>0: lo.x=1.0-inset; hi.x=1.0
-	elif side.x<0: lo.x=0; hi.x=inset
-	elif side.z>0: lo.z=1.0-inset; hi.z=1.0
-	else: lo.z=0; hi.z=inset
-	return structure_box(st,p,lo,hi,6 if lid else 8,turn)
+# Closed halves tile to the seam, but only the canonical half contributes
+# the one central latch. Animated lids use both halves in one mesh/node.
+func _chest_lid_half(st:SurfaceTool,p:Vector3i,turn:int,seam:int,latch:bool)->int:
+	var low:=0.0 if seam<0 else .05
+	var high:=1.0 if seam>0 else .95
+	var faces:=_chest_box(st,p,Vector3(low,.58,.05),Vector3(high,.76,.95),6,turn,seam)
+	if latch:
+		var x:=.5+float(seam)*.5
+		# One latch across the joint; geometry is emitted once, not per half.
+		faces+=structure_box(st,p,Vector3(x-.07,.45,.02),Vector3(x+.07,.65,.08),4,turn)
+	return faces
 
 # Low-poly stone kiln: retaining the solid original body bounds, raised
 # voussoirs form a genuine visual recess in front of the dark firebox.
@@ -3176,14 +3205,13 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 		faces+=structure_box(st,p,Vector3(.78,0,.025),Vector3(.87,1,.115),8,turn)
 		for y in [.15,.45,.75]: faces+=structure_box(st,p,Vector3(.2,y,.03),Vector3(.8,y+.10,.13),6,turn)
 	elif kind==CHEST:
-		var animated:=world_neighbors and chest_lids.has(p)
-		faces+=append_chest_body(st,p,animated)
-		var join:=chest_pair_for(p)-p if world_neighbors else Vector3i.ZERO
-		faces+=_chest_join_box(st,p,join,false)
-		if not animated:
-			faces+=structure_box(st,p,Vector3(.05,.58,.05),Vector3(.95,.76,.95),6)
-			faces+=_chest_join_box(st,p,join,true)
-			faces+=structure_box(st,p,Vector3(.43,.45,.02),Vector3(.57,.65,.08),4,turn)
+		var partner:=chest_pair_for(p) if world_neighbors else p
+		var anchor:=_chest_visual_anchor(p) if world_neighbors else p
+		var chest_turn:=posmod(turn,4)
+		var seam:=_chest_local_side(p,partner,chest_turn)
+		var animated:bool=world_neighbors and chest_lids.has(anchor) and p in chest_lids[anchor].get("cells",[anchor])
+		faces+=append_chest_body(st,p,animated,chest_turn,seam)
+		if not animated:faces+=_chest_lid_half(st,p,chest_turn,seam,p==anchor)
 	elif kind==FURNACE:
 		faces+=append_furnace_mesh(st,p,turn)
 	elif kind==TORCH:
@@ -4037,7 +4065,9 @@ func dig_structure(p: Vector3i,kind: int,to_ground: bool=false) -> int:
 		var peer:=chest_pair_for(p)
 		for cell: Vector3i in chest_group(p):
 			lan_chest_view_sync(cell,false)
+		clear_chest_lid(p)
 		chest_contents.erase(p)
+		chest_slot_layouts.erase(p)
 		if peer!=p: call_deferred("rebuild_around",peer)
 	if item==FURNACE: furnace_states.erase(p)
 	if item==BED:
@@ -4309,7 +4339,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 	if kind==CHEST:
 		var pair:=chest_pair_for(p)
 		if pair!=p:
-			if chest_lids.has(pair): clear_chest_lid(pair)
+			clear_chest_lid(pair)
 			rebuild_around(pair)
 			if open_chest_cells.has(pair): lan_chest_view_sync(p,true)
 			if inventory_open and active_storage_kind==CHEST and active_storage_cell in [p,pair]: refresh_storage_panel()
@@ -4348,17 +4378,22 @@ func toggle_structure(p: Vector3i) -> bool:
 		return true
 	return false
 
-func lan_apply_chest_state(cell: Vector3i,rows: Array) -> void:
+func lan_apply_chest_state(cell: Vector3i,rows: Array,slots:Array=[]) -> void:
 	var items:Dictionary={}
 	for row in rows: items[int(row[0])]=[int(row[1]),[]]
-	if items.is_empty(): chest_contents.erase(cell)
-	else: chest_contents[cell]=items
+	if items.is_empty():
+		chest_contents.erase(cell)
+		chest_slot_layouts.erase(cell)
+	else:
+		chest_contents[cell]=items
+		chest_slot_layouts[cell]=CHEST_LAYOUT.reconcile(items,slots)
 	if inventory_open and active_storage_kind==CHEST and cell in chest_group(active_storage_cell): refresh_storage_panel()
 
 func lan_chest_removed(cell: Vector3i) -> void:
 	open_chest_cells.erase(cell)
-	if chest_lids.has(cell): clear_chest_lid(cell)
+	clear_chest_lid(cell)
 	chest_contents.erase(cell)
+	chest_slot_layouts.erase(cell)
 	if inventory_open and active_storage_kind in [CHEST,FURNACE] and active_storage_cell==cell: set_inventory(false)
 	elif inventory_open and active_storage_kind==CHEST: refresh_storage_panel()
 
@@ -4824,7 +4859,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.92"
+	title.text="Reino Goblin 0.1.93"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5359,79 +5394,102 @@ func _chest_group_items(cell: Vector3i) -> Dictionary:
 			merged[kind]=previous
 	return merged
 
-func _chest_group_used(cell: Vector3i) -> int:
+func chest_slots_at(cell:Vector3i)->Array:
+	var rows:=CHEST_LAYOUT.reconcile(chest_contents.get(cell,{}),chest_slot_layouts.get(cell,[]))
+	chest_slot_layouts[cell]=rows
+	return rows
+
+func chest_set_slots(cell:Vector3i,rows:Array)->void:
+	var items:=CHEST_LAYOUT.aggregate(rows)
+	if items.is_empty():
+		chest_contents.erase(cell)
+		chest_slot_layouts.erase(cell)
+	else:
+		chest_contents[cell]=items
+		chest_slot_layouts[cell]=rows
+
+func _chest_group_used(cell:Vector3i)->int:
 	var used:=0
-	for p: Vector3i in chest_group(cell): used+=TORCH_RULES.chest_occupied_slots(chest_contents.get(p,{}))
+	for p:Vector3i in chest_group(cell):used+=CHEST_LAYOUT.occupied(chest_slots_at(p))
 	return used
 
-func _chest_group_room(cell: Vector3i,kind: int) -> int:
-	var room:=0
-	for p: Vector3i in chest_group(cell):
-		var items:Dictionary=chest_contents.get(p,{})
-		if TORCH_RULES.chest_occupied_slots(items)>TORCH_RULES.CHEST_SLOTS: return 0
-		room+=TORCH_RULES.chest_room(items,kind)
-	return room
+func _chest_group_room(cell:Vector3i,kind:int)->int:
+	var result:=0
+	for p:Vector3i in chest_group(cell):
+		var rows:=chest_slots_at(p)
+		if rows.size()>LAN_SESSION.STORE.CHEST_SLOTS:return 0
+		result+=CHEST_LAYOUT.room(rows,kind)
+	return result
 
-func chest_transfer(cell: Vector3i,kind: int,deposit: bool,amount: int,stack_offset: int=0,source: Vector3i=Vector3i(0,-999,0),hotbar_source:int=0) -> int:
-	if lan_mode or block_at(cell)!=CHEST or amount<=0: return 0
+func chest_reposition(cell:Vector3i,source:Vector3i,source_slot:int,target:Vector3i,target_slot:int,kind:int,amount:int)->bool:
+	if lan_mode or block_at(cell)!=CHEST:return false
+	var group:=chest_group(cell)
+	if source not in group or target not in group:return false
+	var change:=CHEST_LAYOUT.reposition(chest_slots_at(source),source_slot,chest_slots_at(target),target_slot,source==target,kind,amount)
+	if change.is_empty():return false
+	chest_set_slots(source,change["source"])
+	if target!=source:chest_set_slots(target,change["target"])
+	refresh_storage_panel()
+	return true
+
+func chest_transfer(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:int=0,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->int:
+	if lan_mode or block_at(cell)!=CHEST or amount<=0:return 0
 	var group:=chest_group(cell)
 	var moved:=0
 	if deposit:
-		if _chest_group_room(cell,kind)<=0: return 0
-		for p: Vector3i in group:
+		if _chest_group_room(cell,kind)<=0:return 0
+		if target_slot>=0:
+			if target not in group:return 0
+			return _chest_transfer_half(target,kind,true,amount,stack_offset,hotbar_source,target_slot)
+		for p:Vector3i in group:
 			moved+=_chest_transfer_half(p,kind,true,mini(amount,64)-moved,stack_offset if durable_item(kind) else 0,hotbar_source)
-			if moved>=mini(amount,64): break
+			if moved>=mini(amount,64):break
 	else:
 		if source.y!=-999:
-			if source not in group: return 0
-			return _chest_transfer_half(source,kind,false,amount,stack_offset)
-		for p: Vector3i in group:
+			if source not in group:return 0
+			return _chest_transfer_half(source,kind,false,amount,stack_offset,0,-1,source_slot)
+		for p:Vector3i in group:
 			moved+=_chest_transfer_half(p,kind,false,mini(amount,64)-moved,stack_offset if p==cell else 0)
-			if moved>=mini(amount,64): break
+			if moved>=mini(amount,64):break
 	return moved
 
-func _chest_transfer_half(cell: Vector3i,kind: int,deposit: bool,amount: int,stack_offset: int=0,hotbar_source:int=0) -> int:
-	if lan_mode: return 0
-	if block_at(cell)!=CHEST or kind not in inventory_kinds() or amount<=0: return 0
-	var items: Dictionary=chest_contents.get(cell,{})
+func _chest_transfer_half(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:int=0,hotbar_source:int=0,target_slot:int=-1,source_slot:int=-1)->int:
+	if lan_mode or block_at(cell)!=CHEST or kind not in inventory_kinds() or amount<=0:return 0
+	var rows:=chest_slots_at(cell)
 	if deposit:
-		var entry: Array=items.get(kind,[0,[]])
-		var owned:=stock(kind)
+		_reconcile_hotbar()
+		var owned:=backpack_stock(kind)
 		if hotbar_source>0:
 			if hotbar_source>6 or slot_items[hotbar_source-1]!=kind:return 0
 			owned=slot_amounts[hotbar_source-1]
-		var moved:=mini(mini(owned,mini(amount,64)),LAN_SESSION.STORE.chest_room(items,kind))
-		if moved<=0: return 0
+		var available:=mini(mini(owned,mini(amount,64)),CHEST_LAYOUT.room(rows,kind,target_slot))
+		if available<=0:return 0
+		var wear:Array=[]
+		var offset:=0
 		if durable_item(kind):
 			var uses:=equipment_items(kind)
-			var offset:=LAN_SESSION.STORE.hotbar_tool_index(slot_items,hotbar_source,kind) if hotbar_source>0 else clampi(stack_offset+slot_items.count(kind),0,uses.size())
-			moved=mini(moved,uses.size()-offset)
-			if moved<=0:return 0
-			for i in range(moved): entry[1].append(uses.pop_at(offset))
-		else: change_stock(kind,-moved)
+			offset=LAN_SESSION.STORE.hotbar_tool_index(slot_items,hotbar_source,kind) if hotbar_source>0 else clampi(stack_offset+slot_items.count(kind),0,uses.size())
+			available=mini(available,uses.size()-offset)
+			if available<=0:return 0
+			wear=uses.slice(offset,offset+available)
+		var result:=CHEST_LAYOUT.deposit(rows,kind,available,wear,target_slot)
+		if result.is_empty():return 0
+		var moved:=int(result["moved"])
+		if durable_item(kind):
+			for i in range(moved):equipment_items(kind).pop_at(offset)
+		else:change_stock(kind,-moved)
 		if hotbar_source>0:
 			slot_amounts[hotbar_source-1]-=moved
 			if slot_amounts[hotbar_source-1]==0:slot_items[hotbar_source-1]=AIR
-		entry[0]=int(entry[0])+moved
-		items[kind]=entry
-		chest_contents[cell]=items
+		chest_set_slots(cell,result["rows"])
 		hud_update()
 		return moved
-	if not items.has(kind): return 0
-	var entry: Array=items[kind]
-	var offset:=clampi(stack_offset,0,int(entry[0]))
-	var moved:=mini(mini(int(entry[0])-offset,mini(amount,64)),inventory_room(kind))
-	if moved<=0: return 0
-	if durable_item(kind):
-		var uses:=equipment_items(kind)
-		moved=mini(moved,maxi(0,entry[1].size()-offset))
-		for i in range(moved): uses.append(int(entry[1].pop_at(offset)))
-	else: change_stock(kind,moved)
-	entry[0]=int(entry[0])-moved
-	if int(entry[0])<=0: items.erase(kind)
-	else: items[kind]=entry
-	if items.is_empty(): chest_contents.erase(cell)
-	else: chest_contents[cell]=items
+	var result:=CHEST_LAYOUT.withdraw(rows,kind,mini(mini(amount,64),inventory_room(kind)),stack_offset,source_slot)
+	if result.is_empty():return 0
+	var moved:=int(result["moved"])
+	if durable_item(kind):equipment_items(kind).append_array(result["wear"])
+	else:change_stock(kind,moved)
+	chest_set_slots(cell,result["rows"])
 	hud_update()
 	return moved
 
@@ -5716,13 +5774,13 @@ func _chest_possible(kind: int,deposit: bool) -> bool:
 		return _chest_group_room(active_storage_cell,kind)>0
 	return inventory_room(kind)>0
 
-func _chest_ui_transfer(kind: int,deposit: bool,amount: int,stack_offset: int=0,source: Vector3i=Vector3i(0,-999,0),hotbar_source:int=0) -> void:
+func _chest_ui_transfer(kind:int,deposit:bool,amount:int,stack_offset:int=0,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->void:
 	if not _chest_possible(kind,deposit) or amount<1: return
 	amount=mini(amount,_chest_amount(kind,deposit))
 	if lan_mode:
-		lan.call("request_chest_transfer",active_storage_cell,kind,deposit,amount,source,hotbar_source)
+		lan.call("request_chest_transfer",active_storage_cell,kind,deposit,amount,source,hotbar_source,target,target_slot,source_slot)
 	else:
-		chest_transfer(active_storage_cell,kind,deposit,amount,stack_offset,source,hotbar_source)
+		chest_transfer(active_storage_cell,kind,deposit,amount,stack_offset,source,hotbar_source,target,target_slot,source_slot)
 	refresh_storage_panel()
 
 func _chest_right(event: InputEvent,button: Button,deposit: bool) -> void:
@@ -5730,8 +5788,8 @@ func _chest_right(event: InputEvent,button: Button,deposit: bool) -> void:
 		var kind:=_chest_slot_kind(button)
 		var quantity:=_chest_tile_amount(button,deposit)
 		# Half of the displayed transferable stack, rounded up (1 stays 1).
-		var amount:=quantity if event.shift_pressed else ceili(float(quantity)*.5)
-		_chest_ui_transfer(kind,deposit,amount,int(button.get_meta("chest_offset",0)),button.get_meta("chest_source",Vector3i(0,-999,0)))
+		var amount:=quantity if event.shift_pressed or Input.is_physical_key_pressed(KEY_SHIFT) else ceili(float(quantity)*.5)
+		_chest_ui_transfer(kind,deposit,amount,int(button.get_meta("chest_offset",0)),button.get_meta("chest_source",Vector3i(0,-999,0)),0,Vector3i(0,-999,0),-1,int(button.get_meta("chest_slot",-1)) if not deposit else -1)
 		get_viewport().set_input_as_handled()
 
 func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
@@ -5744,28 +5802,49 @@ func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
 	preview.call("set_inventory_icon",kind,amount)
 	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	button.set_drag_preview(preview)
-	var data:Dictionary={"chest_item":kind,"from_inventory":deposit,"cell":active_storage_cell,"amount":amount,"offset":int(button.get_meta("chest_offset",0)),"source":button.get_meta("chest_source",Vector3i(0,-999,0))}
+	var data:Dictionary={"chest_item":kind,"from_inventory":deposit,"cell":active_storage_cell,"amount":amount,"offset":int(button.get_meta("chest_offset",0)),"source":button.get_meta("chest_source",Vector3i(0,-999,0)),"source_slot":int(button.get_meta("chest_slot",-1)) if not deposit else -1}
 	if deposit:
 		data["inventory_item"]=kind
 		data["inventory_amount"]=amount
 		data["inventory_offset"]=int(button.get_meta("chest_offset",0))
 	return data
 
-func _chest_can_drop(_pos: Vector2,data: Variant,target_inventory: bool) -> bool:
+func _chest_can_drop(_pos:Vector2,data:Variant,target_inventory:bool,target_button:Button=null)->bool:
 	if target_inventory and _hotbar_return_accept(_pos,data):return true
-	if not data is Dictionary or not data.has("chest_item") or not data.has("from_inventory") or not data.has("cell"): return false
-	if not data["chest_item"] is int or not data["from_inventory"] is bool or not data.get("amount") is int or not data.get("offset") is int or not data.get("source") is Vector3i: return false
-	if data["amount"]<1 or data["amount"]>64 or data["offset"]<0: return false
-	if data["cell"]!=active_storage_cell or data["from_inventory"]==target_inventory: return false
-	return _chest_possible(int(data["chest_item"]),not target_inventory)
+	if not data is Dictionary or not data.has("chest_item") or not data.has("from_inventory") or not data.has("cell"):return false
+	if not data["chest_item"] is int or not data["from_inventory"] is bool or not data.get("amount") is int or not data.get("offset") is int or not data.get("source") is Vector3i:return false
+	if data["amount"]<1 or data["amount"]>64 or data["offset"]<0 or data["cell"]!=active_storage_cell:return false
+	var kind:=int(data["chest_item"])
+	if not target_inventory and is_instance_valid(target_button):
+		var target:Vector3i=target_button.get_meta("chest_source",Vector3i(0,-999,0))
+		var slot:=int(target_button.get_meta("chest_slot",-1))
+		if target not in chest_group(active_storage_cell) or slot<0 or slot>=LAN_SESSION.STORE.CHEST_SLOTS:return false
+		if data["from_inventory"]:
+			return _chest_possible(kind,true) and CHEST_LAYOUT.room(chest_slots_at(target),kind,slot)>0
+		var source:Vector3i=data["source"]
+		var index:=int(data.get("source_slot",-1))
+		if source not in chest_group(active_storage_cell):return false
+		return not CHEST_LAYOUT.reposition(chest_slots_at(source),index,chest_slots_at(target),slot,source==target,kind,int(data["amount"])).is_empty()
+	if data["from_inventory"]==target_inventory:return false
+	return _chest_possible(kind,not target_inventory)
 
-func _chest_drop(pos: Vector2,data: Variant,target_inventory: bool) -> void:
+func _chest_drop(pos:Vector2,data:Variant,target_inventory:bool,target_button:Button=null)->void:
 	if target_inventory and _hotbar_return_accept(pos,data):
 		_hotbar_return_drop(pos,data)
 		return
-	if _chest_can_drop(pos,data,target_inventory):
-		var kind:=int(data["chest_item"])
-		_chest_ui_transfer(kind,not target_inventory,int(data["amount"]),int(data["offset"]),data["source"],int(data.get("hotbar_slot",0)))
+	if not _chest_can_drop(pos,data,target_inventory,target_button):return
+	var kind:=int(data["chest_item"])
+	var target:Vector3i=Vector3i(0,-999,0)
+	var target_slot:=-1
+	var source_slot:=int(data.get("source_slot",-1))
+	if not target_inventory and is_instance_valid(target_button):
+		target=target_button.get_meta("chest_source",Vector3i(0,-999,0))
+		target_slot=int(target_button.get_meta("chest_slot",-1))
+		if not data["from_inventory"]:
+			if lan_mode:lan.request_chest_reposition(active_storage_cell,data["source"],source_slot,target,target_slot,kind,int(data["amount"]))
+			else:chest_reposition(active_storage_cell,data["source"],source_slot,target,target_slot,kind,int(data["amount"]))
+			return
+	_chest_ui_transfer(kind,not target_inventory,int(data["amount"]),int(data["offset"]),data["source"],int(data.get("hotbar_slot",0)),target,target_slot,source_slot)
 
 func _make_chest_tile(parent: Control,kind: int,inventory_side: bool) -> Button:
 	var button:=Button.new()
@@ -5781,7 +5860,7 @@ func _make_chest_tile(parent: Control,kind: int,inventory_side: bool) -> Button:
 	icon.call("set_atlas",material.albedo_texture)
 	icon.call("set_inventory_icon",AIR,0)
 	button.gui_input.connect(_chest_right.bind(button,inventory_side))
-	button.set_drag_forwarding(_chest_drag.bind(button,inventory_side),_chest_can_drop.bind(inventory_side),_chest_drop.bind(inventory_side))
+	button.set_drag_forwarding(_chest_drag.bind(button,inventory_side),_chest_can_drop.bind(inventory_side,button),_chest_drop.bind(inventory_side,button))
 	return button
 
 func _make_storage_player_inventory(parent:Control,for_chest:bool) -> void:
@@ -5966,31 +6045,31 @@ func _refresh_chest_grid() -> void:
 		var extra:Button=chest_item_buttons.pop_back()
 		chest_slot_grid.remove_child(extra)
 		extra.queue_free()
-	var stacks:Array=[]
-	for p: Vector3i in group:
-		var half:Dictionary=chest_contents.get(p,{})
-		var kinds:Array=half.keys()
-		kinds.sort()
-		for kind: int in kinds:
-			var count:=LAN_SESSION.STORE.chest_count(half,kind)
-			for offset in range(0,count,64): stacks.append([Vector3i(kind,mini(64,count-offset),offset),p])
-	var pages:=maxi(1,ceili(float(stacks.size())/capacity))
+	var pages:=1
+	for p:Vector3i in group:pages=maxi(pages,ceili(float(chest_slots_at(p).size())/LAN_SESSION.STORE.CHEST_SLOTS))
 	chest_page=clampi(chest_page,0,pages-1)
 	chest_page_controls.visible=pages>1
-	chest_page_label.text="Página %d/%d · retire itens para liberar espaço" % [chest_page+1,pages]
+	chest_page_label.text="Página %d/%d · retire itens excedentes" % [chest_page+1,pages]
 	chest_previous_page.disabled=chest_page<=0
 	chest_next_page.disabled=chest_page>=pages-1
 	for i in range(chest_item_buttons.size()):
 		var button:=chest_item_buttons[i]
 		button.visible=i<capacity
-		var index:=chest_page*capacity+i
-		var stack:Vector3i=stacks[index][0] if index<stacks.size() else Vector3i.ZERO
-		button.set_meta("chest_source",stacks[index][1] if index<stacks.size() else Vector3i(0,-999,0))
-		button.set_meta("chest_kind",stack.x)
-		button.set_meta("chest_count",stack.y)
-		button.set_meta("chest_offset",stack.z)
-		button.get_child(0).call("set_inventory_icon",stack.x,stack.y)
-		button.tooltip_text=("%s × %d/64 · arraste/Shift + direito tudo; direito metade" % [item_name(stack.x),stack.y]) if stack.x!=AIR else "Espaço livre · arraste do inventário"
+		var p:Vector3i=group[i/LAN_SESSION.STORE.CHEST_SLOTS]
+		var index:=chest_page*LAN_SESSION.STORE.CHEST_SLOTS+i%LAN_SESSION.STORE.CHEST_SLOTS
+		var rows:=chest_slots_at(p)
+		var row:Array=rows[index] if index<rows.size() else CHEST_LAYOUT.EMPTY
+		button.set_meta("chest_source",p)
+		button.set_meta("chest_slot",index)
+		button.set_meta("chest_kind",int(row[0]))
+		button.set_meta("chest_count",int(row[1]))
+		var offset:=0
+		for j in range(mini(index,rows.size())):
+			if int(rows[j][0])==int(row[0]):offset+=int(rows[j][1])
+		button.set_meta("chest_offset",offset)
+		button.get_child(0).call("set_inventory_icon",int(row[0]),int(row[1]))
+		button.tooltip_text=("%s × %d/64 · arraste/Shift + direito tudo; direito metade" % [item_name(int(row[0])),int(row[1])]) if int(row[0])!=AIR else "Espaço livre · arraste do inventário"
+		if int(row[2])>0:button.tooltip_text+=" · Durabilidade "+str(int(row[2]))
 		button.accessibility_name=button.tooltip_text
 
 func make_storage_panel(root: Control) -> void:
@@ -6125,37 +6204,50 @@ func refresh_storage_panel() -> void:
 
 # At most one temporary hinge per nearby open chest. Closed collision remains
 # fixed and the normal closed lids stay batched inside each sector mesh.
-func clear_chest_lid(cell: Vector3i) -> void:
-	if not chest_lids.has(cell): return
-	var entry: Dictionary=chest_lids[cell]
-	chest_lids.erase(cell)
-	if entry["tween"]!=null: entry["tween"].kill()
-	entry["body"].queue_free()
-	var key:=sector_at(cell)
-	if chunks.has(key): build_sector(key)
+func _rebuild_chest_lid_cells(cells:Array)->void:
+	var keys:Dictionary={}
+	for p:Vector3i in cells:keys[sector_at(p)]=true
+	for key:Vector2i in keys:
+		if chunks.has(key):build_sector(key)
 
-func animate_chest_lid(cell: Vector3i) -> void:
-	if block_at(cell)!=CHEST or not chunks.has(sector_at(cell)): return
+func clear_chest_lid(cell:Vector3i)->void:
+	var found:Variant=_chest_lid_for(cell)
+	if not found is Vector3i:return
+	var anchor:Vector3i=found
+	var entry:Dictionary=chest_lids[anchor]
+	chest_lids.erase(anchor)
+	if entry["tween"]!=null:entry["tween"].kill()
+	entry["body"].queue_free()
+	_rebuild_chest_lid_cells(entry.get("cells",[anchor]))
+
+func animate_chest_lid(cell:Vector3i)->void:
+	if block_at(cell)!=CHEST:return
+	var cells:=chest_group(cell)
+	cell=cells[0]
+	for p:Vector3i in cells:
+		if not chunks.has(sector_at(p)):return
+	# If pairing changed while open, dispose of the previous single/pair
+	# hinge before creating the new one.
+	for p:Vector3i in cells:
+		var old:Variant=_chest_lid_for(p)
+		if old is Vector3i and chest_lids[old].get("cells",[])!=cells:clear_chest_lid(p)
 	if not chest_lids.has(cell):
+		var turn:=posmod(int(structure_orientation.get(cell,0)),4)
 		if chest_lid_mesh==null:
 			var st:=SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
-			structure_box(st,Vector3i.ZERO,Vector3(.05,.58,.05),Vector3(.95,.76,.95),6)
-			structure_box(st,Vector3i.ZERO,Vector3(.43,.45,.02),Vector3(.57,.65,.08),4)
+			_chest_lid_half(st,Vector3i.ZERO,0,0,true)
 			chest_lid_mesh=st.commit()
 			chest_lid_mesh.surface_set_material(0,material)
 			chest_lid_shape=chest_lid_mesh.create_trimesh_shape()
 		var lid_mesh:=chest_lid_mesh
 		var lid_shape:=chest_lid_shape
-		var join:=chest_pair_for(cell)-cell
-		if join!=Vector3i.ZERO:
-			var turn:=posmod(int(structure_orientation.get(cell,0)),4)
-			var local_side:=Vector3(join).rotated(Vector3.UP,-float(turn)*PI*.5).round()
+		if cells.size()==2:
+			var seam:=_chest_local_side(cell,cells[1],turn)
 			var st:=SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
-			structure_box(st,Vector3i.ZERO,Vector3(.05,.58,.05),Vector3(.95,.76,.95),6)
-			structure_box(st,Vector3i.ZERO,Vector3(.43,.45,.02),Vector3(.57,.65,.08),4)
-			_chest_join_box(st,Vector3i.ZERO,Vector3i(local_side),true)
+			_chest_lid_half(st,Vector3i.ZERO,0,seam,true)
+			_chest_lid_half(st,Vector3i(seam,0,0),0,-seam,false)
 			lid_mesh=st.commit()
 			lid_mesh.surface_set_material(0,material)
 			lid_shape=lid_mesh.create_trimesh_shape()
@@ -6163,7 +6255,7 @@ func animate_chest_lid(cell: Vector3i) -> void:
 		var hinge:=Vector3(.5,.58,.95)
 		var body:=StaticBody3D.new()
 		body.position=Vector3(cell)+center
-		body.rotation.y=float(int(structure_orientation.get(cell,0)))*PI*.5
+		body.rotation.y=float(turn)*PI*.5
 		add_child(body)
 		var collider:=CollisionShape3D.new()
 		collider.shape=lid_shape
@@ -6177,12 +6269,12 @@ func animate_chest_lid(cell: Vector3i) -> void:
 		visual.position=-hinge
 		visual.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pivot.add_child(visual)
-		chest_lids[cell]={"body":body,"hinge":pivot,"tween":null,"closing":true}
-		build_sector(sector_at(cell))
-	var entry: Dictionary=chest_lids[cell]
-	if not entry["closing"]: return
+		chest_lids[cell]={"body":body,"hinge":pivot,"tween":null,"closing":true,"cells":cells.duplicate()}
+		_rebuild_chest_lid_cells(cells)
+	var entry:Dictionary=chest_lids[cell]
+	if not entry["closing"]:return
 	entry["closing"]=false
-	if entry["tween"]!=null: entry["tween"].kill()
+	if entry["tween"]!=null:entry["tween"].kill()
 	var tween:=create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	entry["tween"]=tween
 	tween.tween_property(entry["hinge"],"rotation:x",deg_to_rad(78.0),.25)
@@ -6211,15 +6303,19 @@ func lan_clear_chest_views() -> void:
 	for cell: Vector3i in chest_lids.keys(): clear_chest_lid(cell)
 
 func refresh_chest_lids() -> void:
-	if not is_instance_valid(player): return
-	for cell: Vector3i in chest_lids.keys():
-		if block_at(cell)!=CHEST or Vector3(cell).distance_squared_to(player.position)>144.0 or not chunks.has(sector_at(cell)):
+	if not is_instance_valid(player):return
+	for cell:Vector3i in chest_lids.keys():
+		var members:Array=chest_lids[cell].get("cells",[cell])
+		var loaded:=true
+		var opened:=false
+		for p:Vector3i in members:
+			if block_at(p)!=CHEST or not chunks.has(sector_at(p)):loaded=false
+			if open_chest_cells.has(p):opened=true
+		if not loaded or Vector3(cell).distance_squared_to(player.position)>144.0 or chest_group(cell)!=members:
 			clear_chest_lid(cell)
-		elif not open_chest_cells.has(cell):
-			close_chest_lid(cell)
-	for cell: Vector3i in open_chest_cells:
-		if Vector3(cell).distance_squared_to(player.position)<=100.0:
-			animate_chest_lid(cell)
+		elif not opened:close_chest_lid(cell)
+	for cell:Vector3i in open_chest_cells:
+		if block_at(cell)==CHEST and Vector3(cell).distance_squared_to(player.position)<=100.0:animate_chest_lid(cell)
 
 func leave_chest_storage() -> void:
 	if active_storage_kind!=CHEST: return
@@ -8727,8 +8823,10 @@ func save_lab() -> bool:
 	var removed_sources: Array=[]
 	for p: Vector3i in removed_water_sources: removed_sources.append([p.x,p.y,p.z])
 	var chests: Array=[]
-	for p: Vector3i in chest_contents:
+	var chest_layout_rows:Array=[]
+	for p:Vector3i in chest_contents:
 		chests.append([p.x,p.y,p.z,chest_contents[p]])
+		chest_layout_rows.append([p.x,p.y,p.z,chest_slots_at(p)])
 	var furnaces: Array=[]
 	for p: Vector3i in furnace_states:
 		furnaces.append([p.x,p.y,p.z,furnace_states[p]])
@@ -8739,7 +8837,7 @@ func save_lab() -> bool:
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p],int(crop_kinds.get(p,ITEM_SEED))])
 	var signs:Array=[]
 	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
-	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"wolf_hide_count":wolf_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"hotbar_amounts":slot_amounts,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"wolf_hide_count":wolf_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"hotbar_amounts":slot_amounts,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"chest_slot_layouts":chest_layout_rows,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	payload["removed_grass_tufts"]=grass_tuft_rows()
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
@@ -8835,6 +8933,11 @@ func load_lab(force_headless: bool=false) -> void:
 			elif durable_item(kind): count=0
 			if count>0: items[kind]=[count,uses]
 		if not items.is_empty(): chest_contents[cell]=items
+	chest_slot_layouts.clear()
+	for row in data.get("chest_slot_layouts",[]):
+		if row is Array and row.size()==4 and row[3] is Array:
+			var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+			if chest_contents.has(cell):chest_slot_layouts[cell]=CHEST_LAYOUT.reconcile(chest_contents[cell],row[3])
 	for row in data.get("furnace_states",[]):
 		if not row is Array or row.size()!=4 or not row[3] is Dictionary: continue
 		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
@@ -8990,7 +9093,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.92"
+	get_window().title = "Reino Goblin 0.1.93"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -11587,7 +11690,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.92 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.93 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
