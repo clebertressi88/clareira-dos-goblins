@@ -1,4 +1,5 @@
 extends RefCounted
+const IDENTITY=preload("res://performance_identity.gd")
 # Opt-in local CSV. Fixed schema: no player identity, address, chat, seed,
 # coordinates, inventory contents, command strings, or other user payload.
 const LOG_PATH:="user://performance.csv"
@@ -9,6 +10,7 @@ const MAX_TIMINGS:=2048
 const MAX_SPIKES:=24
 const HISTORY_ROWS:=4
 const COUNTS:=["fps","draw_calls","rendered_objects","primitives","chunks","queue","drops","visible_drops","mobs","players","water_cells","crops","chest_lids","furnaces","focused"]
+const ID_COLUMNS:=["installation_id","device_model","cpu_model","cpu_threads","gpu_adapter","ram_mib","os_name","os_version","rendering_method","game_version","timestamp_utc"]
 const WORK:=["lan","lan_mobs","lan_save","solo_save","lan_drops","mesh","mesh_commit","stream_slice","stream","water","drops","mobs","goblin","hud","inventory","storage"]
 var enabled:=false
 var history:Array[PackedStringArray]=[]
@@ -31,11 +33,26 @@ var spike_events:PackedStringArray=[]
 var work:Dictionary={}
 var last_metrics:Dictionary={}
 var flush_count:=0
+var installation_id:=""
+var hardware_info:Dictionary={}
+var identity_path:=IDENTITY.ID_PATH
+
+func ensure_identity()->String:
+	if installation_id.is_empty():installation_id=IDENTITY.get_or_create(identity_path)
+	return installation_id
+
+func identity_display()->String:
+	return "ID "+installation_id.left(8) if not installation_id.is_empty() else "ID indisponível"
+
+func location_text()->String:
+	return "ID de diagnóstico: "+(installation_id if not installation_id.is_empty() else "indisponível")+"\nCSV: "+ProjectSettings.globalize_path(path)+"\nCSV anterior: "+ProjectSettings.globalize_path(previous_path())
 
 func start(output:String=LOG_PATH,now_usec:int=-1)->bool:
 	stop()
 	if not output.begins_with("user://") or output.contains("..") or not output.ends_with(".csv"):return false
 	path=output
+	if ensure_identity().is_empty():return false
+	hardware_info=IDENTITY.hardware()
 	if not _rotate():return false
 	var now:=Time.get_ticks_usec() if now_usec<0 else now_usec
 	start_usec=now
@@ -50,6 +67,7 @@ func start(output:String=LOG_PATH,now_usec:int=-1)->bool:
 
 func stop()->void:
 	enabled=false
+	hardware_info.clear()
 	if file!=null:file.flush()
 	file=null
 	_reset_window()
@@ -60,6 +78,7 @@ func _header()->PackedStringArray:
 	fields.append_array(PackedStringArray(COUNTS))
 	for name:String in WORK:
 		fields.append_array(PackedStringArray([name+"_calls",name+"_total_ms",name+"_max_ms"]))
+	fields.append_array(PackedStringArray(ID_COLUMNS))
 	return fields
 
 func previous_path()->String:
@@ -157,8 +176,12 @@ func emit_sample(now_usec:int,metrics:Dictionary,force:bool=false)->bool:
 	for name:String in WORK:
 		var value:Vector3i=work.get(name,Vector3i.ZERO)
 		row.append_array(PackedStringArray([str(value.x),ms(value.y),ms(value.z)]))
+	# Hardware labels are sampled once per opt-in session; timestamp per row.
+	row.append(installation_id)
+	for key:String in ID_COLUMNS.slice(1,-1):row.append(str(hardware_info.get(key,"indisponível")))
+	row.append(Time.get_datetime_string_from_system(true)+"Z")
 	# Reserve space conservatively before writing, rather than grow without limit.
-	if file.get_position()+4096>MAX_BYTES and not _rotate():
+	if file.get_position()+8192>MAX_BYTES and not _rotate():
 		stop();return false
 	file.store_csv_line(row)
 	if file.get_error()!=OK:
