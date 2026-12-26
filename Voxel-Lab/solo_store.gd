@@ -25,8 +25,8 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	if not whole(data.get("rabbit_hide_count",0),0,1000000) or not whole(data.get("wolf_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.
-	if terrain_generation not in [1,2,5,6,7,8,9,10,11] or not whole(data.get("terrain_generation",1),1,11) or int(data.get("terrain_generation",1))!=terrain_generation: return false
-	if terrain_generation in [5,6,7,8,9,10,11]:
+	if terrain_generation not in [1,2,5,6,7,8,9,10,11,12] or not whole(data.get("terrain_generation",1),1,12) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation in [5,6,7,8,9,10,11,12]:
 		if not biomes or not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed or data.get("world_profile")!=SEEDS.world_tag(terrain_generation):return false
 	elif biomes and terrain_generation!=1: return false
 	elif biomes:
@@ -69,7 +69,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 			if key=="chest_contents" and not row[3] is Dictionary: return false
 			if key=="furnace_states" and not row[3] is Dictionary: return false
 			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
-	if terrain_generation in [9,10,11] and not LAN_STORE.valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed):return false
+	if terrain_generation in [9,10,11,12] and not LAN_STORE.valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed):return false
 	if data.get("crops",[]).size()>256: return false
 	for key in data.get("farm_stock",{}):
 		if str(key) not in ["58","59","60","61","62","73","74"] or not whole(data["farm_stock"][key],0,2147483647): return false
