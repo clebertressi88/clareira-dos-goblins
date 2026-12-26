@@ -41,8 +41,19 @@ func run() -> void:
 		g.drop_item(p,17)
 		g.drop_club_durability[g.next_apple_id-1]=uses
 	g.update_apples(.2)
-	var result: Dictionary={}
-	for id in g.apple_drops: result[g.drop_club_durability[id]]=g.drop_amount(id)
-	if not check(result=={7:2,11:1},"different durability never groups"): return
+	# Equipment is individual, even when two tools have identical wear.
+	# Count all physical drops rather than overwriting equal-wear dictionary keys.
+	var wear:Array=[]
+	for id:int in g.apple_drops:
+		if not check(int(g.drop_kinds[id])==17 and g.drop_amount(id)==1,"durable ground items remain individual"):return
+		wear.append(int(g.drop_club_durability[id]))
+	wear.sort()
+	if not check(g.apple_drops.size()==3 and wear==[7,7,11],"three individual tools retain exact wear"):return
+	var prior:Array=g.equipment_items(17).duplicate()
+	g.player.position=g.apple_drops.values()[0]
+	g.update_apples(.2)
+	var collected:Array=g.equipment_items(17).duplicate();collected.sort()
+	prior.append_array([7,7,11]);prior.sort()
+	if not check(g.apple_drops.is_empty() and collected==prior,"collect all three tools without losing or duplicating wear"):return
 	print("QDROP SOLO OK")
 	quit()

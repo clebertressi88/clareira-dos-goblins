@@ -1,0 +1,808 @@
+name: Isolated Windows Q drop and remaining gates
+on:
+  push:
+    branches: [lab/reino-goblin-111-qdrop-proof]
+    paths: ['.github/workflows/qdrop-proof.yml']
+permissions:
+  contents: read
+jobs:
+  qdrop_and_icon:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Importar testar e exportar laboratorio independente
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Start-Godot([string]$arguments, [string]$profile='') {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            if ($profile) {
+              New-Item -ItemType Directory -Path $profile -Force | Out-Null
+              $proc.StartInfo.EnvironmentVariables['APPDATA'] = $profile
+              $proc.StartInfo.EnvironmentVariables['LOCALAPPDATA'] = $profile
+            }
+            [void]$proc.Start()
+            return @{ Proc=$proc; Stdout=$proc.StandardOutput.ReadToEndAsync(); Stderr=$proc.StandardError.ReadToEndAsync() }
+          }
+          function Wait-Godot($running) {
+            $proc = $running.Proc
+            $stdout = $running.Stdout
+            $stderr = $running.Stderr
+            if (-not $proc.WaitForExit(180000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot timeout.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host $output
+            if ($rc -ne 0 -or $output -match 'SCRIPT ERROR:|Parse Error') { throw "Godot falhou: $rc" }
+            return $output
+          }
+          function Run-Godot([string]$arguments, [string]$profile='') { return (Wait-Godot (Start-Godot $arguments $profile)) }
+          $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
+          $null = Run-Godot '--headless --path Voxel-Lab --import'
+
+          $old = Start-Godot '--headless --path Voxel-Lab --script res://test_qdrop_solo_original.gd' (Join-Path $testRoot 'original')
+          if (-not $old.Proc.WaitForExit(180000)) { $old.Proc.Kill(); throw 'Original timed out.' }
+          $oldRC = $old.Proc.ExitCode
+          $oldOutput = $old.Stdout.GetAwaiter().GetResult() + "`n" + $old.Stderr.GetAwaiter().GetResult()
+          $old.Proc.Dispose()
+          Write-Host $oldOutput
+          if ($oldOutput -match 'SCRIPT ERROR:|Parse Error' -or $oldRC -ne 1 -or $oldOutput -notmatch 'QDROP SOLO FAIL: different durability never groups') { throw "Original failure not reproduced: $oldRC" }
+          Write-Host 'ORIGINAL QDROP WINDOWS FAILURE REPRODUCED'
+          $fixed = Run-Godot '--headless --path Voxel-Lab --script res://test_qdrop_solo.gd' (Join-Path $testRoot 'fixed')
+          if ($fixed -notmatch 'QDROP SOLO OK') { throw 'Fixed solo Qdrop failed.' }
+          $lan = Run-Godot '--headless --path Voxel-Lab --script res://test_qdrop_lan.gd' (Join-Path $testRoot 'lan')
+          if ($lan -notmatch 'QDROP LAN OK') { throw 'LAN Qdrop failed.' }
+          $nonStackable = Run-Godot '--headless --path Voxel-Lab --script res://test_nonstackable_items.gd' (Join-Path $testRoot 'nonstackable-items')
+          if ($nonStackable -notmatch 'NONSTACKABLE ERRORS 0') { throw 'Nonstackable failed.' }
+          Write-Host 'FIXED WINDOWS QDROP SOLO LAN AND NONSTACKABLE PASS'
+          $brandIcon = Run-Godot '--headless --path Voxel-Lab --script res://test_brand_icon.gd' (Join-Path $testRoot 'brand-icon')
+          if ($brandIcon -notmatch 'REINO ICON TEST ERRORS 0') { throw 'Identidade visual Reino Goblin invalida.' }
+          $null = Run-Godot '--headless --path Voxel-Lab --quit-after 60' (Join-Path $testRoot 'launch')
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'voxel-dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $exe = Join-Path $dist 'Clareira-Voxel-Lab.exe'
+          $null = Run-Godot "--headless --path Voxel-Lab --export-release `"Windows Desktop`" `"$exe`""
+          if (-not (Test-Path $exe)) { throw 'EXE ausente.' }
+          $nativeIcon = Run-Godot "--headless --path Voxel-Lab --script res://verify_windows_icon.gd -- `"$exe`"" (Join-Path $testRoot 'native-icon-pe')
+          if ($nativeIcon -notmatch 'WINDOWS ICON PE OK') { throw 'EXE sem os seis icones nativos aprovados.' }
+          $env:GITHUB_SHA | Set-Content -LiteralPath (Join-Path $dist 'versao-github.txt') -Encoding ascii
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Clareira-Voxel-Lab.exe" | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+          Compress-Archive -Path (Join-Path $dist '*') -DestinationPath 'Clareira-Voxel-Lab-Windows.zip' -Force
+
+          Write-Host 'WINDOWS ICON EXPORT AND PE PASS (no publication)'
+  later_gates_a:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Importar testar e exportar laboratorio independente
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Start-Godot([string]$arguments, [string]$profile='') {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            if ($profile) {
+              New-Item -ItemType Directory -Path $profile -Force | Out-Null
+              $proc.StartInfo.EnvironmentVariables['APPDATA'] = $profile
+              $proc.StartInfo.EnvironmentVariables['LOCALAPPDATA'] = $profile
+            }
+            [void]$proc.Start()
+            return @{ Proc=$proc; Stdout=$proc.StandardOutput.ReadToEndAsync(); Stderr=$proc.StandardError.ReadToEndAsync() }
+          }
+          function Wait-Godot($running) {
+            $proc = $running.Proc
+            $stdout = $running.Stdout
+            $stderr = $running.Stderr
+            if (-not $proc.WaitForExit(180000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot timeout.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host $output
+            if ($rc -ne 0 -or $output -match 'SCRIPT ERROR:|Parse Error') { throw "Godot falhou: $rc" }
+            return $output
+          }
+          function Run-Godot([string]$arguments, [string]$profile='') { return (Wait-Godot (Start-Godot $arguments $profile)) }
+          $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
+          $null = Run-Godot '--headless --path Voxel-Lab --import'
+
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_sapling_plant.gd' (Join-Path $testRoot 'sapling-plant')
+          if ($extra -notmatch 'LAN SAPLING PLANT OK') { throw 'Plantio LAN falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_adjacent_saplings.gd' (Join-Path $testRoot 'adjacent-saplings')
+          if ($extra -notmatch 'ADJACENT TREE SOLO OK' -or $extra -notmatch 'ADJACENT TREE LAN OK') { throw 'Arvores adjacentes falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_double_chest.gd' (Join-Path $testRoot 'double-chest-solo')
+          if ($extra -notmatch 'DOUBLE CHEST SOLO errors=0') { throw 'Bau duplo solo falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_lan.gd' (Join-Path $testRoot 'bed-hay-solo')
+          if ($extra -notmatch 'BED HAY SOLO 0') { throw 'Cama e palha solo falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_sleep_visual.gd' (Join-Path $testRoot 'sleep-visual-solo')
+          if ($extra -notmatch 'SLEEP VISUAL SOLO errors=0') { throw 'Visual de descanso solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_held_items.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'held-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_held_items.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'held-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'HELD LAN OK' -or $g -notmatch 'HELD LAN OK') { throw 'Itens nas maos LAN falharam.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          foreach ($terrain in @(1,2,3)) {
+            $hostArg = switch ($terrain) { 1 { '--lan-host' }; 2 { '--lan-host-cavernas' }; 3 { '--lan-host-biomas' } }
+            foreach ($phase in @('phase1','phase2')) {
+              $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_sapling_profiles.gd -- $hostArg 127.0.0.1 $terrain $phase" (Join-Path $testRoot "sapling-host-$terrain")
+              Start-Sleep -Seconds 2
+              $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_sapling_profiles.gd -- --lan-join 127.0.0.1 $terrain $phase" (Join-Path $testRoot "sapling-guest-$terrain")
+              try {
+                $h = Wait-Godot $hostJob
+                $g = Wait-Godot $guestJob
+                if ($h -notmatch 'LAN SAPLING PROFILE OK' -or $g -notmatch 'LAN SAPLING PROFILE OK') { throw "Plantio LAN perfil $terrain falhou." }
+              } finally {
+                foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+              }
+            }
+          }
+          foreach ($phase in @('initial','resume')) {
+            $env:CHEST_RESTART = if ($phase -eq 'resume') { '1' } else { '0' }
+            $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_double_chest.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'double-chest-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_double_chest.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'double-chest-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              $marker = if ($phase -eq 'resume') { 'DOUBLE CHEST RESTART errors=0' } else { 'DOUBLE CHEST LAN .*errors=0' }
+              if ($h -notmatch $marker -or $g -notmatch $marker) { throw "Bau duplo LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          Remove-Item Env:CHEST_RESTART -ErrorAction SilentlyContinue
+          foreach ($phase in @('initial','resume')) {
+            $env:BED_RESTART = if ($phase -eq 'resume') { '1' } else { '0' }
+            $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_bed_lan.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'bed-host')
+            Start-Sleep -Seconds 2
+            $env:BED_GUEST = 'a'
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_bed_lan.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'bed-a')
+            $jobs = @($hostJob,$guestJob)
+            if ($phase -eq 'initial') {
+              $env:BED_GUEST = 'b'
+              $guestB = Start-Godot '--headless --path Voxel-Lab --script res://test_bed_lan.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'bed-b')
+              $jobs += $guestB
+            }
+            try {
+              $marker = if ($phase -eq 'resume') { 'BED RESTART .*errors=0' } else { 'BED LAN .*errors=0' }
+              foreach ($task in $jobs) { $output = Wait-Godot $task; if ($output -notmatch $marker) { throw "Cama LAN $phase falhou." } }
+            } finally {
+              foreach ($task in $jobs) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          Remove-Item Env:BED_RESTART -ErrorAction SilentlyContinue
+          Remove-Item Env:BED_GUEST -ErrorAction SilentlyContinue
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_sleep_visual.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'sleep-visual-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_sleep_visual.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'sleep-visual-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'SLEEP VISUAL LAN host errors=0' -or $g -notmatch 'SLEEP VISUAL LAN guest errors=0') { throw 'Visual de descanso LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'mobs-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-join 127.0.0.1 nome=Fighter $phase" (Join-Path $testRoot 'mobs-fighter')
+            $jobs = @($hostJob,$guestJob)
+            if ($phase -eq 'initial') {
+              $observerJob = Start-Godot '--headless --path Voxel-Lab --script res://test_lan_mobs.gd -- --lan-join 127.0.0.1 nome=Observer observer' (Join-Path $testRoot 'mobs-observer')
+              $jobs += $observerJob
+            }
+            try {
+              $h = Wait-Godot $hostJob
+              if ($h -notmatch 'MOBS HOST OK') { throw "Mobs host $phase falhou." }
+              foreach ($task in $jobs | Select-Object -Skip 1) { $g = Wait-Godot $task; if ($g -notmatch 'MOBS GUEST OK') { throw "Mobs guest $phase falhou." } }
+            } finally {
+              foreach ($task in $jobs) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+
+          Write-Host 'QDROP DOWNSTREAM A PASS'
+  later_gates_b:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ${{ runner.temp }}/clareira-godot/Godot_v4.7.2-stable_win64*
+            ~/AppData/Roaming/Godot/export_templates/4.7.2.stable
+          key: clareira-godot-4.7.2-windows-x64-v1
+      - name: Preparar Godot 4.7.2 Windows e export templates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '4.7.2'
+          $base = "https://github.com/godotengine/godot/releases/download/$version-stable"
+          $shared = "C:\ProgramData\ClareiraGodot\$version"
+          $sharedExe = Join-Path $shared "Godot_v$version-stable_win64_console.exe"
+          $sharedTemplates = Join-Path $shared 'templates'
+          $sharedRelease = Join-Path $sharedTemplates 'windows_release_x86_64.exe'
+          $templateDir = Join-Path $env:APPDATA "Godot/export_templates/$version.stable"
+          $templateExe = Join-Path $templateDir 'windows_release_x86_64.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'clareira-godot'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          if ((Test-Path $sharedExe) -and (Test-Path $sharedRelease)) {
+            Write-Host "Utilizando Godot pre-instalado: $sharedExe"
+            $godotExe = $sharedExe
+            # Runners no mesmo PC podem compartilhar o perfil SYSTEM. Evita copiar ao mesmo tempo.
+            $mutex = New-Object System.Threading.Mutex($false, 'Global\ClareiraGodot472Templates')
+            $locked = $false
+            try {
+              $locked = $mutex.WaitOne(120000)
+              if (-not $locked) { throw 'Tempo limite aguardando preparacao dos templates compartilhados.' }
+              if (-not (Test-Path $templateExe)) {
+                New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+                Copy-Item (Join-Path $sharedTemplates 'windows_*_x86_64.exe') -Destination $templateDir -Force
+              }
+            } finally {
+              if ($locked) { $mutex.ReleaseMutex() }
+              $mutex.Dispose()
+            }
+          } else {
+            Write-Host 'Cache compartilhado ausente. Usando preparacao tradicional.'
+            $godotExe = Join-Path $toolsDir "Godot_v$version-stable_win64_console.exe"
+            if (-not (Test-Path $godotExe)) {
+              $cachedExe = Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1
+              if ($cachedExe) { $godotExe = $cachedExe.FullName }
+            }
+            if (-not (Test-Path $godotExe)) {
+              $archive = Join-Path $toolsDir 'godot.zip'
+              Write-Host "Baixando editor Godot Windows $version"
+              curl.exe --fail --location --retry 2 --output $archive "$base/Godot_v$version-stable_win64.exe.zip"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download editor Godot" }
+              Write-Host "Editor baixado: $((Get-Item $archive).Length) bytes"
+              Expand-Archive -Path $archive -DestinationPath $toolsDir -Force
+            }
+            if (-not (Test-Path $godotExe)) {
+              $godotExe = (Get-ChildItem $toolsDir -Filter '*console*.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName)
+            }
+            if (-not (Test-Path $templateExe)) {
+              $templateZip = Join-Path $toolsDir 'templates.zip'
+              Write-Host "Baixando export templates $version"
+              curl.exe --fail --location --retry 2 --output $templateZip "$base/Godot_v$version-stable_export_templates.tpz"
+              if ($LASTEXITCODE -ne 0) { throw "Falha download templates Godot" }
+              Write-Host "Templates baixados: $((Get-Item $templateZip).Length) bytes"
+              New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+              try {
+                foreach ($entry in $zip.Entries) {
+                  if ($entry.Name -match '^windows_(release|debug)_x86_64\.exe$') {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $templateDir $entry.Name),$true)
+                  }
+                }
+              } finally { $zip.Dispose() }
+              Write-Host "Templates Windows extraidos."
+            }
+          }
+          if (-not $godotExe -or -not (Test-Path $godotExe)) { throw 'Executavel do Godot nao encontrado.' }
+          if (-not (Test-Path $templateExe)) { throw 'Template Windows release nao encontrado.' }
+          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $godotExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Godot nao iniciou.' }
+
+      - name: Importar testar e exportar laboratorio independente
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Start-Godot([string]$arguments, [string]$profile='') {
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo.FileName = $env:GODOT_EXE
+            $proc.StartInfo.Arguments = $arguments
+            $proc.StartInfo.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.CreateNoWindow = $true
+            if ($profile) {
+              New-Item -ItemType Directory -Path $profile -Force | Out-Null
+              $proc.StartInfo.EnvironmentVariables['APPDATA'] = $profile
+              $proc.StartInfo.EnvironmentVariables['LOCALAPPDATA'] = $profile
+            }
+            [void]$proc.Start()
+            return @{ Proc=$proc; Stdout=$proc.StandardOutput.ReadToEndAsync(); Stderr=$proc.StandardError.ReadToEndAsync() }
+          }
+          function Wait-Godot($running) {
+            $proc = $running.Proc
+            $stdout = $running.Stdout
+            $stderr = $running.Stderr
+            if (-not $proc.WaitForExit(180000)) { $proc.Kill(); $proc.WaitForExit(); throw 'Godot timeout.' }
+            $rc = $proc.ExitCode
+            $output = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+            $proc.Dispose()
+            Write-Host $output
+            if ($rc -ne 0 -or $output -match 'SCRIPT ERROR:|Parse Error') { throw "Godot falhou: $rc" }
+            return $output
+          }
+          function Run-Godot([string]$arguments, [string]$profile='') { return (Wait-Godot (Start-Godot $arguments $profile)) }
+          $testRoot = Join-Path $env:RUNNER_TEMP ('clareira-tests-' + [guid]::NewGuid().ToString('N'))
+          $null = Run-Godot '--headless --path Voxel-Lab --import'
+
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_grass_solo.gd' (Join-Path $testRoot 'grass-solo')
+          if ($extra -notmatch 'SOLO GRASS OK') { throw 'Crescimento de grama solo falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_grass_lan.gd' (Join-Path $testRoot 'grass-lan')
+          if ($extra -notmatch 'LAN GRASS OK') { throw 'Crescimento de grama LAN falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_water_refill.gd' (Join-Path $testRoot 'water-refill-solo')
+          if ($extra -notmatch 'WATER REFILL SOLO OK') { throw 'Regeneracao de agua solo falhou.' }
+          foreach ($map in @('classic','biome')) {
+            $hostArg = if ($map -eq 'biome') { '--lan-host-biomas' } else { '--lan-host' }
+            foreach ($phase in @('initial','resume')) {
+              $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_water_refill.gd -- $hostArg 127.0.0.1 $map $phase" (Join-Path $testRoot "water-refill-host-$map")
+              Start-Sleep -Seconds 4
+              $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_water_refill.gd -- --lan-join 127.0.0.1 $map $phase" (Join-Path $testRoot "water-refill-guest-$map")
+              try {
+                $h = Wait-Godot $hostJob
+                $g = Wait-Godot $guestJob
+                if ($h -notmatch 'WATER REFILL HOST OK' -or $g -notmatch 'WATER REFILL GUEST OK') { throw "Regeneracao de agua LAN $map $phase falhou." }
+              } finally {
+                foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+              }
+            }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd' (Join-Path $testRoot 'swim-shore-solo')
+          if ($extra -notmatch 'SWIM SHORE SOLO OK') { throw 'Saida da correnteza solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'swim-shore-host')
+          Start-Sleep -Seconds 4
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_swim_shore.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'swim-shore-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'SWIM SHORE HOST OK' -or $g -notmatch 'SWIM SHORE GUEST OK') { throw 'Saida da correnteza LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_suffocation.gd' (Join-Path $testRoot 'suffocation')
+          if ($extra -notmatch 'SUFFOCATION SOLO OK' -or $extra -notmatch 'SUFFOCATION LAN OK') { throw 'Sufocamento solo/LAN falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_book_max.gd' (Join-Path $testRoot 'recipe-book-max-solo')
+          if ($extra -notmatch 'RECIPE MAX SOLO errors=0') { throw 'Fabricacao maxima no livro solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_recipe_book_max.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'recipe-book-max-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_recipe_book_max.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'recipe-book-max-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'RECIPE MAX LAN .*errors=0' -or $g -notmatch 'RECIPE MAX LAN .*errors=0') { throw 'Fabricacao maxima no livro LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          foreach ($kind in @('graceful','abrupt')) {
+            foreach ($phase in @('initial','resume')) {
+              $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_disconnect_menu.gd -- --lan-host 127.0.0.1 $kind $phase" (Join-Path $testRoot "disconnect-$kind-host")
+              Start-Sleep -Seconds 3
+              $jobs = @()
+              foreach ($role in @('menu','inventory','storage')) {
+                $jobs += (Start-Godot "--headless --path Voxel-Lab --script res://test_lan_disconnect_menu.gd -- --lan-join 127.0.0.1 $kind $phase $role" (Join-Path $testRoot "disconnect-$kind-$role"))
+              }
+              try {
+                $h = Wait-Godot $hostJob
+                $hostMarker = if ($phase -eq 'resume') { 'DISCONNECT RECONNECT HOST OK' } elseif ($kind -eq 'abrupt') { 'DISCONNECT HOST ABRUPT' } else { 'DISCONNECT HOST GRACEFUL' }
+                $guestMarker = if ($phase -eq 'resume') { 'DISCONNECT RECONNECT GUEST OK' } else { 'DISCONNECT GUEST OK' }
+                if ($h -notmatch $hostMarker) { throw "Desconexao host $kind $phase falhou." }
+                foreach ($task in $jobs) { $g = Wait-Godot $task; if ($g -notmatch $guestMarker) { throw "Desconexao guest $kind $phase falhou." } }
+              } finally {
+                foreach ($task in (@($hostJob) + $jobs)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+              }
+            }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_crop_roots_style.gd' (Join-Path $testRoot 'crop-roots-style')
+          if ($extra -notmatch 'CROP ROOTS STYLE OK') { throw 'Visual de cenoura e batata falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_20_slots.gd' (Join-Path $testRoot 'inventory-20-solo')
+          if ($extra -notmatch 'INVENTORY 20 SOLO errors=0') { throw 'Inventario 20 slots solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_inventory_20_slots.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'inventory-20-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_inventory_20_slots.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'inventory-20-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'INVENTORY 20 LAN host errors=0' -or $g -notmatch 'INVENTORY 20 LAN guest errors=0') { throw 'Inventario 20 slots LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_storage_inventory_20.gd' (Join-Path $testRoot 'storage-inventory-20-solo')
+          if ($extra -notmatch 'STORAGE INVENTORY 20 SOLO errors=0') { throw 'Inventario de estacoes solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_storage_inventory_20.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'storage-inventory-20-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_storage_inventory_20.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'storage-inventory-20-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'STORAGE INVENTORY 20 HOST errors=0' -or $g -notmatch 'STORAGE INVENTORY 20 GUEST errors=0') { throw 'Inventario de estacoes LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_recipe_availability.gd' (Join-Path $testRoot 'recipe-availability-solo')
+          if ($extra -notmatch 'RECIPE AVAIL SOLO errors=0') { throw 'Disponibilidade de receitas solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_recipe_availability.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'recipe-availability-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_recipe_availability.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'recipe-availability-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'RECIPE AVAIL LAN host errors=0' -or $g -notmatch 'RECIPE AVAIL LAN guest errors=0') { throw 'Disponibilidade de receitas LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_hotbar_clear.gd' (Join-Path $testRoot 'hotbar-clear-solo')
+          if ($extra -notmatch 'HOTBAR CLEAR SOLO errors=0') { throw 'Esvaziar atalho solo falhou.' }
+          foreach ($phase in @('initial','resume')) {
+            $env:HOTBAR_RESTART = if ($phase -eq 'resume') { '1' } else { '0' }
+            $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_hotbar_clear.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'hotbar-clear-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_hotbar_clear.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'hotbar-clear-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              $marker = if ($phase -eq 'resume') { 'HOTBAR CLEAR RESTART errors=0' } else { 'HOTBAR CLEAR LAN .*errors=0' }
+              if ($h -notmatch $marker -or $g -notmatch $marker) { throw "Esvaziar atalho LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          Remove-Item Env:HOTBAR_RESTART -ErrorAction SilentlyContinue
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_hide.gd' (Join-Path $testRoot 'rabbit-hide-solo')
+          if ($extra -notmatch 'RABBIT HIDE SOLO errors=0') { throw 'Couro de coelho solo falhou.' }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_rabbit_hide.gd -- --lan-host 127.0.0.1 $phase" (Join-Path $testRoot 'rabbit-hide-host')
+            Start-Sleep -Seconds 2
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_rabbit_hide.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'rabbit-hide-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              $marker = if ($phase -eq 'resume') { 'RABBIT HIDE RESTART .*errors=0' } else { 'RABBIT HIDE LAN .*errors=0' }
+              if ($h -notmatch $marker -or $g -notmatch $marker) { throw "Couro de coelho LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_spawn_safety.gd' (Join-Path $testRoot 'goblin-spawn-solo')
+          if ($extra -notmatch 'GOBLIN SPAWN SOLO OK') { throw 'Spawn seguro do goblin solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_goblin_spawn_safety.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'goblin-spawn-host')
+          Start-Sleep -Seconds 2
+          $guestA = Start-Godot '--headless --path Voxel-Lab --script res://test_goblin_spawn_safety.gd -- --lan-join 127.0.0.1 nome=SpawnA' (Join-Path $testRoot 'goblin-spawn-a')
+          $guestB = Start-Godot '--headless --path Voxel-Lab --script res://test_goblin_spawn_safety.gd -- --lan-join 127.0.0.1 nome=SpawnB' (Join-Path $testRoot 'goblin-spawn-b')
+          try {
+            $h = Wait-Godot $hostJob
+            $a = Wait-Godot $guestA
+            $b = Wait-Godot $guestB
+            if ($h -notmatch 'GOBLIN SPAWN HOST OK' -or $a -notmatch 'GOBLIN SPAWN GUEST OK side=24' -or $b -notmatch 'GOBLIN SPAWN GUEST OK side=-24') { throw 'Spawn seguro do goblin LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestA,$guestB)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_time_command_solo.gd' (Join-Path $testRoot 'time-command-solo')
+          if ($extra -notmatch 'TIME COMMAND SOLO OK') { throw 'Comandos de tempo solo falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_time_command_lan.gd' (Join-Path $testRoot 'time-command-lan')
+          if ($extra -notmatch 'TIME COMMAND LAN OK') { throw 'Comandos de tempo LAN falharam.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_corpse_fall.gd' (Join-Path $testRoot 'corpse-solo')
+          if ($extra -notmatch 'CORPSE FALL SOLO errors=0') { throw 'Queda de criaturas solo falhou.' }
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_corpse_fall.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'corpse-host')
+          Start-Sleep -Seconds 2
+          $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_corpse_fall.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'corpse-guest')
+          try {
+            $h = Wait-Godot $hostJob
+            $g = Wait-Godot $guestJob
+            if ($h -notmatch 'CORPSE FALL LAN host errors=0' -or $g -notmatch 'CORPSE FALL LAN guest errors=0') { throw 'Queda de criaturas LAN falhou.' }
+          } finally {
+            foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+          }
+          foreach ($terrain in @(1,2,3)) {
+            $hostArg = switch ($terrain) { 1 { '--lan-host' }; 2 { '--lan-host-cavernas' }; 3 { '--lan-host-biomas' } }
+            $extra = Run-Godot "--headless --path Voxel-Lab --script res://test_old_profiles_fingerprint.gd -- $hostArg 127.0.0.1" (Join-Path $testRoot "old-profile-$terrain")
+            if ($extra -notmatch "OLD PROFILE FINGERPRINT $terrain ") { throw "Perfil antigo $terrain falhou." }
+          }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_villages.gd -- --lan-host-vilas 127.0.0.1 $phase" (Join-Path $testRoot 'villages-host')
+            Start-Sleep -Seconds 6
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_villages.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'villages-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'VILLAGES LAN HOST OK' -or $g -notmatch 'VILLAGES LAN GUEST OK' -or $h -notmatch 'VILLAGES TERRAIN OK' -or $g -notmatch 'VILLAGES TERRAIN OK') { throw "Vilas LAN $phase falhou." }
+              $hf = [regex]::Match($h,'VILLAGES PLAN OK: (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              $gf = [regex]::Match($g,'VILLAGES PLAN OK: (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value.Trim() -ne $gf.Groups[1].Value.Trim()) { throw 'Plano de vila divergiu entre host e convidado.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biome_bucket.gd -- --lan-host-vilas 127.0.0.1 $phase vilas" (Join-Path $testRoot 'villages-bucket-host')
+            Start-Sleep -Seconds 5
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_lan_biome_bucket.gd -- --lan-join 127.0.0.1 $phase vilas" (Join-Path $testRoot 'villages-bucket-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'BIOME BUCKET HOST OK' -or $g -notmatch 'BIOME BUCKET GUEST OK') { throw "Baldes nas vilas LAN $phase falhou." }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_goblin_village_spawn.gd -- --lan-host-vilas 127.0.0.1' (Join-Path $testRoot 'goblin-village-spawn')
+          if ($extra -notmatch 'GOBLIN VILLAGE OK') { throw 'Protecao de vilas naturais contra spawn falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_seeded_generation.gd' (Join-Path $testRoot 'seeded-generation')
+          if ($extra -notmatch 'SEEDED GENERATION OK') { throw 'Geracao unificada por semente falhou.' }
+          $extra = Run-Godot '--headless --path Voxel-Lab --script res://test_seeded_world.gd' (Join-Path $testRoot 'seeded-world-solo')
+          if ($extra -notmatch 'SEEDED WORLD SOLO OK') { throw 'Troca de mundo solo e saves isolados falharam.' }
+          foreach ($phase in @('initial','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_seeded_lan.gd -- --lan-host-seed 127.0.0.1 324553 $phase" (Join-Path $testRoot 'seeded-lan-host')
+            Start-Sleep -Seconds 6
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_seeded_lan.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'seeded-lan-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'SEEDED LAN HOST OK' -or $g -notmatch 'SEEDED LAN GUEST OK') { throw "Mundo unificado LAN $phase falhou." }
+              $hf = [regex]::Match($h,'SEEDED LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              $gf = [regex]::Match($g,'SEEDED LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value.Trim() -ne $gf.Groups[1].Value.Trim()) { throw 'Semente, terreno ou identidade divergiu na LAN.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          $hotbar = Run-Godot '--headless --path Voxel-Lab --script res://test_hotbar_physical.gd' (Join-Path $testRoot 'hotbar-physical')
+          if ($hotbar -notmatch 'HOTBAR PHYSICAL errors=0') { throw 'Hotbar fisica ou autoridade LAN falhou.' }
+          $migration = Run-Godot '--headless --path Voxel-Lab --script res://test_inventory_migration.gd' (Join-Path $testRoot 'inventory-migration')
+          if ($migration -notmatch 'INVENTORY LEGACY MIGRATION errors=0') { throw 'Migracao de inventario legado falhou.' }
+          $crop = Run-Godot '--headless --path Voxel-Lab --script res://test_crop_support_drop.gd' (Join-Path $testRoot 'crop-support-drop')
+          if ($crop -notmatch 'CROP SUPPORT OK') { throw 'Colheita por suporte e drops falharam.' }
+          $tufts = Run-Godot '--headless --path Voxel-Lab --script res://test_grass_tufts.gd' (Join-Path $testRoot 'grass-tufts')
+          if ($tufts -notmatch 'GRASS TUFTS OK') { throw 'Capim e sementes falharam.' }
+          $farm = Run-Godot '--headless --path Voxel-Lab --script res://test_farmland.gd' (Join-Path $testRoot 'farmland')
+          if ($farm -notmatch 'FARM TEST ERRORS 0') { throw 'Enxada e terra arada falharam.' }
+          $decay = Run-Godot '--headless --path Voxel-Lab --script res://test_parallel_leaf_decay.gd' (Join-Path $testRoot 'parallel-leaf-decay')
+          if ($decay -notmatch 'DECAY TEST ERRORS 0') { throw 'Cadencia independente das folhas falhou.' }
+          $rabbit = Run-Godot '--headless --path Voxel-Lab --script res://test_rabbit_lure.gd' (Join-Path $testRoot 'rabbit-lure')
+          if ($rabbit -notmatch 'LURE TEST ERRORS 0') { throw 'Atracao do coelho falhou.' }
+          $river = Run-Godot '--headless --path Voxel-Lab --script res://test_river_valley_geometry.gd' (Join-Path $testRoot 'river-geometry')
+          if ($river -notmatch 'RIVER GEOMETRY errors=0') { throw 'Geometria dos rios e margens falhou.' }
+          $riverWorld = Run-Godot '--headless --path Voxel-Lab --script res://test_river_valley_world.gd' (Join-Path $testRoot 'river-world')
+          if ($riverWorld -notmatch 'RIVER WORLD errors=0') { throw 'Rios em mundo real e saves legados falharam.' }
+          foreach ($phase in @('fresh','resume')) {
+            $hostJob = Start-Godot "--headless --path Voxel-Lab --script res://test_river_valley_lan.gd -- --lan-host-seed-v2 127.0.0.1 324553 $phase" (Join-Path $testRoot 'river-lan-host')
+            Start-Sleep -Seconds 8
+            $guestJob = Start-Godot "--headless --path Voxel-Lab --script res://test_river_valley_lan.gd -- --lan-join 127.0.0.1 $phase" (Join-Path $testRoot 'river-lan-guest')
+            try {
+              $h = Wait-Godot $hostJob
+              $g = Wait-Godot $guestJob
+              if ($h -notmatch 'RIVER LAN HOST OK' -or $g -notmatch 'RIVER LAN GUEST OK') { throw "Mundo fluvial LAN $phase falhou." }
+              $hf = [regex]::Match($h,'RIVER LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              $gf = [regex]::Match($g,'RIVER LAN FINGERPRINT (.*?\r?$)',[System.Text.RegularExpressions.RegexOptions]::Multiline)
+              if (-not $hf.Success -or -not $gf.Success -or $hf.Groups[1].Value.Trim() -ne $gf.Groups[1].Value.Trim()) { throw 'Terreno ou identidade de rios divergiu na LAN.' }
+            } finally {
+              foreach ($task in @($hostJob,$guestJob)) { try { if (-not $task.Proc.HasExited) { $task.Proc.Kill() } } catch {} }
+            }
+          }
+          $chestPhysical = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_slots_physical.gd' (Join-Path $testRoot 'chest-physical')
+          if ($chestPhysical -notmatch 'CHEST PHYSICAL errors=0') { throw 'Slots fisicos, durabilidade, migracao e sincronizacao do bau falharam.' }
+          $chestHotbar = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_hotbar_exchange.gd' (Join-Path $testRoot 'chest-hotbar')
+          if ($chestHotbar -notmatch 'CHEST HOTBAR errors=0') { throw 'Transferencia direta bau e hotbar falhou.' }
+          $chestVisual = Run-Godot '--headless --path Voxel-Lab --script res://test_double_chest_visual.gd' (Join-Path $testRoot 'double-chest-visual')
+          if ($chestVisual -notmatch 'CHEST VISUAL TEST ERRORS 0') { throw 'Visual unificado, tampa e sincronizacao do bau duplo falharam.' }
+          $bagPhysical = Run-Godot '--headless --path Voxel-Lab --script res://test_bag_physical.gd' (Join-Path $testRoot 'bag-physical')
+          if ($bagPhysical -notmatch 'BAG PHYSICAL errors=0') { throw 'Mochila fisica, hotbar, estações e persistencia LAN falharam.' }
+          $playerContact = Run-Godot '--headless --path Voxel-Lab --script res://test_lan_player_contact.gd' (Join-Path $testRoot 'test-lan-player-contact')
+          if ($playerContact -notmatch 'CONTACT TEST ERRORS 0') { throw 'Contato entre jogadores e separacao LAN falhou.' }
+          $playerStep = Run-Godot '--headless --path Voxel-Lab --script res://test_player_auto_step.gd' (Join-Path $testRoot 'test-player-auto-step')
+          if ($playerStep -notmatch 'STEP TEST ERRORS 0') { throw 'Subida automatica de meios blocos falhou.' }
+          $bedVariants = Run-Godot '--headless --path Voxel-Lab --script res://test_bed_variants.gd' (Join-Path $testRoot 'test-bed-variants')
+          if ($bedVariants -notmatch 'BED VARIANTS errors=0') { throw 'Camas feno e couro falhou.' }
+          $perfLog = Run-Godot '--headless --path Voxel-Lab --script res://test_performance_log.gd' (Join-Path $testRoot 'test-performance-log')
+          if ($perfLog -notmatch 'PERFORMANCE LOG TEST errors=0') { throw 'Diagnostico de desempenho opt-in falhou.' }
+          $perfId = Run-Godot '--headless --path Voxel-Lab --script res://test_performance_identity.gd' (Join-Path $testRoot 'performance-id')
+          if ($perfId -notmatch 'PERF ID ERRORS 0') { throw 'Identidade local e metadados de diagnostico falharam.' }
+          $viewProfile = Join-Path $testRoot 'view-distance-solo'
+          $viewSolo = Run-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd' $viewProfile
+          if ($viewSolo -notmatch 'VIEW DISTANCE SOLO errors=0') { throw 'Distancia visual local e colisoes falharam.' }
+          $viewReopen = Run-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --view-reopen' $viewProfile
+          if ($viewReopen -notmatch 'VIEW DISTANCE REOPEN errors=0') { throw 'Preferencia visual nao persistiu.' }
+          $viewReady = Join-Path $env:GITHUB_WORKSPACE 'Voxel-Lab/.godot/local-view-ready'
+          Remove-Item -LiteralPath $viewReady -Force -ErrorAction SilentlyContinue
+          $hostJob = Start-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --view-host' (Join-Path $testRoot 'view-host')
+          try {
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not (Test-Path -LiteralPath $viewReady)) {
+              if ($hostJob.Proc.HasExited) { $null = Wait-Godot $hostJob; throw 'Anfitriao de distancia visual encerrou antes de pronto.' }
+              if ((Get-Date) -ge $deadline) { throw 'Anfitriao de distancia visual nao ficou pronto a tempo.' }
+              Start-Sleep -Milliseconds 250
+            }
+            $guestJob = Start-Godot '--headless --path Voxel-Lab --script res://test_local_view_distance.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'view-guest')
+            try {
+              $g = Wait-Godot $guestJob
+              $h = Wait-Godot $hostJob
+              if ($g -notmatch 'VIEW DISTANCE GUEST errors=0' -or $h -notmatch 'VIEW DISTANCE HOST errors=0') { throw 'Distancias diferentes no host e convidado falharam.' }
+            } finally { try { if (-not $guestJob.Proc.HasExited) { $guestJob.Proc.Kill() } } catch {} }
+          } finally { try { if (-not $hostJob.Proc.HasExited) { $hostJob.Proc.Kill() } } catch {} }
+          $chestSpill = Run-Godot '--headless --path Voxel-Lab --script res://test_chest_break_spill.gd' (Join-Path $testRoot 'test-chest-break-spill')
+          if ($chestSpill -notmatch 'CHEST SPILL TEST ERRORS 0') { throw 'Quebra de bau cheio e conservacao do conteudo falhou.' }
+
+          Write-Host 'QDROP DOWNSTREAM B PASS'
