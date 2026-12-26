@@ -76,6 +76,8 @@ func run()->void:
 	var prior:=FileAccess.open(p.previous_path(),FileAccess.READ)
 	check(active.get_length()<=PERF.MAX_BYTES and prior.get_length()<=PERF.MAX_BYTES,"both files bounded")
 	check(not prior.get_as_text().contains("SecretName") and not FileAccess.get_file_as_string(path).contains("PRIVATE CHAT"),"privacy allowlist")
+	# Close readers before restarting: on Windows open handles block rotation.
+	active.close();prior.close()
 	# Microbenchmark enabled timestamp/metrics work, no file IO in tight loop.
 	check(p.start(path,10000000),"benchmark start")
 	var t:=Time.get_ticks_usec()
