@@ -1,4 +1,5 @@
 extends RefCounted
+const SPECIES=preload("res://wood_species.gd")
 # Shared furnace escrow and deterministic five-second recipe engine.
 # Slot 0=raw material, 1=fuel, 2=finished output. One stack per slot.
 const RAW:=0
@@ -6,15 +7,15 @@ const FUEL:=1
 const RESULT:=2
 const LIMIT:=64
 const SECONDS:=5.0
-const RAWS:=[5,41,46]
-const FUELS:=[10,36,40]
+const RAWS:=[5,41,46]+SPECIES.EXTRA_WOODS
+const FUELS:=[10,36,40]+SPECIES.EXTRA_PLANKS
 const OUTPUTS:=[36,43,47]
 
 static func fuel_capacity(kind: int) -> int:
 	return 8 if kind==40 else (1 if kind in FUELS else 0)
 
 static func recipe(raw: int) -> int:
-	return 36 if raw==5 else 43 if raw==41 else 47 if raw==46 else 0
+	return 36 if raw in SPECIES.WOODS else 43 if raw==41 else 47 if raw==46 else 0
 
 static func blank() -> Dictionary:
 	return {"queue_version":3,"remaining":0.0,"output":0,"raw":0,"raw_count":0,"fuel":0,"fuel_count":0,"output_count":0,"fuel_uses":0}
@@ -32,7 +33,7 @@ static func valid(state: Variant) -> bool:
 	for key: String in ["raw_count","fuel_count","output_count"]:
 		if not whole(state.get(key),0,LIMIT): return false
 	for key: String in ["raw","fuel","output"]:
-		if not whole(state.get(key),0,62): return false
+		if not whole(state.get(key),0,99): return false
 	if (int(state["raw"]) not in RAWS if int(state["raw_count"])>0 else int(state["raw"])!=0): return false
 	if (int(state["fuel"]) not in FUELS if int(state["fuel_count"])>0 else int(state["fuel"])!=0): return false
 	var burning:=float(state["remaining"])>0.0

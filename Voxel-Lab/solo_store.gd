@@ -25,8 +25,8 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	if not whole(data.get("rabbit_hide_count",0),0,1000000) or not whole(data.get("wolf_hide_count",0),0,1000000): return false
 	# An implicit old save is always generation 1. Do not let a v2 map be
 	# opened under any legacy profile; the pilot is a separate save path.
-	if terrain_generation not in [1,2,5,6,7,8,9] or not whole(data.get("terrain_generation",1),1,9) or int(data.get("terrain_generation",1))!=terrain_generation: return false
-	if terrain_generation in [5,6,7,8,9]:
+	if terrain_generation not in [1,2,5,6,7,8,9,10] or not whole(data.get("terrain_generation",1),1,10) or int(data.get("terrain_generation",1))!=terrain_generation: return false
+	if terrain_generation in [5,6,7,8,9,10]:
 		if not biomes or not SEEDS.valid(seed) or not SEEDS.valid(data.get("terrain_seed")) or int(data["terrain_seed"])!=seed or data.get("world_profile")!=SEEDS.world_tag(terrain_generation):return false
 	elif biomes and terrain_generation!=1: return false
 	elif biomes:
@@ -44,6 +44,8 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		if data.has(key) and not data[key] is Array: return false
 	for key in ["tool_durability","structure_counts","worn_armor","farm_stock"]:
 		if data.has(key) and not data[key] is Dictionary: return false
+	for key in data.get("structure_counts",{}):
+		if int(key) in LAN_STORE.SPECIES.EXTRA_ITEMS and not whole(data["structure_counts"][key],0,LAN_STORE.MAX_STOCK):return false
 	# One worn item per body slot. Old iron-only saves remain valid.
 	var worn:Dictionary=data.get("worn_armor",{})
 	var occupied:Dictionary={}
@@ -60,13 +62,14 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 	for key in ["plantings","planted","structure_orientation","crops","chest_contents","furnace_states"]:
 		for row in data.get(key,[]):
 			var expected:=3 if key=="planted" else 4
-			if not row is Array or (row.size()!=expected and not (key=="crops" and row.size()==5) and not (key=="planted" and row.size()==4)) or not valid_xyz(row): return false
-			if key=="planted" and row.size()==4 and not TREE_LOOT.valid_dense_canopy(Vector2i(int(row[0]),int(row[2])),int(row[1]),row[3]):return false
+			if not row is Array or (row.size()!=expected and not (key=="crops" and row.size()==5) and not (key=="planted" and row.size() in [4,5]) and not (key=="plantings" and row.size()==5)) or not valid_xyz(row): return false
+			if key in ["planted","plantings"] and row.size()==5 and not whole(row[4],1,2):return false
+			if key=="planted" and row.size()>=4 and not TREE_LOOT.valid_dense_canopy(Vector2i(int(row[0]),int(row[2])),int(row[1]),row[3],int(row[4]) if row.size()==5 else 0):return false
 			if key=="crops" and row.size()==5 and (not whole(row[4],1,62) or int(row[4]) not in [44,58,60]): return false
 			if key=="chest_contents" and not row[3] is Dictionary: return false
 			if key=="furnace_states" and not row[3] is Dictionary: return false
 			if key not in ["planted","chest_contents","furnace_states"] and not numeric(row[3]): return false
-	if terrain_generation==9 and not LAN_STORE.valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed):return false
+	if terrain_generation in [9,10] and not LAN_STORE.valid_water_rows(data.get("water_sources",[]),data.get("removed_water_sources",[]),terrain_generation,seed):return false
 	if data.get("crops",[]).size()>256: return false
 	for key in data.get("farm_stock",{}):
 		if str(key) not in ["58","59","60","61","62","73","74"] or not whole(data["farm_stock"][key],0,2147483647): return false
@@ -125,7 +128,7 @@ static func valid_data(data: Variant,biomes: bool,terrain_generation: int=1,seed
 		edit_occurrences[cell]=int(edit_occurrences.get(cell,0))+1
 		edited_kinds[cell]=int(row[3])
 		if int(row[3])==LAN_STORE.ROOF:roofs[cell]=true
-		if int(row[3]) in LAN_STORE.WINDOW_DOOR_PARTS:
+		if int(row[3]) in LAN_STORE.WINDOW_DOOR_PARTS+LAN_STORE.SPECIES.EXTRA_DOOR_PARTS:
 			if doors.has(cell):return false
 			doors[cell]=int(row[3])
 		if int(row[3]) in [LAN_STORE.BED_LEATHER,LAN_STORE.BED_LEATHER_HEAD]:

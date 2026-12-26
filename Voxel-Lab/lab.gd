@@ -5,7 +5,7 @@ const WALK_SPEED := 5.7
 const RUN_SPEED := 7.5
 const AIR_SPEED := 3.3
 const SIZE := 16
-const ATLAS_WIDTH := 480
+const ATLAS_WIDTH := 736
 const BED_PELT_TILE := 15
 const MIN_X := -100000
 const MAX_X := 100000
@@ -29,6 +29,15 @@ const WATER := 7
 const ITEM_APPLE := 8
 const ITEM_SAPLING := 9
 const PLANKS := 10
+const WOOD_IPE:=84
+const PLANKS_IPE:=85
+const LEAVES_IPE:=86
+const ITEM_SAPLING_IPE:=87
+const WOOD_PINE:=88
+const PLANKS_PINE:=89
+const LEAVES_PINE:=90
+const ITEM_SAPLING_PINE:=91
+var species_sapling_meshes:Dictionary={}
 const ITEM_STICK := 11
 const ITEM_BUCKET := 12
 const ITEM_WATER_BUCKET := 13
@@ -227,8 +236,8 @@ var active_storage_kind:=AIR
 var storage_refresh_timer:=0.0
 var charcoal_mesh: ArrayMesh
 var charcoal_material:=StandardMaterial3D.new()
-const STRUCTURE_ITEMS := [DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
-const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,RABBIT_RUG,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]
+const STRUCTURE_ITEMS := [DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]+SPECIES.EXTRA_DOORS
+const STRUCTURE_BLOCKS := [DOOR,DOOR_OPEN,RABBIT_RUG,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]+SPECIES.EXTRA_DOOR_PARTS
 var structure_counts: Dictionary={}
 var structure_orientation: Dictionary={}
 var chest_lids: Dictionary={}
@@ -290,7 +299,7 @@ var mining_view_local_bounds:=AABB()
 var mining_view_wall_box:=BoxShape3D.new()
 var mining_view_wall_query:=PhysicsShapeQueryParameters3D.new()
 var mining_view_wall_ray:=PhysicsRayQueryParameters3D.new()
-const VIEW_WALL_FULL_BLOCKS:=[GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]
+const VIEW_WALL_FULL_BLOCKS:=[GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]+SPECIES.EXTRA_FULL_BLOCKS
 # Short-lived local break FX; pooled meshes share the existing block atlas.
 const DEBRIS_POOL_GROUPS:=3
 const DEBRIS_GROUP_CAPACITY:=18
@@ -325,7 +334,7 @@ var craft_right_handled:=false
 var craft_left_handled:=false
 var craft_left_origin:=-1
 var craft_hotbar_shortcut:=false
-const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,GLASS]
+const CRAFT_INGREDIENTS := [WOOD,PLANKS,ITEM_STICK,STONE,LEAVES,ITEM_CHARCOAL,COAL_ORE,ITEM_IRON_INGOT,ITEM_WHEAT,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,GLASS]+SPECIES.EXTRA_MATERIALS
 var craft_brush_kind:=AIR
 var craft_shift_click:=false
 var craft_icons: Array[Control]=[]
@@ -483,6 +492,8 @@ var recipe_crafting_row: HBoxContainer
 var recipe_feedback: Label
 var recipe_patterns: Array=[]
 var planted_origins: Dictionary = {}
+var planted_species:Dictionary={} # origin → species index, oak omitted
+var sapling_species:Dictionary={} # cell → species index, oak omitted
 var planted_canopies:Dictionary={} # Dense-tree accepted canopy (including shared cells); legacy rows omit it.
 var plantings: Dictionary = {}
 var sapling_nodes: Dictionary = {}
@@ -647,6 +658,8 @@ const RIVER_VALLEYS=preload("res://river_valleys.gd")
 const DISTRIBUTED_WATER=preload("res://distributed_water.gd")
 var distributed_water:RefCounted
 var distributed_active:Dictionary={}
+const SPECIES=preload("res://wood_species.gd")
+const TREE_SHAPE=preload("res://tree_species_shape.gd")
 const BIOME_V4=preload("res://biome_transition_prototype.gd")
 const VILLAGE_GENERATOR=preload("res://village_generator.gd")
 var village_region_cache:Dictionary={}
@@ -662,8 +675,8 @@ func prepare_biome_water() -> void:
 	biome_water_levels.clear()
 	biome_river_banks.clear()
 	distributed_active.clear()
-	distributed_water=DISTRIBUTED_WATER.new(variant_seed()) if terrain_generation==9 else null
-	if terrain_generation==9:return
+	distributed_water=DISTRIBUTED_WATER.new(variant_seed()) if terrain_generation in [9,10] else null
+	if terrain_generation in [9,10]:return
 	if terrain_generation not in [3,4,5,6,7,8]: return
 	var geometry:=RIVER_VALLEYS.prepare(variant_seed()) if terrain_generation in [6,7,8] else BIOME_WATER.prepare(variant_seed())
 	if terrain_generation in [6,7,8]:
@@ -726,23 +739,23 @@ var lan: Node
 
 
 func active_save_path() -> String:
-	if terrain_generation in [5,6,7,8,9]:return SEEDS.path_for(terrain_seed,false,terrain_generation)
+	if terrain_generation in [5,6,7,8,9,10]:return SEEDS.path_for(terrain_seed,false,terrain_generation)
 	if terrain_generation==2: return CAVERN_V2_SAVE_PATH
 	return BIOMES_SAVE_PATH if world_biomes else SAVE_PATH
 
 func variant_seed()->int:
-	return terrain_seed if terrain_generation in [5,6,7,8,9] else 0
+	return terrain_seed if terrain_generation in [5,6,7,8,9,10] else 0
 
 func lan_prepare_generation(value: int,seed:int=0) -> bool:
-	if not lan_mode or value not in [1,2,3,4,5,6,7,8,9] or (value in [5,6,7,8,9] and not SEEDS.valid(seed)): return false
+	if not lan_mode or value not in [1,2,3,4,5,6,7,8,9,10] or (value in [5,6,7,8,9,10] and not SEEDS.valid(seed)): return false
 	# A host has already selected and generated its explicit map before loading
 	# edits. A guest starts at 0: never change a previously configured world.
-	if terrain_generation==value: return value not in [5,6,7,8,9] or terrain_seed==seed
+	if terrain_generation==value: return value not in [5,6,7,8,9,10] or terrain_seed==seed
 	if terrain_generation!=0 or not chunks.is_empty() or not changes.is_empty(): return false
 	terrain_generation=value
-	terrain_seed=seed if value in [5,6,7,8,9] else 0
+	terrain_seed=seed if value in [5,6,7,8,9,10] else 0
 	update_menu_subtitle()
-	world_biomes=value in [3,4,5,6,7,8,9]
+	world_biomes=value in [3,4,5,6,7,8,9,10]
 	prepare_biome_water()
 	biome_cache.clear()
 	village_region_cache.clear()
@@ -756,10 +769,10 @@ func lan_prepare_generation(value: int,seed:int=0) -> bool:
 
 func biome_at(x: int,z: int) -> int:
 	# The classic profile always follows the original height, ore and tree generation.
-	if not world_biomes or (terrain_generation not in [4,5,6,7,8,9] and absi(x)<32 and absi(z)<32): return 0
+	if not world_biomes or (terrain_generation not in [4,5,6,7,8,9,10] and absi(x)<32 and absi(z)<32): return 0
 	var pos:=Vector2i(x,z)
 	if biome_cache.has(pos): return int(biome_cache[pos])
-	if terrain_generation in [4,5,6,7,8,9]:
+	if terrain_generation in [4,5,6,7,8,9,10]:
 		var current:int=BIOME_V4.dominant(x,z,variant_seed())
 		if biome_cache.size()>16000: biome_cache.clear()
 		biome_cache[pos]=current
@@ -776,7 +789,7 @@ func biome_at(x: int,z: int) -> int:
 	return kind
 
 func biome_name(kind: int) -> String:
-	if terrain_generation in [3,4,5,6,7,8,9]:
+	if terrain_generation in [3,4,5,6,7,8,9,10]:
 		return ["Planície","Floresta densa","Serra rochosa","Deserto","Campo gelado"][clampi(kind,0,4)]
 	return ["Planície","Floresta","Serra","Campo seco","Campo gelado"][clampi(kind,0,4)]
 
@@ -787,7 +800,7 @@ func height_at(x: int,z: int) -> int:
 	var p := Vector2i(x,z)
 	if height_cache.has(p): return int(height_cache[p])
 	var natural := 1+floori(sin(float(x)*.15)*1.8+cos(float(z)*.14)*1.8+sin(float(x+z)*.11)*.8)
-	if terrain_generation in [4,5,6,7,8,9]:
+	if terrain_generation in [4,5,6,7,8,9,10]:
 		natural=BIOME_V4.smooth_height(x,z,variant_seed())
 	elif world_biomes:
 		match biome_at(x,z):
@@ -800,9 +813,9 @@ func height_at(x: int,z: int) -> int:
 	if d<2.7: result=mini(natural,-3)
 	elif d<4.8: result=mini(natural,-1)
 	elif d<6.0: result=maxi(natural,0)
-	if terrain_generation in [3,4,5,6,7,8,9] and biome_water_beds.has(p): result=mini(result,int(biome_water_beds[p]))
+	if terrain_generation in [3,4,5,6,7,8,9,10] and biome_water_beds.has(p): result=mini(result,int(biome_water_beds[p]))
 	if terrain_generation in [6,7,8] and biome_river_banks.has(p):result=mini(result,int(biome_river_banks[p]))
-	if terrain_generation==9:
+	if terrain_generation in [9,10]:
 		var plan:Dictionary=distributed_water.geometry(DISTRIBUTED_WATER.key_for(p))
 		result=mini(mini(result,int(plan["beds"].get(p,99))),int(plan["banks"].get(p,99)))
 	if height_cache.size()>16000: height_cache.clear()
@@ -822,7 +835,9 @@ func natural_tree_site_v3(pos:Vector2i,top:int)->bool:
 	else:
 		if posmod(pos.x,SIZE) not in [3,12] or posmod(pos.y,SIZE) not in [3,12]:return false
 		var roll:=posmod(hash(Vector3i(pos.x,terrain_seed,pos.y)),10000)/10000.0
-		if roll>=BIOME_V4.tree_density(pos.x,pos.y,variant_seed()):return false
+		var density:=BIOME_V4.tree_density(pos.x,pos.y,variant_seed())
+		if terrain_generation==10 and biome_at(pos.x,pos.y)==3:density=maxf(.035,density*.5)
+		if roll>=density:return false
 	if village_wet_at(pos) or BIOME_V4.surface_kind(pos.x,pos.y,top,variant_seed())==SAND:return false
 	return not VILLAGE_GENERATOR.reserves_tree(village_plan(VILLAGE_GENERATOR.sector_region(key)),pos)
 
@@ -830,14 +845,16 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 	var planted := planted_base!=-999
 	if tree_records.has(pos) or (not planted and (suppressed_trees.has(pos) or planted_origins.has(pos))): return
 	var base := planted_base if planted else height_at(pos.x,pos.y)+1
-	if not planted and terrain_generation in [7,8,9] and not natural_tree_site_v3(pos,base-1):return
+	if not planted and terrain_generation in [7,8,9,10] and not natural_tree_site_v3(pos,base-1):return
 	if not planted:
 		for p: Vector3i in changes:
 			if int(changes[p])>AIR and absi(p.x-pos.x)<=3 and absi(p.z-pos.y)<=3 and p.y>=base-1 and p.y<=base+8:
 				suppressed_trees[pos]=true
 				return
+	var species:int=int(planted_species.get(pos,0)) if planted else (TREE_SHAPE.natural_species(pos,biome_at(pos.x,pos.y),variant_seed()) if terrain_generation==10 else 0)
+	var typed:=species>0 or (terrain_generation==10 and not planted)
 	var conifer:=terrain_generation in [3,4,5,6,7,8,9] and not planted and biome_at(pos.x,pos.y)==4
-	var tall := 5+absi(hash(pos))%2 if conifer else 3+absi(hash(pos))%3
+	var tall := TREE_SHAPE.height(pos,species) if typed else (5+absi(hash(pos))%2 if conifer else 3+absi(hash(pos))%3)
 	if not planted:
 		# Natural streaming must never reclaim a later planted life.
 		for y in range(base,base+tall):
@@ -849,34 +866,36 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 	var leaves: Array[Vector3i] = []
 	for y in range(base,base+tall):
 		var p := Vector3i(pos.x,y,pos.y)
-		feature_blocks[p]=WOOD
+		feature_blocks[p]=SPECIES.WOODS[species]
 		trunk_tree_owner[p]=pos
 		leaf_tree_owner.erase(p)
 		if clear_old_air and int(changes.get(p,-1))==AIR: changes.erase(p)
 		trunks.append(p)
-	for dy in range(-3 if conifer else -1,2):
+	for dy in range(-3 if conifer or species==2 else -1,2):
 		for dz in range(-2,3):
 			for dx in range(-2,3):
 				var edge := absi(dx)+absi(dz)+absi(dy)
-				if conifer:
+				if typed:
+					if not TREE_SHAPE.canopy_has(pos,base,species,Vector3i(pos.x+dx,base+tall-1+dy,pos.y+dz)):continue
+				elif conifer:
 					# Four stacked tapered layers; silhouette is recognisable without color.
 					var radius:=0 if dy==1 else 1 if dy>=-1 else 2
 					if absi(dx)+absi(dz)>radius: continue
 				elif edge>3: continue
 				var p := Vector3i(pos.x+dx,base+tall-1+dy,pos.y+dz)
-				if not conifer and edge==3 and absi(hash(p))%5==0: continue
+				if not typed and not conifer and edge==3 and absi(hash(p))%5==0: continue
 				if (not authority_plant or p not in trunks) and ((authority_plant and planted) or not feature_blocks.has(p) or (planted and solid_at(p)==AIR)) and (planted or p.y>height_at(p.x,p.z)):
-					feature_blocks[p]=LEAVES
+					feature_blocks[p]=SPECIES.LEAVES[species]
 					leaf_tree_owner[p]=pos
 					trunk_tree_owner.erase(p)
 					if clear_old_air and int(changes.get(p,-1))==AIR: changes.erase(p)
 					leaves.append(p)
-	tree_records[pos]={"trunks":trunks,"leaves":leaves,"base":base}
+	tree_records[pos]={"trunks":trunks,"leaves":leaves,"base":base,"species":species}
 	if planted:
 		var old:Dictionary=sapling_tree_sites.get(pos,{})
 		if clear_old_air or old.is_empty() or int(old.get("base",-999))!=base or int(old.get("life",0))==0:
 			var life:=mini(2000000000,int(old.get("life",0))+1)
-			sapling_tree_sites[pos]={"base":base,"life":life,"sites":TREE_LOOT.select_sites(pos,base,life,leaves)}
+			sapling_tree_sites[pos]={"base":base,"life":life,"sites":TREE_LOOT.select_sites(pos,base,life,leaves),"species":species}
 	queue_tree_decay(pos)
 
 # A trunk outranks a generated leaf. Canopy cells shared by planted
@@ -884,12 +903,13 @@ func add_tree(pos: Vector2i,planted_base: int=-999,clear_old_air: bool=false,aut
 # A planted canopy outranks a natural leaf, so unloading a natural sector
 # cannot remove a planted wall's shared foliage.
 func add_dense_tree_record(pos:Vector2i,base:int,canopy:Array[Vector3i],fresh:bool)->void:
-	var tall:=3+absi(hash(pos))%3
+	var species:=int(planted_species.get(pos,0))
+	var tall:=TREE_SHAPE.height(pos,species)
 	var trunks:Array[Vector3i]=[]
 	var leaves:Array[Vector3i]=[]
 	for y in range(base,base+tall):
 		var p:=Vector3i(pos.x,y,pos.y)
-		feature_blocks[p]=WOOD
+		feature_blocks[p]=SPECIES.WOODS[species]
 		trunk_tree_owner[p]=pos
 		leaf_tree_owner.erase(p)
 		if fresh and int(changes.get(p,-1))==AIR:changes.erase(p)
@@ -905,15 +925,15 @@ func add_dense_tree_record(pos:Vector2i,base:int,canopy:Array[Vector3i],fresh:bo
 		var previous:Variant=leaf_tree_owner.get(p)
 		if previous!=null and planted_origins.has(previous) and previous!=pos:continue
 		if feature_blocks.has(p) and previous==null:continue
-		feature_blocks[p]=LEAVES
+		feature_blocks[p]=SPECIES.LEAVES[species]
 		leaf_tree_owner[p]=pos
 		if fresh and previous==null and int(changes.get(p,-1))==AIR:changes.erase(p)
 		leaves.append(p)
-	tree_records[pos]={"trunks":trunks,"leaves":leaves,"base":base}
+	tree_records[pos]={"trunks":trunks,"leaves":leaves,"base":base,"species":species}
 	var old:Dictionary=sapling_tree_sites.get(pos,{})
 	if fresh or old.is_empty() or int(old.get("base",-999))!=base or int(old.get("life",0))==0:
 		var life:=mini(2000000000,int(old.get("life",0))+1)
-		sapling_tree_sites[pos]={"base":base,"life":life,"sites":TREE_LOOT.select_sites(pos,base,life,leaves)}
+		sapling_tree_sites[pos]={"base":base,"life":life,"sites":TREE_LOOT.select_sites(pos,base,life,leaves),"species":species}
 	queue_tree_decay(pos)
 
 func make_trees() -> void:
@@ -927,7 +947,7 @@ func make_trees() -> void:
 		else:add_tree(pos,int(planted_origins[pos]))
 
 func is_camp_sector(key: Vector2i) -> bool:
-	if terrain_generation in [4,5,6,7,8,9]: return false # new world has microvillages, not scattered camps
+	if terrain_generation in [4,5,6,7,8,9,10]: return false # new world has microvillages, not scattered camps
 	if not world_biomes or (absi(key.x)<3 and absi(key.y)<3) or absi(hash(key+Vector2i(413,719)))%13!=0: return false
 	if terrain_generation==3:
 		# Do not generate a campground on a lakebed/river or its bank.
@@ -972,15 +992,15 @@ func ensure_dynamic_camp(key: Vector2i) -> void:
 # Profile4 village plans are pure base terrain, never edits/history. The
 # region cache includes absent villages; sector lookups avoid per-voxel planning.
 func village_wet_at(p:Vector2i) -> bool:
-	return biome_water_regions.has(p) or (terrain_generation==9 and distributed_water.region_level(p)>-999) or Vector2(p-POND).length()<7.0
+	return biome_water_regions.has(p) or (terrain_generation in [9,10] and distributed_water.region_level(p)>-999) or Vector2(p-POND).length()<7.0
 
 func village_plan(region:Vector2i) -> Dictionary:
-	if terrain_generation not in [4,5,6,7,8,9]: return {}
+	if terrain_generation not in [4,5,6,7,8,9,10]: return {}
 	if not village_region_cache.has(region):
 		if village_region_cache.size()>=32:
 			village_region_cache.clear()
 			village_sector_cache.clear()
-		village_region_cache[region]=VILLAGE_GENERATOR.plan_region(region,height_at,village_wet_at,biome_at,func(x:int,z:int):return BIOME_V4.stable_climate(x,z,variant_seed()),variant_seed(),terrain_generation in [8,9])
+		village_region_cache[region]=VILLAGE_GENERATOR.plan_region(region,height_at,village_wet_at,biome_at,func(x:int,z:int):return BIOME_V4.stable_climate(x,z,variant_seed()),variant_seed(),terrain_generation in [8,9,10])
 	return village_region_cache[region]
 
 func village_sector_blocks(key:Vector2i) -> Dictionary:
@@ -993,12 +1013,12 @@ func village_sector_blocks(key:Vector2i) -> Dictionary:
 # Generated roof turns are immutable terrain data, not written into the
 # player's edit/orientation dictionary or saved as network metadata.
 func village_roof_turn(p:Vector3i)->int:
-	if terrain_generation in [8,9] and not changes.has(p):
+	if terrain_generation in [8,9,10] and not changes.has(p):
 		return int(village_plan(VILLAGE_GENERATOR.sector_region(sector_at(p))).get("roof_turns",{}).get(p,0))
 	return int(structure_orientation.get(p,0))
 
 func village_kind_at(p:Vector3i,top:int) -> int:
-	if terrain_generation not in [4,5,6,7,8,9] or p.y<top or p.y>top+10: return AIR
+	if terrain_generation not in [4,5,6,7,8,9,10] or p.y<top or p.y>top+10: return AIR
 	# This lookup is independent of which adjacent chunk was streamed first;
 	# generated blocks are never placed into `changes` or saved as edits.
 	return int(village_sector_blocks(sector_at(p)).get(p,AIR))
@@ -1010,13 +1030,13 @@ func ensure_dynamic_tree(key: Vector2i) -> void:
 	if world_biomes:
 		var region:=biome_at(key.x*SIZE+8,key.y*SIZE+8)
 		var positions: Array[Vector2i]=[]
-		if terrain_generation in [4,5,6,7,8,9]:
+		if terrain_generation in [4,5,6,7,8,9,10]:
 			var plan:=village_plan(VILLAGE_GENERATOR.sector_region(key))
 			for dz in [3,12]:
 				for dx in [3,12]:
 					var origin:=Vector2i(key.x*SIZE+dx,key.y*SIZE+dz)
-					var roll:=posmod(hash(Vector3i(origin.x,terrain_seed if terrain_generation in [5,6,7,8,9] else BIOME_V4.SEED,origin.y)),10000)/10000.0
-					if terrain_generation in [7,8,9]:
+					var roll:=posmod(hash(Vector3i(origin.x,terrain_seed if terrain_generation in [5,6,7,8,9,10] else BIOME_V4.SEED,origin.y)),10000)/10000.0
+					if terrain_generation in [7,8,9,10]:
 						if natural_tree_site_v3(origin,height_at(origin.x,origin.y)):positions.append(origin)
 					elif roll<BIOME_V4.tree_density(origin.x,origin.y,variant_seed()) and not village_wet_at(origin) and not VILLAGE_GENERATOR.reserves_tree(plan,origin): positions.append(origin)
 			dynamic_trees[key]=positions
@@ -1055,7 +1075,7 @@ func tree_has_live_trunk(pos: Vector2i) -> bool:
 	if not tree_records.has(pos): return false
 	var record: Dictionary=tree_records[pos]
 	for p: Vector3i in record["trunks"]:
-		if trunk_tree_owner.get(p)==pos and not changes.has(p) and block_at(p)==WOOD: return true
+		if trunk_tree_owner.get(p)==pos and not changes.has(p) and block_at(p) in SPECIES.WOODS: return true
 	return false
 
 func remove_tree_record(pos: Vector2i) -> void:
@@ -1095,6 +1115,8 @@ func tree_canopy_contains(origin:Vector2i,p:Vector3i)->bool:
 	var top:Vector3i=trunks.back()
 	var horizontal:=absi(p.x-origin.x)+absi(p.z-origin.y)
 	var dy:=p.y-top.y
+	var species:=int(tree_records[origin].get("species",0))
+	if species>0 or (terrain_generation==10 and not planted_origins.has(origin)):return TREE_SHAPE.canopy_has(origin,int(tree_records[origin]["base"]),species,p)
 	var conifer:=terrain_generation in [3,4,5,6,7,8,9] and not planted_origins.has(origin) and biome_at(origin.x,origin.y)==4
 	if conifer:
 		var radius:=0 if dy==1 else (1 if dy>=-1 else 2)
@@ -1124,7 +1146,7 @@ func lan_queue_tree_decay_after_edit(cell: Vector3i) -> void:
 			for dz in range(-2,3):
 				var leaf:=top+Vector3i(dx,dy,dz)
 				if not tree_canopy_contains(origin,leaf) or not leaf_tree_owner.has(leaf) or changes.has(leaf) or decay_marked.has(leaf): continue
-				if int(feature_blocks.get(leaf,AIR))!=LEAVES: continue
+				if int(feature_blocks.get(leaf,AIR)) not in SPECIES.LEAVES: continue
 				if tree_has_live_trunk(leaf_tree_owner[leaf]): continue
 				# The last supporting trunk starts this canopy’s own cadence.
 				_queue_decay_cell(origin,leaf)
@@ -1169,7 +1191,7 @@ func lan_next_leaf_decay(dt: float) -> Variant:
 		for key:Vector2i in nearby:ensure_dynamic_tree(key)
 		decay_marked.erase(p)
 		decay_queue.erase(p)
-		if not leaf_tree_owner.has(p) or changes.has(p) or int(feature_blocks.get(p,AIR))!=LEAVES:return null
+		if not leaf_tree_owner.has(p) or changes.has(p) or int(feature_blocks.get(p,AIR)) not in SPECIES.LEAVES:return null
 		if tree_has_live_trunk(leaf_tree_owner[p]) or lan_leaf_supported(p):return null
 		return p
 	return null
@@ -1181,17 +1203,18 @@ func tree_sapling_selection(origin:Vector2i) -> Dictionary:
 	var base:=int(record.get("base",0))
 	var owned:Array[Vector3i]=[]
 	for leaf:Vector3i in record["leaves"]:
-		if leaf_tree_owner.get(leaf)==origin and int(feature_blocks.get(leaf,AIR))==LEAVES: owned.append(leaf)
+		if leaf_tree_owner.get(leaf)==origin and int(feature_blocks.get(leaf,AIR)) in SPECIES.LEAVES: owned.append(leaf)
 	# Include removed natural cells in the ranking. Never reroll unbroken
 	# leaves after edits or a chunk reload.
-	return {"base":base,"life":0,"sites":TREE_LOOT.select_sites(origin,base,0,owned)}
+	return {"base":base,"life":0,"sites":TREE_LOOT.select_sites(origin,base,0,owned),"species":int(record.get("species",0))}
 
 func natural_leaf_loot(p:Vector3i) -> Array[int]:
 	var has_sapling:=false
-	if leaf_tree_owner.has(p) and int(feature_blocks.get(p,AIR))==LEAVES:
+	if leaf_tree_owner.has(p) and int(feature_blocks.get(p,AIR)) in SPECIES.LEAVES:
 		var origin:Vector2i=leaf_tree_owner[p]
 		has_sapling=p in tree_sapling_selection(origin)["sites"]
-	return LAN_SESSION.STORE.natural_leaf_loot(p,has_sapling)
+	var species:=SPECIES.LEAVES.find(int(feature_blocks.get(p,AIR)))
+	return LAN_SESSION.STORE.natural_leaf_loot(p,has_sapling,maxi(0,species))
 
 func remember_tree_sapling_sites(p:Vector3i) -> void:
 	if not leaf_tree_owner.has(p): return
@@ -1318,7 +1341,7 @@ func change_stock(kind: int,delta: int) -> void:
 		ITEM_RABBIT_HIDE: rabbit_hide_count=maxi(0,rabbit_hide_count+delta)
 		ITEM_WOLF_HIDE: wolf_hide_count=maxi(0,wolf_hide_count+delta)
 		_: 
-			if kind in STRUCTURE_ITEMS: structure_counts[kind]=maxi(0,int(structure_counts.get(kind,0))+delta)
+			if kind in STRUCTURE_ITEMS+SPECIES.EXTRA_ITEMS: structure_counts[kind]=maxi(0,int(structure_counts.get(kind,0))+delta)
 
 func resize_bucket_stock(kind: int,count: int) -> void:
 	if kind not in BUCKET_ITEMS: return
@@ -1721,7 +1744,21 @@ func make_tool_mesh(kind: int) -> ArrayMesh:
 	st.generate_normals()
 	return st.commit()
 
+func make_species_sapling_drop(kind:int)->ArrayMesh:
+	var st:=SurfaceTool.new();st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pine:=SPECIES.species_of(kind)==2
+	tool_box(st,Vector3(0,.16,0),Vector3(.05,.32,.05),Color("#a37b46" if pine else "#67452f"))
+	if pine:
+		for row:Array in [[.13,.24],[.22,.18],[.30,.11]]:
+			tool_box(st,Vector3(0,float(row[0]),0),Vector3(float(row[1]),.07,float(row[1])),Color("#3b5d48"))
+	else:
+		for pos:Vector3 in [Vector3(-.08,.18,0),Vector3(.08,.21,0),Vector3(0,.28,.02)]:
+			tool_box(st,pos,Vector3(.13,.11,.13),Color("#a4ad48"))
+	st.generate_normals()
+	return st.commit()
+
 func prepare_dropped_blocks() -> void:
+	for kind:int in SPECIES.EXTRA_SAPLINGS:species_sapling_meshes[kind]=make_species_sapling_drop(kind)
 	arrow_drop_mesh=make_gear_mesh(ITEM_ARROW)
 	shot_mesh.size=Vector3(.04,.04,.32)
 	shot_material.albedo_color=Color("#ddc491")
@@ -1777,7 +1814,7 @@ func prepare_dropped_blocks() -> void:
 		mat.roughness=.85
 	dropped_club_mesh=make_small_drop(ITEM_CLUB)
 	dropped_sword_mesh=make_tool_mesh(ITEM_WOOD_SWORD)
-	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,HAY_BLOCK]:
+	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,HAY_BLOCK]+SPECIES.EXTRA_FULL_BLOCKS:
 		dropped_block_meshes[kind]=make_drop_block_mesh(kind)
 	var atlas:=material.albedo_texture.get_image()
 	for kind: int in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH]:
@@ -1938,6 +1975,10 @@ func configure_item_visual(node: MeshInstance3D,kind: int) -> void:
 		node.mesh=farm_drop_meshes[kind]
 		node.material_override=seed_drop_material
 		if kind==ITEM_WHEAT: node.rotation.z=PI/2.0
+	elif kind in SPECIES.EXTRA_SAPLINGS:
+		node.mesh=species_sapling_meshes[kind]
+		node.material_override=seed_drop_material
+		node.rotation.z=PI/2.0
 	elif kind==ITEM_SAPLING:
 		node.mesh=sprout_mesh
 		node.material_override=sprout_material
@@ -1985,7 +2026,7 @@ func configure_item_visual(node: MeshInstance3D,kind: int) -> void:
 		node.material_override=null if kind==WINDOW_DOOR else material
 		var extent:=node.mesh.get_aabb().size
 		node.scale=Vector3.ONE*minf(.35,.60/maxf(extent.x,maxf(extent.y,extent.z)))
-		if kind in [DOOR,WINDOW_DOOR,WOOD_LADDER]: node.rotation.x=PI/2.0
+		if kind in DOOR_ITEMS+[WOOD_LADDER]: node.rotation.x=PI/2.0
 	elif kind in NEW_TOOLS:
 		node.mesh=dropped_tool_meshes.get(kind,dropped_sword_mesh)
 		node.material_override=dropped_tool_material
@@ -2084,15 +2125,15 @@ func _perf_render_lan_ground_drops() -> void:
 func generated_tree_cell(p:Vector3i)->bool:
 	if changes.has(p):return false
 	var kind:=block_at(p)
-	return (kind==WOOD and trunk_tree_owner.has(p)) or (kind==LEAVES and leaf_tree_owner.has(p))
+	return (kind in SPECIES.WOODS and trunk_tree_owner.has(p)) or (kind in SPECIES.LEAVES and leaf_tree_owner.has(p))
 
-func dense_trunk_cells(p:Vector3i)->Array[Vector3i]:
+func dense_trunk_cells(p:Vector3i,species:int=-1)->Array[Vector3i]:
 	var cells:Array[Vector3i]=[]
-	var tall:=3+absi(hash(Vector2i(p.x,p.z)))%3
+	var tall:=TREE_SHAPE.height(Vector2i(p.x,p.z),int(sapling_species.get(p,0)) if species<0 else species)
 	for y in range(tall):cells.append(p+Vector3i.UP*y)
 	return cells
 
-func tree_space_clear(p: Vector3i) -> bool:
+func tree_space_clear(p: Vector3i,species:int=-1) -> bool:
 	lan_prepare_tree_space(p)
 	if p.x<MIN_X+2 or p.x>=MAX_X-2 or p.z<MIN_Z+2 or p.z>=MAX_Z-2 or p.y<=MIN_Y or p.y>=MAX_Y-6 or solid_at(p+Vector3i.DOWN) not in [GRASS,DIRT] or block_at(p)!=AIR:return false
 	# At sapling height an adjacent wall is forbidden, but adjacent saplings
@@ -2100,9 +2141,9 @@ func tree_space_clear(p: Vector3i) -> bool:
 	for side:Vector3i in [Vector3i.LEFT,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.BACK]:
 		var cell:=p+side
 		if block_at(cell) not in [AIR,WATER] and not generated_tree_cell(cell):return false
-	for cell:Vector3i in dense_trunk_cells(p):
+	for cell:Vector3i in dense_trunk_cells(p,species):
 		if crop_growth.has(cell) or (plantings.has(cell) and cell!=p) or custom_water_sources.has(cell) or water_target.has(cell):return false
-		if block_at(cell)!=AIR and not (block_at(cell)==LEAVES and generated_tree_cell(cell)):return false
+		if block_at(cell)!=AIR and not (block_at(cell) in SPECIES.LEAVES and generated_tree_cell(cell)):return false
 	return true
 
 func tree_origin_available(p:Vector3i)->bool:
@@ -2116,24 +2157,28 @@ func tree_origin_available(p:Vector3i)->bool:
 		if leaf_tree_owner.get(cell)==origin and generated_tree_cell(cell):return false
 	return true
 
-func plant_sapling(p: Vector3i) -> bool:
-	if sapling_count<=0 or crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p):
+func plant_sapling(p: Vector3i,kind:int=ITEM_SAPLING) -> bool:
+	var species:=SPECIES.SAPLINGS.find(kind)
+	if species<0 or stock(kind)<=0 or crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p,species):
 		hit_text="A muda precisa de terra/grama, tronco livre e sem parede ao lado."
 		return false
 	cover_grass_tuft(p)
 	plantings[p]=25.0
-	sapling_count-=1
+	if species>0:sapling_species[p]=species
+	change_stock(kind,-1)
 	hit_text="Muda plantada!"
 	return true
 
 func break_sapling(p: Vector3i) -> bool:
 	if not plantings.has(p): return false
-	if inventory_room(ITEM_SAPLING)<1:return false
+	var kind:=sapling_kind(p)
+	if inventory_room(kind)<1:return false
 	plantings.erase(p)
+	sapling_species.erase(p)
 	if sapling_nodes.has(p):
 		sapling_nodes[p].queue_free()
 		sapling_nodes.erase(p)
-	sapling_count+=1
+	change_stock(kind,1)
 	hit_text="Coletou muda!"
 	hud_update()
 	return true
@@ -2143,6 +2188,11 @@ func ensure_sapling_node(p:Vector3i) -> void:
 		var node:=MeshInstance3D.new()
 		node.mesh=sprout_mesh
 		node.material_override=sprout_material
+		var species:=int(sapling_species.get(p,0))
+		if species>0:
+			var mat:=sprout_material.duplicate() as StandardMaterial3D
+			mat.albedo_color=Color("#f3c15c") if species==1 else Color("#5892a1")
+			node.material_override=mat
 		node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(node)
 		node.position=Vector3(p)+Vector3(.5,.22,.5)
@@ -2166,18 +2216,27 @@ func lan_render_saplings() -> void:
 	for p: Vector3i in plantings:
 		if chunks.has(sector_at(p)): ensure_sapling_node(p)
 
+func sapling_kind(p:Vector3i)->int:
+	return SPECIES.SAPLINGS[int(sapling_species.get(p,0))]
+
 func lan_has_sapling(p:Vector3i) -> bool:
 	return plantings.has(p)
 
 func lan_sapling_rows() -> Array:
 	var plants:Array=[]
-	for p:Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
+	for p:Vector3i in plantings:
+		var row:Array=[p.x,p.y,p.z,plantings[p]]
+		if sapling_species.has(p):row.append(sapling_species[p])
+		plants.append(row)
 	var planted:Array=[]
 	# Preserve installation order to reproduce ownership when old, fully
 	# harvested planted trees overlapped a later life.
 	for pos:Vector2i in planted_origins:
 		var row:Array=[pos.x,planted_origins[pos],pos.y]
 		if planted_canopies.has(pos):row.append(TREE_LOOT.encode_canopy(planted_canopies[pos]))
+		if planted_species.has(pos):
+			if row.size()==3:row.append([])
+			row.append(planted_species[pos])
 		planted.append(row)
 	return [plants,planted]
 
@@ -2186,18 +2245,18 @@ func lan_prepare_tree_space(p:Vector3i) -> void:
 		for dz in [-2,2]:
 			ensure_dynamic_tree(sector_at(p+Vector3i(dx,0,dz)))
 
-func lan_tree_growth_cells(p:Vector3i) -> Array[Vector3i]:
+func lan_tree_growth_cells(p:Vector3i,species:int=-1) -> Array[Vector3i]:
 	var pos:=Vector2i(p.x,p.z)
-	var tall:=3+absi(hash(pos))%3
+	if species<0:species=int(sapling_species.get(p,0))
+	var tall:=TREE_SHAPE.height(pos,species)
 	var cells:Array[Vector3i]=[]
 	for y in range(p.y,p.y+tall): cells.append(Vector3i(p.x,y,p.z))
-	for dy in range(-1,2):
+	for dy in range(-3 if species==2 else -1,2):
 		for dz in range(-2,3):
 			for dx in range(-2,3):
 				var edge:=absi(dx)+absi(dz)+absi(dy)
-				if edge>3: continue
 				var leaf:=p+Vector3i(dx,tall-1+dy,dz)
-				if edge==3 and absi(hash(leaf))%5==0: continue
+				if not TREE_SHAPE.canopy_has(pos,p.y,species,leaf):continue
 				if leaf not in cells: cells.append(leaf)
 	return cells
 
@@ -2208,7 +2267,7 @@ func dense_canopy_rows(p:Vector3i)->Array:
 	for cell:Vector3i in lan_tree_growth_cells(p):
 		if cell in trunk or crop_growth.has(cell) or plantings.has(cell) or custom_water_sources.has(cell) or water_target.has(cell):continue
 		var kind:=block_at(cell)
-		if kind==LEAVES and generated_tree_cell(cell):accepted.append(cell)
+		if kind in SPECIES.LEAVES and generated_tree_cell(cell):accepted.append(cell)
 		elif kind==AIR:
 			# Do not resurrect a harvested leaf or stem belonging to another
 			# tree merely because a new neighbouring canopy overlaps it.
@@ -2217,31 +2276,33 @@ func dense_canopy_rows(p:Vector3i)->Array:
 			accepted.append(cell)
 	return TREE_LOOT.encode_canopy(accepted)
 
-func dense_tree_growth_cells(p:Vector3i,rows:Array)->Array[Vector3i]:
-	var cells:=dense_trunk_cells(p)
+func dense_tree_growth_cells(p:Vector3i,rows:Array,species:int=-1)->Array[Vector3i]:
+	var cells:=dense_trunk_cells(p,species)
 	cells.append_array(TREE_LOOT.decode_canopy(rows))
 	return cells
 
 func lan_tree_space_free(p:Vector3i)->bool:
 	return tree_space_clear(p)
 
-func lan_can_plant_sapling(p:Vector3i)->bool:
-	if crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p):return false
+func lan_can_plant_sapling(p:Vector3i,species:int=0)->bool:
+	if crop_growth.has(p) or not tree_origin_available(p) or not tree_space_clear(p,species):return false
 	var origin:=Vector2i(p.x,p.z)
 	if not planted_origins.has(origin) and planted_origins.size()+plantings.size()>=LAN_SESSION.STORE.MAX_PLANTED_TREES:return false
 	return true
 
-func lan_install_planted_tree(p:Vector3i,clear_old_air:bool,shape:Variant=null) -> void:
+func lan_install_planted_tree(p:Vector3i,clear_old_air:bool,shape:Variant=null,species:int=0) -> void:
 	lan_prepare_tree_space(p)
 	var origin:=Vector2i(p.x,p.z)
 	if tree_records.has(origin): remove_tree_record(origin)
 	planted_origins.erase(origin)
 	planted_origins[origin]=p.y
-	var cells:=lan_tree_growth_cells(p)
+	planted_species.erase(origin)
+	if species>0:planted_species[origin]=species
+	var cells:=lan_tree_growth_cells(p,species)
 	if shape is Array:
 		planted_canopies[origin]=TREE_LOOT.decode_canopy(shape)
 		add_dense_tree_record(origin,p.y,planted_canopies[origin],clear_old_air)
-		cells=dense_tree_growth_cells(p,shape)
+		cells=dense_tree_growth_cells(p,shape,species)
 	else:
 		planted_canopies.erase(origin)
 		add_tree(origin,p.y,clear_old_air,true)
@@ -2260,33 +2321,43 @@ func lan_install_planted_tree(p:Vector3i,clear_old_air:bool,shape:Variant=null) 
 
 func lan_apply_planted_rows(rows:Array,plants:Array) -> void:
 	for row in rows:
-		lan_install_planted_tree(Vector3i(int(row[0]),int(row[1]),int(row[2])),false,row[3] if row.size()==4 else null)
+		lan_install_planted_tree(Vector3i(int(row[0]),int(row[1]),int(row[2])),false,row[3] if row.size()>=4 else null,int(row[4]) if row.size()==5 else 0)
 	plantings.clear()
+	sapling_species.clear()
 	for row in plants:
-		plantings[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=float(row[3])
+		var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+		plantings[cell]=float(row[3])
+		if row.size()==5:sapling_species[cell]=int(row[4])
 	lan_render_saplings()
 
-func lan_apply_sapling_state(p:Vector3i,remaining:float,shape:Variant=null) -> void:
+func lan_apply_sapling_state(p:Vector3i,remaining:float,shape:Variant=null,species:int=-1) -> void:
+	if species<0:species=int(sapling_species.get(p,0))
 	if remaining<0.0:
+		var accepted:Variant=shape if shape is Array else dense_canopy_rows(p)
 		plantings.erase(p)
+		sapling_species.erase(p)
 		if sapling_nodes.has(p):
 			sapling_nodes[p].queue_free()
 			sapling_nodes.erase(p)
 		if remaining==-2.0:
-			lan_install_planted_tree(p,true,shape if shape is Array else dense_canopy_rows(p))
+			lan_install_planted_tree(p,true,accepted,species)
 			hit_text="Uma árvore cresceu!"
 	else:
 		cover_grass_tuft(p)
 		plantings[p]=clampf(remaining,0.0,25.0)
+		if species>0:sapling_species[p]=species
+		else:sapling_species.erase(p)
 	lan_render_saplings()
 
 func drop_detached_sapling(p:Vector3i)->void:
 	if not plantings.has(p):return
+	var kind:=sapling_kind(p)
 	plantings.erase(p)
+	sapling_species.erase(p)
 	if sapling_nodes.has(p):
 		sapling_nodes[p].queue_free()
 		sapling_nodes.erase(p)
-	drop_mined(p,ITEM_SAPLING)
+	drop_mined(p,kind)
 
 func advance_plantings(dt: float) -> void:
 	for p: Vector3i in plantings.keys():
@@ -2631,7 +2702,7 @@ func in_water(pos: Vector3) -> bool:
 # Remote underground generation: preserve the original spawn region and every saved edit.
 func deep_cavern(p: Vector3i,top: int) -> bool:
 	if terrain_generation==0: return false
-	if terrain_generation in [2,3,4,5,6,7,8,9]:
+	if terrain_generation in [2,3,4,5,6,7,8,9,10]:
 		if p.y<CAVERN_GENERATOR.MIN_AIR_Y or p.y>CAVERN_GENERATOR.MAX_AIR_Y or p.y>top-4 or (absi(p.x)<32 and absi(p.z)<32): return false
 		var key:=Vector3i(p.x,top,p.z)
 		if not cavern_mask_cache.has(key):
@@ -2656,7 +2727,7 @@ func underground_kind(p: Vector3i,top: int) -> int:
 	if (absi(p.x)<32 and absi(p.z)<32) or p.y>-3: return STONE
 	if deep_cavern(p,top): return AIR
 	var seam:=Vector3i(floori(float(p.x)*.5),floori(float(p.y)*.5),floori(float(p.z)*.5))
-	var mineral:=absi(hash(seam) if terrain_generation not in [5,6,7,8,9] else hash(seam+Vector3i(posmod(terrain_seed,100003),posmod(terrain_seed>>8,100003),posmod(terrain_seed>>16,100003))))%100
+	var mineral:=absi(hash(seam) if terrain_generation not in [5,6,7,8,9,10] else hash(seam+Vector3i(posmod(terrain_seed,100003),posmod(terrain_seed>>8,100003),posmod(terrain_seed>>16,100003))))%100
 	var coal_limit:=3
 	var iron_limit:=5
 	if world_biomes:
@@ -2682,15 +2753,15 @@ func solid_at(p: Vector3i) -> int:
 	if p.y==MIN_Y:
 		return BEDROCK
 	var top := height_at(p.x,p.z)
-	if terrain_generation in [4,5,6,7,8,9]:
+	if terrain_generation in [4,5,6,7,8,9,10]:
 		var structure:=village_kind_at(p,top)
 		if structure!=AIR: return structure
 	if p.y>top:
 		return AIR
-	if terrain_generation in [4,5,6,7,8,9] and p.y>=top-2:
-		if biome_water_beds.has(Vector2i(p.x,p.z)) or (terrain_generation==9 and distributed_water.bed(Vector2i(p.x,p.z))<99): return DIRT
+	if terrain_generation in [4,5,6,7,8,9,10] and p.y>=top-2:
+		if biome_water_beds.has(Vector2i(p.x,p.z)) or (terrain_generation in [9,10] and distributed_water.bed(Vector2i(p.x,p.z))<99): return DIRT
 		var material_kind:int=BIOME_V4.surface_kind(p.x,p.z,top,variant_seed())
-		if terrain_generation in [7,8,9] and p.y==top and material_kind==STONE and natural_tree_site_v3(Vector2i(p.x,p.z),top):return DIRT
+		if terrain_generation in [7,8,9,10] and p.y==top and material_kind==STONE and natural_tree_site_v3(Vector2i(p.x,p.z),top):return DIRT
 		if material_kind in [SAND,STONE]: return material_kind
 	if terrain_generation==3 and p.y>=top-2:
 		var region:=biome_at(p.x,p.z)
@@ -2707,7 +2778,7 @@ func block_at(p: Vector3i) -> int:
 	var solid := solid_at(p)
 	if solid==AIR:
 		if int(changes.get(p,AIR))==RABBIT_RUG:return RABBIT_RUG
-		if flooded.has(p) or (terrain_generation==9 and distributed_baseline_water(p)):return WATER
+		if flooded.has(p) or (terrain_generation in [9,10] and distributed_baseline_water(p)):return WATER
 	return solid
 
 func surface_height(p: Vector3i) -> float:
@@ -2719,11 +2790,11 @@ func surface_height(p: Vector3i) -> float:
 
 # Geometry predicate remains true when the cell was drained by a bucket.
 func natural_water_source_cell(p: Vector3i) -> bool:
-	if terrain_generation==9 and distributed_water.natural_source(p):return true
+	if terrain_generation in [9,10] and distributed_water.natural_source(p):return true
 	if terrain_generation in [6,7,8] and biome_water_levels.has(Vector2i(p.x,p.z)):
 		return p.y==int(biome_water_levels[Vector2i(p.x,p.z)]) and height_at(p.x,p.z)<p.y
 	if p.y!=0 or height_at(p.x,p.z)>=0: return false
-	return Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 or (terrain_generation in [3,4,5,6,7,8,9] and biome_water_beds.has(Vector2i(p.x,p.z)))
+	return Vector2(p.x-POND.x,p.z-POND.y).length()<4.8 or (terrain_generation in [3,4,5,6,7,8,9,10] and biome_water_beds.has(Vector2i(p.x,p.z)))
 
 func is_natural_water_source(p: Vector3i) -> bool:
 	return natural_water_source_cell(p) and not removed_water_sources.has(p)
@@ -2731,8 +2802,8 @@ func is_natural_water_source(p: Vector3i) -> bool:
 func water_region(p: Vector3i) -> bool:
 	if p.y<=MIN_Y or p.y>MAX_Y: return false
 	if p.y<=0 and maxi(absi(p.x-POND.x),absi(p.z-POND.y))<=WATER_RANGE: return true
-	if terrain_generation==9 and p.y<=distributed_water.region_level(Vector2i(p.x,p.z)):return true
-	if terrain_generation in [3,4,5,6,7,8,9] and biome_water_regions.has(Vector2i(p.x,p.z)):
+	if terrain_generation in [9,10] and p.y<=distributed_water.region_level(Vector2i(p.x,p.z)):return true
+	if terrain_generation in [3,4,5,6,7,8,9,10] and biome_water_regions.has(Vector2i(p.x,p.z)):
 		if p.y<=(int(biome_water_regions[Vector2i(p.x,p.z)]) if terrain_generation in [6,7,8] else 0):return true
 	return p.y<=int(custom_water_columns.get(Vector2i(p.x,p.z),MIN_Y))
 
@@ -2781,7 +2852,7 @@ func bucket_water_edit(p: Vector3i,collect: bool) -> bool:
 		if not bucket_available_source(p) or (not lan_mode and not water_at_overlay(p)): return false
 		if custom_water_sources.has(p): custom_water_sources.erase(p)
 		elif is_natural_water_source(p):
-			if terrain_generation==9 and removed_water_sources.size()>=DISTRIBUTED_WATER.REMOVED_LIMIT:return false
+			if terrain_generation in [9,10] and removed_water_sources.size()>=DISTRIBUTED_WATER.REMOVED_LIMIT:return false
 			removed_water_sources[p]=true
 		elif renewable_water_sources.has(p): return true # original renewable-water rule
 		else: return false
@@ -2972,7 +3043,7 @@ func distributed_inactive_cost(p:Vector3i)->int:
 	return best if best<=FLOW_REACH else -1
 
 func refresh_distributed_water()->void:
-	if terrain_generation!=9:return
+	if terrain_generation not in [9,10]:return
 	var next:=_distributed_keys()
 	if next==distributed_active:return
 	var old:=flooded_by_sector.duplicate()
@@ -2984,7 +3055,7 @@ func refresh_distributed_water()->void:
 		if sector_distance_from(key,stream_center)<=STREAM_RADIUS and old.get(key,{})!=flooded_by_sector.get(key,{}):build_water_sector(key)
 
 func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
-	if terrain_generation==9:distributed_active=_distributed_keys()
+	if terrain_generation in [9,10]:distributed_active=_distributed_keys()
 	prepare_water_columns()
 	var next_water: Dictionary = {}
 	var levels: Dictionary = {}
@@ -3004,7 +3075,7 @@ func recompute_water(dirty: Dictionary, instant: bool=false) -> void:
 				next_water[p]=true
 				levels[p]=0
 				queue.append(p)
-	if terrain_generation==9:
+	if terrain_generation in [9,10]:
 		for region:Vector2i in distributed_active:
 			var plan:Dictionary=distributed_water.geometry(region)
 			for column:Vector2i in plan["levels"]:
@@ -3159,6 +3230,7 @@ func sector_body(key: Vector2i) -> StaticBody3D:
 	return body
 
 func voxel_texture_kind(kind: int,n: Vector3i) -> int:
+	if kind in SPECIES.EXTRA_FULL_BLOCKS:return SPECIES.tile(kind,n.y!=0)
 	match kind:
 		FARMLAND:return DIRT
 		SAND: return 13
@@ -3537,20 +3609,21 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 	var faces:=0
 	if kind in [WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN]:return append_window_frame(st,p,kind,turn,world_neighbors)
 	if kind in DOOR_PARTS:
+		var panel_tile:=SPECIES.door_tile(kind)
 		var base:=p-Vector3i.UP if kind in TORCH_RULES.DOOR_TOPS else p
 		var hinge:=door_pair_hinge(base,turn) if world_neighbors else 0
 		var opened:=kind in TORCH_RULES.DOOR_OPEN_PARTS
 		var bottom:=kind in TORCH_RULES.DOOR_BASES
 		if hinge==0:
 			var angle:=posmod(turn+1,4) if opened else turn
-			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),8,angle)
+			faces+=structure_box(st,p,Vector3(.02,0,.035),Vector3(.98,1,.135),panel_tile,angle)
 			if bottom: faces+=structure_box(st,p,Vector3(.78,.68,.135),Vector3(.92,.8,.22),4,angle)
 		elif not opened:
 			# Paired leaves meet exactly at the center edge. Keep the old
 			# 2% clearance at the outside hinges; no overlapping front faces.
 			var panel_min_x:=.02 if hinge<0 else 0.0
 			var panel_max_x:=1.0 if hinge<0 else .98
-			faces+=structure_box(st,p,Vector3(panel_min_x,0,.035),Vector3(panel_max_x,1,.135),8,turn)
+			faces+=structure_box(st,p,Vector3(panel_min_x,0,.035),Vector3(panel_max_x,1,.135),panel_tile,turn)
 			if bottom:
 				var knob_x:=.78 if hinge<0 else .08
 				faces+=structure_box(st,p,Vector3(knob_x,.68,.135),Vector3(knob_x+.14,.8,.22),4,turn)
@@ -3558,7 +3631,7 @@ func append_structure_mesh(st: SurfaceTool,p: Vector3i,kind: int,turn: int,world
 			# The outside edge is fixed and each leaf points into the same
 			# room (+Z in local door coordinates). No geometry at the seam.
 			var panel_x:=.035 if hinge<0 else .865
-			faces+=structure_box(st,p,Vector3(panel_x,0,.035),Vector3(panel_x+.10,1,.995),8,turn)
+			faces+=structure_box(st,p,Vector3(panel_x,0,.035),Vector3(panel_x+.10,1,.995),panel_tile,turn)
 			if bottom:
 				var knob_x:=.135 if hinge<0 else .78
 				faces+=structure_box(st,p,Vector3(knob_x,.68,.78),Vector3(knob_x+.085,.8,.92),4,turn)
@@ -3691,7 +3764,7 @@ func append_sector_rows(key: Vector2i, st: SurfaceTool, glass: SurfaceTool, torc
 					var texture_kind:=voxel_texture_kind(kind,n)
 					var ore_tint:=Color.WHITE
 					if world_biomes and kind in [GRASS,LEAVES] and n.y>=0:
-						ore_tint=BIOME_V4.contrast_tint(p.x,p.z,variant_seed()) if terrain_generation in [4,5,6,7,8,9] else biome_tint(biome_at(p.x,p.z))
+						ore_tint=BIOME_V4.contrast_tint(p.x,p.z,variant_seed()) if terrain_generation in [4,5,6,7,8,9,10] else biome_tint(biome_at(p.x,p.z))
 					st.set_color(Color(variation,variation,variation,1.0)*ore_tint)
 					st.set_normal(normal)
 					var uv: Array[Vector2] = [Vector2(0,1),Vector2(1,1),Vector2(1,0),Vector2(0,0)]
@@ -4061,7 +4134,7 @@ func protect_local_stream_motion(dt:float)->bool:
 func refresh_stream(center: Vector2i) -> void:
 	if terrain_generation==0 or center==stream_center: return
 	stream_center=center
-	if terrain_generation==9:refresh_distributed_water()
+	if terrain_generation in [9,10]:refresh_distributed_water()
 	stream_queue.clear()
 	for key: Vector2i in chunks.keys():
 		if maxi(absi(key.x-center.x),absi(key.y-center.y))>STREAM_RADIUS:
@@ -4494,7 +4567,7 @@ func bed_direction(turn: int) -> Vector3i:
 	return [Vector3i.BACK,Vector3i.RIGHT,Vector3i.FORWARD,Vector3i.LEFT][posmod(turn,4)]
 
 func bed_floor_ok(p: Vector3i) -> bool:
-	return block_at(p) in [GRASS,DIRT,STONE,BEDROCK,WOOD,PLANKS,COAL_ORE,IRON_ORE,HAY_BLOCK]
+	return block_at(p) in [GRASS,DIRT,STONE,BEDROCK,WOOD,PLANKS,COAL_ORE,IRON_ORE,HAY_BLOCK]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS
 
 func bed_base_for(p: Vector3i) -> Vector3i:
 	var kind:=block_at(p)
@@ -4649,13 +4722,17 @@ func make_falling_tree_part(parent: Node3D,cells: Array[Vector3i],kind: int,pivo
 	box.size=Vector3.ONE*.99
 	var instances:=MultiMesh.new()
 	instances.transform_format=MultiMesh.TRANSFORM_3D
-	instances.mesh=box
+	var typed:=kind in SPECIES.EXTRA_FULL_BLOCKS and dropped_block_meshes.has(kind)
+	instances.mesh=dropped_block_meshes[kind] if typed else box
 	instances.instance_count=cells.size()
+	# Dropped block mesh is .32m; retain full-scale falling tree with its real
+	# species atlas, not the legacy oak-only standalone material dictionary.
+	var scale_basis:=Basis.IDENTITY.scaled(Vector3.ONE*(.99/.32)) if typed else Basis.IDENTITY
 	for i in range(cells.size()):
-		instances.set_instance_transform(i,Transform3D(Basis.IDENTITY,Vector3(cells[i])+Vector3.ONE*.5-pivot))
+		instances.set_instance_transform(i,Transform3D(scale_basis,Vector3(cells[i])+Vector3.ONE*.5-pivot))
 	var node:=MultiMeshInstance3D.new()
 	node.multimesh=instances
-	node.material_override=dropped_block_materials[kind]
+	node.material_override=material if typed else dropped_block_materials.get(kind,material)
 	node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(node)
 
@@ -4667,7 +4744,7 @@ func player_dig_block(p: Vector3i) -> int:
 	if LAN_SESSION.hard_rock(kind):
 		var tool:=selected_material()
 		return dig_block(p,true,LAN_SESSION.mining_yields(kind,tool if tool_remaining(tool)>0 else 0))
-	if kind!=WOOD or changes.has(p) or not trunk_tree_owner.has(p):
+	if kind not in SPECIES.WOODS or changes.has(p) or not trunk_tree_owner.has(p):
 		return dig_block(p,true)
 	var owner: Vector2i=trunk_tree_owner[p]
 	var record: Dictionary=tree_records.get(owner,{})
@@ -4676,10 +4753,10 @@ func player_dig_block(p: Vector3i) -> int:
 	var stems: Array[Vector3i]=[]
 	var leaves: Array[Vector3i]=[]
 	for pos: Vector3i in trunks:
-		if not changes.has(pos) and trunk_tree_owner.get(pos)==owner and solid_at(pos)==WOOD:
+		if not changes.has(pos) and trunk_tree_owner.get(pos)==owner and solid_at(pos)==kind:
 			stems.append(pos)
 	for pos: Vector3i in record.get("leaves",[]):
-		if not changes.has(pos) and leaf_tree_owner.get(pos)==owner and solid_at(pos)==LEAVES and not lan_leaf_supported(pos,owner):
+		if not changes.has(pos) and leaf_tree_owner.get(pos)==owner and solid_at(pos) in SPECIES.LEAVES and not lan_leaf_supported(pos,owner):
 			leaves.append(pos)
 	if stems.size()<2: return dig_block(p,true)
 	var pivot:=Vector3(p)+Vector3(.5,0.0,.5)
@@ -4687,8 +4764,8 @@ func player_dig_block(p: Vector3i) -> int:
 		var falling:=Node3D.new()
 		add_child(falling)
 		falling.position=pivot
-		make_falling_tree_part(falling,stems,WOOD,pivot)
-		make_falling_tree_part(falling,leaves,LEAVES,pivot)
+		make_falling_tree_part(falling,stems,kind,pivot)
+		make_falling_tree_part(falling,leaves,SPECIES.LEAVES[SPECIES.WOODS.find(kind)],pivot)
 		var away:=pivot-player.position if is_instance_valid(player) else Vector3.RIGHT
 		away.y=0.0
 		if away.length_squared()<.01: away=Vector3.RIGHT
@@ -4709,13 +4786,13 @@ func player_dig_block(p: Vector3i) -> int:
 		lan_queue_tree_decay_after_edit(pos)
 		detach_solo_torches(pos)
 		detach_solo_rug(pos+Vector3i.UP)
-		drop_mined(pos,WOOD)
+		drop_mined(pos,kind)
 	for pos: Vector3i in leaves: maybe_drop_apple(pos)
 	if wet: recompute_water(dirty)
 	for key: Vector2i in dirty:
 		if chunks.has(key): build_sector(key)
 	hit_text="Árvore derrubada!"
-	return WOOD
+	return kind
 
 func advance_falling_trees(dt: float) -> void:
 	for i in range(falling_trees.size()-1,-1,-1):
@@ -4734,7 +4811,7 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 	if kind in [AIR,BEDROCK,WATER]:
 		return AIR
 	if kind in STRUCTURE_BLOCKS: return dig_structure(p,kind,to_ground)
-	var natural_leaf:=kind==LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR))==LEAVES
+	var natural_leaf:=kind in SPECIES.LEAVES and not changes.has(p) and int(feature_blocks.get(p,AIR)) in SPECIES.LEAVES
 	changes[p]=AIR
 	detach_solo_torches(p)
 	detach_solo_rug(p+Vector3i.UP)
@@ -4743,9 +4820,9 @@ func dig_block(p: Vector3i,to_ground: bool=false,yield_material: bool=true) -> i
 	if natural_leaf: maybe_drop_apple(p)
 	grass_after_edit(p)
 	rebuild_around(p)
-	if kind==WOOD and trunk_tree_owner.has(p):lan_queue_tree_decay_after_edit(p)
+	if kind in SPECIES.WOODS and trunk_tree_owner.has(p):lan_queue_tree_decay_after_edit(p)
 	# Without shears, manual leaf removal only rolls natural apples/saplings.
-	if yield_material and kind in [DIRT,STONE,GRASS,FARMLAND,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,HAY_BLOCK]:
+	if yield_material and kind in [DIRT,STONE,GRASS,FARMLAND,WORKBENCH,COAL_ORE,IRON_ORE,SAND,HAY_BLOCK]+SPECIES.WOODS+SPECIES.PLANKS:
 		var material:=DIRT if kind in [GRASS,FARMLAND] else kind
 		if to_ground or inventory_room(material)<1: drop_mined(p,material)
 		else: change_stock(material,1)
@@ -4778,7 +4855,7 @@ func stock(kind: int) -> int:
 		ITEM_IRON_INGOT: return iron_ingot_count
 		ITEM_ARROW: return arrow_count
 	if kind in NEW_TOOLS: return tool_durability.get(kind,[]).size()
-	if kind in STRUCTURE_ITEMS: return int(structure_counts.get(kind,0))
+	if kind in STRUCTURE_ITEMS+SPECIES.EXTRA_ITEMS: return int(structure_counts.get(kind,0))
 	if kind==ITEM_CHARCOAL: return charcoal_count
 	return 0
 
@@ -4809,7 +4886,7 @@ func detach_solo_rug(cell:Vector3i)->void:
 	dig_structure(cell,RABBIT_RUG,true)
 
 func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]+SPECIES.EXTRA_PLACEABLE or stock(kind)<=0 or block_at(p) not in [AIR,WATER]:
 		return false
 	if p.x<MIN_X or p.x>=MAX_X or p.z<MIN_Z or p.z>=MAX_Z or p.y<=MIN_Y or p.y>MAX_Y:
 		return false
@@ -4880,7 +4957,7 @@ func place_block(p: Vector3i, kind: int, mount: int=4) -> bool:
 		COAL_ORE: coal_ore_count-=1
 		IRON_ORE: iron_ore_count-=1
 		_: 
-			if kind in STRUCTURE_ITEMS: change_stock(kind,-1)
+			if kind in STRUCTURE_ITEMS+SPECIES.EXTRA_FULL_BLOCKS: change_stock(kind,-1)
 	if kind in DOOR_ITEMS: rebuild_door_neighborhood(p)
 	else: rebuild_around(p)
 	if kind==CHEST:
@@ -5098,6 +5175,43 @@ func ladder_near_position(pos: Vector3) -> bool:
 		if block_at(p)==WOOD_LADDER and pos.distance_to(Vector3(p)+Vector3(.5,-.1,.5))<1.2: return true
 	return false
 
+func _paint_species_texture(atlas:Image,noise:FastNoiseLite)->void:
+	# Distinguish species by both luminance and non-colour grain geometry:
+	# ipê deeper irregular vertical grooves / broad leaves / narrow seams;
+	# pine pale knot rings / needle cross-lines / spaced board joins.
+	for sp:int in [1,2]:
+		var pine:=sp==2
+		var first:=15+(sp-1)*4
+		for y in range(32):
+			for x in range(32):
+				var grain:=.91+noise.get_noise_2d(x*.85,y*.14)*.15
+				if (x+floori(2.0*sin(float(y)*.32)))%(7 if pine else 4)==0:grain*=.66
+				var bark:=Color("#ad8855" if pine else "#634334")*Color(grain,grain,grain,1)
+				atlas.set_pixel(first*32+x,y,bark)
+				var rings:=sin(Vector2(float(x)-15.5,float(y)-15.5).length()*(1.4 if pine else .85)+noise.get_noise_2d(x*.3,y*.3)*.45)
+				var end_color:=Color("#e0bb7c" if pine else "#926343")
+				atlas.set_pixel((first+1)*32+x,y,end_color.darkened(.26 if rings>.45 else .04))
+				var foliage:=Color("#345344" if pine else "#9aab55")
+				var detail:=noise.get_noise_2d(x*1.2,y*1.2)
+				if pine:
+					if posmod(x+y,6)==0 or posmod(x-y,9)==0:foliage=foliage.lightened(.25)
+					elif detail<-.15:foliage=foliage.darkened(.22)
+				else:
+					if detail>.18:foliage=foliage.lightened(.22)
+					elif detail<-.22:foliage=foliage.darkened(.24)
+					if posmod(x+floori(y*.45),8)==0:foliage=foliage.darkened(.14)
+				atlas.set_pixel((first+2)*32+x,y,foliage)
+				var plank:=Color("#e0c18b" if pine else "#8b5239")
+				var stripe:=.93+noise.get_noise_2d(x*.15,y*2.2)*.13
+				if pine:
+					var knot:=Vector2(float(x)-11,float(y)-13).length()
+					if absf(knot-3.8)<.65 or absf(knot-6.6)<.6:stripe*=.68
+					if y in [15,16]:stripe*=.62
+				else:
+					if y in [7,15,23]:stripe*=.55
+					elif y%4==0:stripe*=.89
+				atlas.set_pixel((first+3)*32+x,y,plank*Color(stripe,stripe,stripe,1))
+
 func make_texture() -> ImageTexture:
 	var atlas := Image.create(ATLAS_WIDTH,32,false,Image.FORMAT_RGB8)
 	var tiles: Array[Image] = []
@@ -5210,6 +5324,7 @@ func make_texture() -> ImageTexture:
 			var weave:=.90+(fleck-.5)*.14+organic.get_noise_2d(a*1.7,b*1.7)*.10
 			if (a+b)%4==0:weave-=.035
 			atlas.set_pixel((BED_PELT_TILE-1)*32+x,y,Color(weave,weave,weave,1.0))
+	_paint_species_texture(atlas,organic)
 	return ImageTexture.create_from_image(atlas)
 
 func make_glass_texture() -> ImageTexture:
@@ -5253,7 +5368,7 @@ func dry_spawn_column(x: int,z: int) -> Vector3:
 		var floor_kind:=block_at(floor_cell)
 		if floor_kind in [AIR,WATER]: continue
 		# Thin doors, ladders, beds, gates and other partial structures are not safe floors.
-		if floor_kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,FURNACE,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK] and block_at(floor_cell+Vector3i.UP)==AIR and block_at(floor_cell+Vector3i.UP*2)==AIR:
+		if floor_kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,LEAVES,PLANKS,WORKBENCH,FURNACE,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]+SPECIES.EXTRA_FULL_BLOCKS and block_at(floor_cell+Vector3i.UP)==AIR and block_at(floor_cell+Vector3i.UP*2)==AIR:
 			var point:=Vector3(x+.5,y+1.05,z+.5)
 			if position_is_clear(point): return point
 		break
@@ -5324,7 +5439,7 @@ func suffocation_solid_point(pos: Vector3) -> bool:
 	var cell:=Vector3i(floori(pos.x),floori(pos.y),floori(pos.z))
 	var kind:=solid_at(cell)
 	if kind==FARMLAND:return pos.y-float(cell.y)<FARMLAND_HEIGHT
-	if kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]: return true
+	if kind in [GRASS,DIRT,STONE,BEDROCK,WOOD,PLANKS,WORKBENCH,COAL_ORE,IRON_ORE,SAND,GLASS,HAY_BLOCK]+SPECIES.EXTRA_WOODS+SPECIES.EXTRA_PLANKS: return true
 	if kind not in [FURNACE,WOOD_SLAB,WOOD_STAIRS,WOOD_ROOF]: return false
 	var local:=pos-Vector3(cell)
 	if kind==FURNACE: return local.x>.025 and local.x<.975 and local.z>.025 and local.z<.975
@@ -5451,7 +5566,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",8)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.106"
+	title.text="Reino Goblin 0.1.107"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5621,7 +5736,7 @@ func lan_rules_changed(pvp_enabled:bool,may_mine:bool)->void:
 
 func update_menu_subtitle()->void:
 	if not is_instance_valid(menu_subtitle):return
-	var fallback:="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7,8,9] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
+	var fallback:="SEMENTE "+str(terrain_seed) if terrain_generation in [5,6,7,8,9,10] else ("MUNDO LAN" if lan_mode else "MUNDO SALVO")
 	# Guest sees only the normal seed/label, never a locally named host map.
 	var path: String=active_save_path() if not lan_mode else (str(lan.world_path) if is_instance_valid(lan) and lan.hosting else "")
 	var title:=WORLD_NAMES.read_name(path)
@@ -5676,14 +5791,14 @@ func world_title_field(box:Container,placeholder:String)->LineEdit:
 func world_choice_path(data:Dictionary,hosting:bool)->String:
 	var profile:=int(data.get("profile",0))
 	var seed:=int(data.get("seed",0))
-	if profile in [5,6,7,8,9]:return SEEDS.path_for(seed,hosting,profile)
+	if profile in [5,6,7,8,9,10]:return SEEDS.path_for(seed,hosting,profile)
 	if hosting:return [LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else ""
 	return {1:SAVE_PATH,-1:BIOMES_SAVE_PATH,2:CAVERN_V2_SAVE_PATH}.get(profile,"")
 
 func world_choice_default_label(data:Dictionary,hosting:bool)->String:
 	var profile:=int(data.get("profile",0))
 	var seed:=int(data.get("seed",0))
-	if profile in [5,6,7,8,9]:
+	if profile in [5,6,7,8,9,10]:
 		if seed==0:return "Criar novo mundo (biomas + cavernas)"
 		if profile==5:return "Antigo · semente "+str(seed)
 		if profile==6:return ("Continuar · semente "+str(seed)+" (terreno anterior)") if hosting else ("Anterior · semente "+str(seed))
@@ -5698,7 +5813,7 @@ func world_choice_label(data:Dictionary,hosting:bool,fallback:String="")->String
 	var profile:=int(data["profile"])
 	var seed:=int(data["seed"])
 	var legacy:=fallback.trim_prefix("Antigo · ")
-	return title+" · semente "+str(seed)+" (v"+str(profile-4)+")" if profile in [5,6,7,8,9] else title+" · "+legacy
+	return title+" · semente "+str(seed)+" (v"+str(profile-4)+")" if profile in [5,6,7,8,9,10] else title+" · "+legacy
 
 func refresh_world_title_selection(hosting:bool)->void:
 	var choices:=lan_world_choice if hosting else world_list
@@ -5821,6 +5936,7 @@ func show_world_menu()->void:
 	world_seed_input.text=""
 	world_new_title.text=""
 	world_status.text=""
+	for seed:int in SEEDS.existing(false,10):append_world_choice(world_list,"Mundo · semente "+str(seed),10,seed)
 	for seed:int in SEEDS.existing(false,9):append_world_choice(world_list,"Mundo · semente "+str(seed),9,seed)
 	for seed:int in SEEDS.existing(false,8):append_world_choice(world_list,"Mundo · semente "+str(seed),8,seed)
 	for seed:int in SEEDS.existing(false,7):append_world_choice(world_list,"Anterior · semente "+str(seed),7,seed)
@@ -5845,11 +5961,11 @@ func continue_selected_world()->void:
 	if world_list.selected<0:return
 	var data:Dictionary=world_list.get_item_metadata(world_list.selected)
 	var profile:=int(data["profile"])
-	if profile in [5,6,7,8,9]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
+	if profile in [5,6,7,8,9,10]:world_status.text=open_seeded_world(int(data["seed"]),true,profile)
 	else:world_status.text=world_command(PackedStringArray(["/mundo","biomas" if profile==-1 else ("cavernas" if profile==2 else "classico")]))
 
 func open_seeded_world(seed:int,continuing:bool,profile:int=SEEDS.NEW_PROFILE,new_world_title:String="")->String:
-	if profile not in [5,6,7,8,9]:return "Perfil de terreno inválido."
+	if profile not in [5,6,7,8,9,10]:return "Perfil de terreno inválido."
 	if not SEEDS.valid(seed):return "Digite uma semente de 1 a 2147483647 ou use Sortear."
 	if terrain_generation==profile and terrain_seed==seed:return "Você já está neste mundo."
 	var found:=SEEDS.exists(SEEDS.path_for(seed,false,profile))
@@ -5882,7 +5998,7 @@ func update_in_progress()->bool:
 	return is_instance_valid(updater) and str(updater.get_state().get("phase","")) in ["checking","downloading","verified","installing"]
 
 func current_solo_boot_args()->PackedStringArray:
-	if terrain_generation in [5,6,7,8,9]:return PackedStringArray([SEEDS.solo_arg(terrain_generation),str(terrain_seed)])
+	if terrain_generation in [5,6,7,8,9,10]:return PackedStringArray([SEEDS.solo_arg(terrain_generation),str(terrain_seed)])
 	if terrain_generation==2:return PackedStringArray(["--cavernas-v2"])
 	if world_biomes:return PackedStringArray(["--biomas"])
 	return PackedStringArray(["--classico"])
@@ -6034,7 +6150,7 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 	for host: Dictionary in hosts:
 		var address: String=host["address"]
 		var profile:=int(host.get("terrain_generation",1))
-		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios","Mundo unificado · rios e vegetação","Mundo unificado · vilas com telhados","Mundo unificado · lagos e rios distantes"][clampi(profile,1,9)-1]
+		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios","Mundo unificado · rios e vegetação","Mundo unificado · vilas com telhados","Mundo unificado · lagos e rios distantes","Mundo unificado · espécies de árvores"][clampi(profile,1,10)-1]
 		var host_name:=LAN_SESSION.STORE.clean_name(str(host.get("host_name","")))
 		lan_host_list.add_item("Reino Goblin · %s · %s · %s · %d/%d · PvP %s" % [host_name if not host_name.is_empty() else "Anfitrião",address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
@@ -6046,6 +6162,7 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 func refresh_lan_world_choices()->void:
 	lan_world_choice.clear()
 	append_world_choice(lan_world_choice,"Criar novo mundo (biomas + cavernas)",SEEDS.NEW_PROFILE,0)
+	for seed:int in SEEDS.existing(true,10):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),10,seed)
 	for seed:int in SEEDS.existing(true,9):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),9,seed)
 	for seed:int in SEEDS.existing(true,8):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed),8,seed)
 	for seed:int in SEEDS.existing(true,7):append_world_choice(lan_world_choice,"Continuar · semente "+str(seed)+" (terreno anterior)",7,seed)
@@ -6062,7 +6179,7 @@ func refresh_lan_pvp_choice()->void:
 	var info:Dictionary=lan_world_choice.get_item_metadata(lan_world_choice.selected)
 	var profile:=int(info["profile"])
 	var seed:=int(info["seed"])
-	var path: String=SEEDS.path_for(seed,true,profile) if profile in [5,6,7,8,9] and seed>0 else ([LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else "")
+	var path: String=SEEDS.path_for(seed,true,profile) if profile in [5,6,7,8,9,10] and seed>0 else ([LAN_SESSION.HOST_SAVE,LAN_SESSION.HOST_CAVERN_SAVE,LAN_SESSION.HOST_BIOMES_SAVE,LAN_SESSION.HOST_VILLAGES_SAVE][profile-1] if profile in [1,2,3,4] else "")
 	var recovered:=LAN_SESSION.STORE.load_recovery(path,false,profile,seed) if not path.is_empty() else {}
 	lan_pvp_option.button_pressed=bool(recovered.get("data",{}).get("pvp",false))
 
@@ -6074,7 +6191,7 @@ func start_lan_from_menu() -> void:
 	var seed:=int(data["seed"])
 	var args:=PackedStringArray(["/lan"])
 	var new_name:Variant=null
-	if profile in [5,6,7,8,9]:
+	if profile in [5,6,7,8,9,10]:
 		if seed==0:
 			new_name=lan_new_world_title.text
 			var raw:=lan_seed_input.text.strip_edges()
@@ -6108,6 +6225,8 @@ func join_discovered_lan() -> void:
 	join_lan_from_menu(str(lan_host_list.get_item_metadata(lan_host_list.selected)))
 
 func item_name(kind: int) -> String:
+	var wood_name:=SPECIES.wood_name(kind)
+	if not wood_name.is_empty():return wood_name
 	if kind in TORCH_RULES.WINDOW_DOOR_PARTS:return "Porta com janela aberta" if kind in TORCH_RULES.DOOR_OPEN_PARTS else "Porta de madeira com janela"
 	if kind==ITEM_IRON_PICK:return "Picareta de ferro"
 	if kind==ITEM_WOOD_BOWL:return "Gamela de madeira"
@@ -6151,7 +6270,7 @@ func item_name(kind: int) -> String:
 	return ["—","Grama","Terra","Pedra","Base resistente","Madeira","Folhas","Água","Maçã","Muda","Tábuas","Gravetos","Balde vazio","Balde de água","Porrete","Bancada","Espada de madeira","Picareta de madeira","Picareta de pedra","Machado de madeira","Machado de pedra","Pá de madeira","Pá de pedra","Espada de pedra","Porta de madeira","Porta aberta","Cerca de madeira","Portão de madeira","Portão aberto","Escada de mão","Baú","Fornalha","Tocha","Porta de madeira","Porta aberta","Degraus de madeira","Carvão vegetal"][kind]
 
 func inventory_kinds() -> Array:
-	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]
+	return [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]+SPECIES.EXTRA_ITEMS
 
 # Counts remain authoritative; split them into actual 64-unit stacks for
 # capacity and view. Durable items each occupy one slot.
@@ -7859,7 +7978,17 @@ func _recipe_book_output(entry:Array)->int:
 	var result:=LAN_SESSION.craft_preview(entry[1])
 	return result.y if result.x==int(entry[0]) else 0
 
+func _resolved_recipe_entry(entry:Array)->Array:
+	var result:int=entry[0]
+	if result in SPECIES.PLANKS or result in SPECIES.DOORS:return entry
+	var stocks:Dictionary={}
+	for kind:int in SPECIES.PLANKS+SPECIES.LEAVES:stocks[kind]=stock(kind)
+	var pattern:=SPECIES.resolve_group(entry[1],SPECIES.PLANKS,stocks)
+	pattern=SPECIES.resolve_group(pattern,SPECIES.LEAVES,stocks)
+	return [result,pattern]
+
 func _recipe_book_status(entry: Array) -> Dictionary:
+	entry=_resolved_recipe_entry(entry)
 	var kind:int=entry[0]
 	var amount:=_recipe_book_output(entry)
 	var needs:=recipe_ingredients(entry[1])
@@ -7976,7 +8105,7 @@ func _recipe_book_max_input(event: InputEvent) -> bool:
 func _craft_book_max(index: int) -> void:
 	if not inventory_open or not craft_at_bench or active_storage_kind!=AIR or index<=0 or index>recipe_patterns.size(): return
 	if lan_mode and (not is_instance_valid(lan) or not lan.ready_for_play or lan.craft_pending): return
-	var entry:Array=recipe_patterns[index-1]
+	var entry:Array=_resolved_recipe_entry(recipe_patterns[index-1])
 	var status:=_recipe_book_status(entry)
 	if not bool(status["ready"]):
 		recipe_book_detail_index=index
@@ -8031,7 +8160,7 @@ func _recipe_preview_active() -> bool:
 func _select_book_recipe(index: int) -> void:
 	if index<=0 or index>recipe_patterns.size() or not inventory_open: return
 	if lan_mode and (not is_instance_valid(lan) or not lan.ready_for_play or lan.craft_pending): return
-	var entry:Array=recipe_patterns[index-1]
+	var entry:Array=_resolved_recipe_entry(recipe_patterns[index-1])
 	if entry[1].size()!=craft_cells.size(): return
 	var status:=_recipe_book_status(entry)
 	# The book is a separate column: leave it open while showing the
@@ -8548,6 +8677,7 @@ func quick_recipe_catalog(bench: bool) -> Array:
 			[ITEM_VEGETABLE_STEW,[ITEM_CARROT,ITEM_POTATO,ITEM_WOOD_BOWL,0]]
 		]
 		basic.append([ITEM_BUCKET,[PLANKS,PLANKS,PLANKS,0]])
+		for raw:int in SPECIES.EXTRA_WOODS:basic.append([SPECIES.PLANKS[SPECIES.species_of(raw)],[raw,0,0,0]])
 		return basic
 	var options: Array=[
 		[ITEM_WOOD_HOE,[PLANKS,PLANKS,0,0,ITEM_STICK,0,0,ITEM_STICK,0]],
@@ -8580,6 +8710,10 @@ func quick_recipe_catalog(bench: bool) -> Array:
 		[WOOD_LADDER,[ITEM_STICK,0,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,ITEM_STICK,0,ITEM_STICK]],
 		[WOOD_STAIRS,[PLANKS,0,0,PLANKS,PLANKS,0,PLANKS,PLANKS,PLANKS]]
 	])
+	for raw:int in SPECIES.EXTRA_WOODS:
+		var plank:int=SPECIES.PLANKS[SPECIES.species_of(raw)]
+		options.append([plank,[raw,0,0,0,0,0,0,0,0]])
+		options.append([SPECIES.door_for_species(SPECIES.species_of(raw)),[plank,plank,0,plank,plank,0,plank,plank,0]])
 	options.append([ITEM_IRON_PICK,[ITEM_IRON_INGOT,ITEM_IRON_INGOT,ITEM_IRON_INGOT,0,ITEM_STICK,0,0,ITEM_STICK,0]])
 	for material_kind: int in [PLANKS,STONE]:
 		var stone:=material_kind==STONE
@@ -8621,7 +8755,7 @@ func refresh_recipe_picker() -> void:
 
 func _pick_recipe(index: int) -> void:
 	if index<=0 or index>recipe_patterns.size(): return
-	var entry: Array=recipe_patterns[index-1]
+	var entry: Array=_resolved_recipe_entry(recipe_patterns[index-1])
 	recipe_picker.select(0)
 	if not inventory_open or entry[1].size()!=craft_cells.size(): return
 	if lan_mode and (not is_instance_valid(lan) or bool(lan.get("craft_pending"))): return
@@ -9336,7 +9470,7 @@ func nearest_camp(pos: Vector3) -> Vector3i:
 	return closest
 
 func mission_status() -> String:
-	if not world_biomes or lan_mode or terrain_generation in [5,6,7,8,9]: return "Missões disponíveis no mundo separado com biomas (/mundo biomas)."
+	if not world_biomes or lan_mode or terrain_generation in [5,6,7,8,9,10]: return "Missões disponíveis no mundo separado com biomas (/mundo biomas)."
 	if mission_index>=BIOME_MISSIONS.size(): return "Você concluiu as três missões de acampamento!"
 	var quest: Dictionary=BIOME_MISSIONS[mission_index]
 	var text: String="%d/%d — %s. Entregue %d %s (%d/%d no inventário), recompensa %d %s." % [mission_index+1,BIOME_MISSIONS.size(),quest["title"],quest["amount"],item_name(int(quest["need"])),mini(stock(int(quest["need"])),int(quest["amount"])),quest["amount"],quest["reward_amount"],item_name(int(quest["reward"]))]
@@ -9347,7 +9481,7 @@ func mission_status() -> String:
 	return text+" Use /missao entregar perto da bancada do local."
 
 func mission_command(parts: PackedStringArray) -> String:
-	if not world_biomes or lan_mode or terrain_generation in [5,6,7,8,9] or parts.size()==1: return mission_status()
+	if not world_biomes or lan_mode or terrain_generation in [5,6,7,8,9,10] or parts.size()==1: return mission_status()
 	if parts.size()!=2 or parts[1].to_lower()!="entregar": return "Use /missao ou /missao entregar."
 	if mission_index>=BIOME_MISSIONS.size(): return mission_status()
 	var camp:=nearest_camp(player.position)
@@ -9374,7 +9508,7 @@ func world_command(parts:PackedStringArray)->String:
 	var choice:=parts[1].to_lower()
 	var want_biomes:=choice=="biomas"
 	var want_cavernas:=choice=="cavernas"
-	if terrain_generation not in [5,6,7,8,9] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
+	if terrain_generation not in [5,6,7,8,9,10] and want_biomes==world_biomes and want_cavernas==(terrain_generation==2):return "Você já está neste mundo."
 	# Legacy commands remain for existing save compatibility; no new separate worlds.
 	var target:=BIOMES_SAVE_PATH if want_biomes else (CAVERN_V2_SAVE_PATH if want_cavernas else SAVE_PATH)
 	if not SEEDS.exists(target):return "Não há um mundo antigo salvo nessa modalidade."
@@ -9469,15 +9603,15 @@ func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 		call_deferred("leave_lan_session",true)
 		return ""
 	if lan_mode and (not lan_disconnected or action!="join"):return "Use /lan sair antes de abrir outra sessão."
-	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-legacy","join"] or parts.size()<3 or parts.size()>(5 if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-legacy"] else 4):return help
+	if action not in ["host","host-cavernas","host-biomas","host-vilas","host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy","join"] or parts.size()<3 or parts.size()>(5 if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy"] else 4):return help
 	if not LAN_SESSION.private_address(parts[2]):return "Digite um IPv4 privado válido."
 	var hosting:=action!="join"
 	if hosting and parts[2] not in LAN_SESSION.local_addresses() and parts[2]!="127.0.0.1":return help
 	var args:=PackedStringArray(["--lan-"+action,parts[2]])
-	if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-legacy"]:
+	if action in ["host-seed","host-seed-v2","host-seed-v3","host-seed-v4","host-seed-v5","host-seed-v6","host-seed-legacy"]:
 		var seed:=SEEDS.parse(parts[3]) if parts.size()>=4 else 0
 		if not SEEDS.valid(seed):return "Semente inválida."
-		var profile:=5 if action=="host-seed-legacy" else (6 if action=="host-seed-v2" else (7 if action=="host-seed-v3" else (8 if action=="host-seed-v4" else (9 if action=="host-seed-v5" else SEEDS.existing_profile(seed,true)))))
+		var profile:=5 if action=="host-seed-legacy" else (6 if action=="host-seed-v2" else (7 if action=="host-seed-v3" else (8 if action=="host-seed-v4" else (9 if action=="host-seed-v5" else (10 if action=="host-seed-v6" else SEEDS.existing_profile(seed,true))))))
 		args[0]=SEEDS.host_arg(profile)
 		if not bool(LAN_SESSION.STORE.load_recovery(SEEDS.path_for(seed,true,profile),false,profile,seed).get("ok",false)):return "Save LAN inválido; os arquivos foram preservados."
 		args.append(str(seed))
@@ -9492,8 +9626,8 @@ func lan_command(parts:PackedStringArray,new_world_title:Variant=null)->String:
 	if not lan_mode:
 		if not save_lab():return "Não foi possível salvar o mundo solo."
 		get_tree().root.set_meta(RETURN_SOLO_META,current_solo_boot_args())
-	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5"]:
-		var name_profile:=9 if args[0]=="--lan-host-seed-v5" else (8 if args[0]=="--lan-host-seed-v4" else (7 if args[0]=="--lan-host-seed-v3" else (6 if args[0]=="--lan-host-seed-v2" else 5)))
+	if hosting and new_world_title is String and args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]:
+		var name_profile:=10 if args[0]=="--lan-host-seed-v6" else (9 if args[0]=="--lan-host-seed-v5" else (8 if args[0]=="--lan-host-seed-v4" else (7 if args[0]=="--lan-host-seed-v3" else (6 if args[0]=="--lan-host-seed-v2" else 5))))
 		var name_path:=SEEDS.path_for(SEEDS.parse(args[2]),true,name_profile)
 		if not SEEDS.exists(name_path) and not WORLD_NAMES.write_name(name_path,new_world_title):return "Não foi possível guardar o nome; nenhum mapa foi renomeado."
 	return switch_scene_args(args)
@@ -10070,11 +10204,17 @@ func _perf_save_lab() -> bool:
 		var pos: Vector3=apple_drops[id]
 		fruits.append([id,pos.x,pos.y,pos.z,drop_kinds.get(id,ITEM_APPLE),drop_lifetime.get(id,300.0),drop_amount(id),drop_batches.get(id,[]),drop_club_durability.get(id,0),drop_pickup_delay.get(id,0.0)])
 	var plants:Array=[]
-	for p: Vector3i in plantings: plants.append([p.x,p.y,p.z,plantings[p]])
+	for p:Vector3i in plantings:
+		var row:Array=[p.x,p.y,p.z,plantings[p]]
+		if sapling_species.has(p):row.append(sapling_species[p])
+		plants.append(row)
 	var planted:Array=[]
 	for pos:Vector2i in planted_origins:
 		var row:Array=[pos.x,planted_origins[pos],pos.y]
 		if planted_canopies.has(pos):row.append(TREE_LOOT.encode_canopy(planted_canopies[pos]))
+		if planted_species.has(pos):
+			if row.size()==3:row.append([])
+			row.append(planted_species[pos])
 		planted.append(row)
 	var water_sources: Array=[]
 	for p: Vector3i in custom_water_sources: water_sources.append([p.x,p.y,p.z])
@@ -10101,8 +10241,8 @@ func _perf_save_lab() -> bool:
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
 		payload["mission_index"]=mission_index
-	if terrain_generation in [2,5,6,7,8,9]: payload["terrain_generation"]=terrain_generation
-	if terrain_generation in [5,6,7,8,9]:
+	if terrain_generation in [2,5,6,7,8,9,10]: payload["terrain_generation"]=terrain_generation
+	if terrain_generation in [5,6,7,8,9,10]:
 		payload["terrain_seed"]=terrain_seed
 		payload["world_profile"]=SEEDS.world_tag(terrain_generation)
 	var saved:=SOLO_STORE.write_atomic(active_save_path(),payload,world_biomes,terrain_generation,variant_seed())
@@ -10126,7 +10266,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if is_instance_valid(mob_manager):mob_manager.load_family(pending_rabbit_rows)
 	if recovery.get("source","")!=active_save_path(): solo_save_notice="Mundo recuperado de uma cópia de segurança."
 	if world_biomes:
-		if data.get("world_profile","")!=(SEEDS.world_tag(terrain_generation) if terrain_generation in [5,6,7,8,9] else "biomes-v1"):
+		if data.get("world_profile","")!=(SEEDS.world_tag(terrain_generation) if terrain_generation in [5,6,7,8,9,10] else "biomes-v1"):
 			biome_save_compatible=false
 			return
 		mission_index=clampi(int(data.get("mission_index",0)),0,BIOME_MISSIONS.size())
@@ -10169,7 +10309,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not row is Array or row.size()!=4: continue
 			var p := Vector3i(int(row[0]),int(row[1]),int(row[2]))
 			var kind := int(row[3])
-			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,RABBIT_RUG,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]:
+			if p.x>=MIN_X and p.x<MAX_X and p.z>=MIN_Z and p.z<MAX_Z and p.y>MIN_Y and p.y<=MAX_Y and kind in [AIR,GRASS,DIRT,FARMLAND,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,DOOR_OPEN,RABBIT_RUG,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,CHEST,FURNACE,TORCH,DOOR_TOP,DOOR_TOP_OPEN,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_HEAD,BED_LEATHER,BED_LEATHER_HEAD,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]+SPECIES.EXTRA_BLOCKS:
 				changes[p]=kind
 				if kind==TORCH: torch_cells[p]=true
 	charcoal_count=maxi(0,int(data.get("charcoal_count",0)))
@@ -10220,7 +10360,7 @@ func load_lab(force_headless: bool=false) -> void:
 	if saved_structures is Dictionary:
 		for key in saved_structures:
 			var kind:=int(key)
-			if kind in STRUCTURE_ITEMS: structure_counts[kind]=maxi(0,int(saved_structures[key]))
+			if kind in STRUCTURE_ITEMS+SPECIES.EXTRA_ITEMS: structure_counts[kind]=maxi(0,int(saved_structures[key]))
 	for row in data.get("water_sources",[]):
 		if row is Array and row.size()==3:
 			var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
@@ -10228,7 +10368,7 @@ func load_lab(force_headless: bool=false) -> void:
 	for row in data.get("removed_water_sources",[]):
 		if row is Array and row.size()==3:
 			var p:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
-			if (natural_water_source_cell(p) if terrain_generation in [6,7,8,9] else (p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8)):removed_water_sources[p]=true
+			if (natural_water_source_cell(p) if terrain_generation in [6,7,8,9,10] else (p.y==0 and Vector2(p.x-POND.x,p.z-POND.y).length()<4.8)):removed_water_sources[p]=true
 	var excluded: Variant = data.get("suppressed_trees",[])
 	if excluded is Array:
 		for row in excluded:
@@ -10277,7 +10417,7 @@ func load_lab(force_headless: bool=false) -> void:
 		for i in range(6):
 			if not TORCH_RULES.whole(saved_slots[i],0,TORCH_RULES.MAX_ITEM_KIND): continue
 			var kind:=int(saved_slots[i])
-			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
+			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]+SPECIES.EXTRA_ITEMS: slot_items[i]=kind
 	backpack_slots=data.get("backpack_slots",[]).duplicate(true) if data.get("backpack_slots",[]) is Array else []
 	if data.get("hotbar_amounts",[]) is Array and data.get("hotbar_amounts",[]).size()==6:
 		slot_amounts.assign(data["hotbar_amounts"])
@@ -10286,15 +10426,18 @@ func load_lab(force_headless: bool=false) -> void:
 	var plants: Variant=data.get("plantings",[])
 	if plants is Array:
 		for row in plants:
-			if row is Array and row.size()==4:
-				plantings[Vector3i(int(row[0]),int(row[1]),int(row[2]))]=maxf(0,float(row[3]))
+			if row is Array and row.size() in [4,5]:
+				var cell:=Vector3i(int(row[0]),int(row[1]),int(row[2]))
+				plantings[cell]=maxf(0,float(row[3]))
+				if row.size()==5:sapling_species[cell]=int(row[4])
 	var planted: Variant=data.get("planted",[])
 	if planted is Array:
 		for row in planted:
-			if row is Array and row.size() in [3,4]:
+			if row is Array and row.size() in [3,4,5]:
 				var origin:=Vector2i(int(row[0]),int(row[2]))
 				planted_origins[origin]=int(row[1])
-				if row.size()==4:planted_canopies[origin]=TREE_LOOT.decode_canopy(row[3])
+				if row.size()>=4:planted_canopies[origin]=TREE_LOOT.decode_canopy(row[3])
+				if row.size()==5:planted_species[origin]=int(row[4])
 	var fruits: Variant=data.get("apples",[])
 	if fruits is Array:
 		for row in fruits:
@@ -10303,7 +10446,7 @@ func load_lab(force_headless: bool=false) -> void:
 				var pos:=Vector3(float(row[1]),float(row[2]),float(row[3]))
 				if id>0 and pos.is_finite():
 					apple_drops[id]=pos
-					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE] else ITEM_APPLE
+					drop_kinds[id]=int(row[4]) if row.size()>=5 and int(row[4]) in [GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,BED_LEATHER,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]+SPECIES.EXTRA_ITEMS else ITEM_APPLE
 					drop_lifetime[id]=clampf(float(row[5]),0.0,300.0) if row.size()>=6 else 300.0
 					if row.size()>=10 and float(row[9])>0.0: drop_pickup_delay[id]=clampf(float(row[9]),0.0,2.0)
 					drop_amounts[id]=maxi(1,int(row[6])) if row.size()>=7 else 1
@@ -10332,11 +10475,11 @@ func _ready() -> void:
 	session_boot_args=lan_args.duplicate()
 	if "--perf-log" in lan_args or get_tree().root.has_meta("reino_perf_enabled"):
 		if performance_logger.start():get_tree().root.set_meta("reino_perf_enabled",true)
-	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-join"]
+	lan_mode=lan_args.size()>=2 and lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6","--lan-join"]
 	var pending_guest: bool=lan_mode and lan_args[0]=="--lan-join"
-	var seeded_host:=lan_mode and lan_args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5"]
-	var seeded_solo:=not lan_mode and ("--world-seed" in lan_args or "--world-seed-v2" in lan_args or "--world-seed-v3" in lan_args or "--world-seed-v4" in lan_args or "--world-seed-v5" in lan_args)
-	var seed_profile:=9 if "--world-seed-v5" in lan_args or "--lan-host-seed-v5" in lan_args else (8 if "--world-seed-v4" in lan_args or "--lan-host-seed-v4" in lan_args else (7 if "--world-seed-v3" in lan_args or "--lan-host-seed-v3" in lan_args else (6 if "--world-seed-v2" in lan_args or "--lan-host-seed-v2" in lan_args else 5)))
+	var seeded_host:=lan_mode and lan_args[0] in ["--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]
+	var seeded_solo:=not lan_mode and ("--world-seed" in lan_args or "--world-seed-v2" in lan_args or "--world-seed-v3" in lan_args or "--world-seed-v4" in lan_args or "--world-seed-v5" in lan_args or "--world-seed-v6" in lan_args)
+	var seed_profile:=10 if "--world-seed-v6" in lan_args or "--lan-host-seed-v6" in lan_args else (9 if "--world-seed-v5" in lan_args or "--lan-host-seed-v5" in lan_args else (8 if "--world-seed-v4" in lan_args or "--lan-host-seed-v4" in lan_args else (7 if "--world-seed-v3" in lan_args or "--lan-host-seed-v3" in lan_args else (6 if "--world-seed-v2" in lan_args or "--lan-host-seed-v2" in lan_args else 5))))
 	terrain_generation=0 if pending_guest else (seed_profile if seeded_host or seeded_solo else (4 if lan_mode and lan_args[0]=="--lan-host-vilas" else (3 if lan_mode and lan_args[0]=="--lan-host-biomas" else (2 if (lan_mode and lan_args[0]=="--lan-host-cavernas") or (not lan_mode and "--cavernas-v2" in lan_args) else 1))))
 	terrain_seed=0
 	if seeded_host or seeded_solo:
@@ -10349,6 +10492,7 @@ func _ready() -> void:
 	elif lan_args.is_empty() and not OS.has_feature("editor") and DisplayServer.get_name()!="headless":
 		var saved_seeds:=SEEDS.existing(false,SEEDS.NEW_PROFILE)
 		var profile:=SEEDS.NEW_PROFILE
+		if saved_seeds.is_empty() and not SEEDS.existing(false,9).is_empty():saved_seeds=SEEDS.existing(false,9);profile=9
 		if saved_seeds.is_empty() and not SEEDS.existing(false,8).is_empty():saved_seeds=SEEDS.existing(false,8);profile=8
 		if saved_seeds.is_empty() and not SEEDS.existing(false,7).is_empty():saved_seeds=SEEDS.existing(false,7);profile=7
 		if saved_seeds.is_empty() and not SEEDS.existing(false,6).is_empty():saved_seeds=SEEDS.existing(false,6);profile=6
@@ -10359,9 +10503,9 @@ func _ready() -> void:
 			terrain_seed=saved_seeds[0] if not saved_seeds.is_empty() else SEEDS.random_unused(false,profile)
 			if not SEEDS.valid(terrain_seed):get_tree().quit(2);return
 	get_tree().auto_accept_quit=false
-	world_biomes=terrain_generation in [3,4,5,6,7,8,9] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
+	world_biomes=terrain_generation in [3,4,5,6,7,8,9,10] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.106"
+	get_window().title = "Reino Goblin 0.1.107"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -10549,9 +10693,9 @@ void fragment() {
 		add_child(lan)
 		var lan_name: String=load_player_name()
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
-		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5"]
-		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7,8,9] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
-		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6,7,8,9] else 0)
+		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3","--lan-host-seed-v4","--lan-host-seed-v5","--lan-host-seed-v6"]
+		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7,8,9,10] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
+		var started:bool=lan.call("start",self,hosting,lan_args[1],"pvp" in lan_args.slice(2),host_path,LAN_SESSION.DEVICE_SAVE,lan_name,terrain_generation if hosting else 1,terrain_seed if hosting and terrain_generation in [5,6,7,8,9,10] else 0)
 		if not started and not hosting: lan.call("_mark_guest_disconnected",str(lan.get("status")).trim_prefix("LAN: "))
 		if started and hosting:
 			update_menu_subtitle()
@@ -10672,7 +10816,7 @@ func goblin_spawn_safety() -> Dictionary:
 			built[column].append(p.y)
 	# Optional future profile 4 emits villages from a pure per-sector overlay,
 	# not dynamic_camps. Its roads/yards/houses count as constructions too.
-	if terrain_generation in [4,5,6,7,8,9] and has_method("village_sector_blocks"):
+	if terrain_generation in [4,5,6,7,8,9,10] and has_method("village_sector_blocks"):
 		for key:Vector2i in chunks:
 			var generated:Dictionary=call("village_sector_blocks",key)
 			for p:Vector3i in generated:
@@ -11736,7 +11880,7 @@ const CAVE_SKY_DIRECTIONS: Array[Vector3i]=[Vector3i.LEFT,Vector3i.RIGHT,Vector3
 func cave_light_passes(kind: int) -> bool:
 	# Foliage lets daylight through. Its geometry already casts local shade;
 	# a canopy must never dim the entire scene as if the sky were sealed by rock.
-	return kind in [AIR,WATER,LEAVES,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN,WINDOW_DOOR_TOP]
+	return kind in [AIR,WATER,LEAVES,GLASS,TORCH,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,WOOD_LADDER,WOOD_SIGN,DOOR_OPEN,DOOR_TOP_OPEN,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP_OPEN,WINDOW_DOOR_TOP]+SPECIES.EXTRA_LEAVES+SPECIES.EXTRA_DOOR_OPEN
 
 func cave_column_sees_sky(cell: Vector3i) -> bool:
 	for y in range(maxi(MIN_Y,cell.y+1),MAX_Y+1):
@@ -12027,7 +12171,7 @@ func move_player_with_step(dt:float,allow_step:bool)->bool:
 	var support_point:Vector3=probe.get_position()-probe.get_normal()*.015
 	var support_cell:=Vector3i(floori(support_point.x),floori(support_point.y),floori(support_point.z))
 	var kind:=block_at(support_cell)
-	if kind in [AIR,WATER,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_LADDER,TORCH]:return false
+	if kind in [AIR,WATER,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_GATE_OPEN,DOOR,DOOR_OPEN,DOOR_TOP,DOOR_TOP_OPEN,WINDOW_DOOR,WINDOW_DOOR_OPEN,WINDOW_DOOR_TOP,WINDOW_DOOR_TOP_OPEN,WOOD_LADDER,TORCH]+SPECIES.EXTRA_DOOR_PARTS:return false
 	var target:=over.origin+probe.get_travel()
 	if in_water(target+Vector3.UP*.15):return false
 	# All three moves are the same swept queries just approved. If a moving
@@ -12867,7 +13011,7 @@ func step_mining_hold(dt: float,held: bool,hit: Dictionary) -> void:
 		hit_text="Escavando %s: %d%%" % [item_name(mining_kind),floori(100.0*mining_elapsed/duration)]
 
 func select_block_kind(kind: int) -> bool:
-	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN] or stock(kind)<=0:
+	if kind not in [GRASS,DIRT,STONE,WOOD,LEAVES,PLANKS,WORKBENCH,DOOR,WINDOW_DOOR,RABBIT_RUG,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,COAL_ORE,IRON_ORE,BED,BED_LEATHER,SAND,GLASS,HAY_BLOCK,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN]+SPECIES.EXTRA_PLACEABLE or stock(kind)<=0:
 		hit_text="Você não tem esse bloco no inventário."
 		return false
 	var slot:=slot_items.find(kind)
@@ -13039,7 +13183,7 @@ func lan_right_click(shift: bool) -> void:
 			else: destination+=Vector3i.BACK if n.z>0 else Vector3i.FORWARD
 	if held in [ITEM_WATER_BUCKET,ITEM_IRON_WATER_BUCKET]: place_water(destination,held)
 	elif held in CROP_SEEDS: lan.call("request_crop",true,destination,held)
-	elif held==ITEM_SAPLING: lan.call("request_sapling",true,destination)
+	elif held in SPECIES.SAPLINGS: lan.call("request_sapling",true,destination,held)
 	elif held in LAN_SESSION.BLOCKS: lan.call("request_block",true,destination,held,placement_mount(held,hit.position,hit.normal,shift))
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -13210,8 +13354,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					if place_water(p,kind): last_place_tick=tick
 				elif kind in CROP_SEEDS:
 					if plant_seed(p,kind): last_place_tick=tick
-				elif kind==ITEM_SAPLING:
-					if plant_sapling(p): last_place_tick=tick
+				elif kind in SPECIES.SAPLINGS:
+					if plant_sapling(p,kind): last_place_tick=tick
 				else:
 					if place_block(p,kind,placement_mount(kind,hit.position,hit.normal,Input.is_physical_key_pressed(KEY_SHIFT))):
 						last_place_tick=tick
@@ -13244,7 +13388,7 @@ func _perf_hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.106 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.107 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
@@ -13252,11 +13396,11 @@ func _perf_hud_update() -> void:
 		if terrain_generation==0: hud.text+="\nAguardando geração e mapa do anfitrião."
 		elif terrain_generation==2: hud.text+="\nCavernas naturais v2 · mundo LAN separado."
 		elif terrain_generation==3: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Mundo LAN com biomas"
-		elif terrain_generation in [5,6,7,8,9]: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
+		elif terrain_generation in [5,6,7,8,9,10]: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
 		elif terrain_generation==4: hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Biomas e vilas naturais (mapa LAN separado)"
 	else:
 		hud.text+="\nCavernas naturais v2 · mundo solo separado" if terrain_generation==2 else "\nT: /lan para ver opções de jogo local"
-		if terrain_generation in [5,6,7,8,9]:
+		if terrain_generation in [5,6,7,8,9,10]:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" · Semente: "+str(terrain_seed)
 		elif world_biomes:
 			hud.text+="\nBioma: "+biome_name(biome_at(floori(pos.x),floori(pos.z)))+" | /missao — "+str(mission_index)+"/"+str(BIOME_MISSIONS.size())

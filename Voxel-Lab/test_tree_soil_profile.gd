@@ -90,6 +90,6 @@ func inspect_seed(seed:int)->void:
 func run()->void:
 	for seed:int in [1,11123,324553,987654321,2147483647]:inspect_seed(seed)
 	check(samples>100 and rocky>10 and kept_rocks>100 and fingerprint[0]!=fingerprint[1],"varied seeds actual mountain trees and surrounding untouched rocks")
-	check(SEEDS.NEW_PROFILE==9 and SEEDS.path_for(1,true,6)!=SEEDS.path_for(1,true,7) and SEEDS.path_for(1,false,6)!=SEEDS.path_for(1,false,7) and SEEDS.path_for(1,true,7)!=SEEDS.path_for(1,true,8) and SEEDS.path_for(1,false,7)!=SEEDS.path_for(1,false,8) and SEEDS.path_for(1,true,8)!=SEEDS.path_for(1,true,9) and SEEDS.path_for(1,false,8)!=SEEDS.path_for(1,false,9),"independent paths, no migration")
+	check(SEEDS.NEW_PROFILE==10 and SEEDS.path_for(1,false,9)!=SEEDS.path_for(1,false,10) and SEEDS.path_for(1,true,9)!=SEEDS.path_for(1,true,10) and SEEDS.path_for(1,true,6)!=SEEDS.path_for(1,true,7) and SEEDS.path_for(1,false,6)!=SEEDS.path_for(1,false,7) and SEEDS.path_for(1,true,7)!=SEEDS.path_for(1,true,8) and SEEDS.path_for(1,false,7)!=SEEDS.path_for(1,false,8) and SEEDS.path_for(1,true,8)!=SEEDS.path_for(1,true,9) and SEEDS.path_for(1,false,8)!=SEEDS.path_for(1,false,9),"independent paths, no migration")
 	print("TREE SOIL totals trees=",samples," rocky=",rocky," untouched rocks=",kept_rocks," sand skipped=",sandy," errors=",failures)
 	quit(1 if failures else 0)

@@ -48,7 +48,7 @@ func flat(g:Node)->Vector3:
 			if p.is_finite() and q.is_finite() and absf(p.y-q.y)<.1 and g.lan_mob_clear_path(p+Vector3.UP,q+Vector3.UP*.5):return p
 	return Vector3.INF
 func expected_amount(kind:int)->int:
-	return int({10:4,11:4,46:2,32:4,26:3,48:6,49:3,57:3,29:3,35:4,56:4}.get(kind,1))
+	return int({85:4,89:4,10:4,11:4,46:2,32:4,26:3,48:6,49:3,57:3,29:3,35:4,56:4}.get(kind,1))
 func solo_stock(g:Node,needs:Dictionary)->void:
 	for k:int in g.inventory_kinds():
 		if g.durable_item(k):g.equipment_items(k).clear()
