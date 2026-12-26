@@ -145,6 +145,8 @@ func make_creature_mesh(species: String) -> ArrayMesh:
 			append_round(st,Vector3(side*.095,.70,.210),Vector3(.058,.24,.020),Color("#c88e88"),-.14)
 			append_round(st,Vector3(side*.151,.46,.30),Vector3(.065,.083,.085),Color("#242020"))
 			append_round(st,Vector3(side*.169,.481,.332),Vector3(.024,.023,.027),Color("#fff4df"))
+			# Forelegs overlap both torso and paws: no floating/disconnected feet.
+			append_round(st,Vector3(side*.107,.19,.135),Vector3(.15,.25,.16),fur.darkened(.04))
 			append_round(st,Vector3(side*.122,.075,.16),Vector3(.125,.15,.24),fur.darkened(.04))
 			append_round(st,Vector3(side*.15,.19,-.18),Vector3(.215,.30,.33),fur)
 			append_round(st,Vector3(side*.155,.07,-.18),Vector3(.17,.14,.34),fur.lightened(.05))
@@ -750,8 +752,13 @@ func advance(dt: float,targets: Dictionary={}) -> void:
 		body.move_and_slide()
 		entry["phase"]=float(entry["phase"])+dt*(12.0 if direction.length_squared()>.01 else 2.0)
 		var bob:=absf(sin(float(entry["phase"]))) * (.07 if species=="rabbit" else .025)
-		model.position.y=lerpf(model.position.y,bob,dt*9.0)
+		if species=="rabbit":
+			# No whole-body cosmetic lift while idle. The physical step jump stays intact.
+			var moving:=Vector2(body.velocity.x,body.velocity.z).length()>.12
+			model.position.y=lerpf(model.position.y,bob*rabbit_scale(entry),minf(1.0,dt*9.0)) if moving else 0.0
+		else: model.position.y=lerpf(model.position.y,bob,dt*9.0)
 		model.rotation.z=lerpf(model.rotation.z,sin(float(entry["phase"]))*.035 if direction.length_squared()>.01 else 0.0,dt*9.0)
+		if species=="rabbit" and Vector2(body.velocity.x,body.velocity.z).length()<=.12:model.rotation.z=0.0
 
 
 # Only the authority creates these state rows. A guest creates a visual body
@@ -838,7 +845,7 @@ func advance_remote(dt: float,observer: Vector3) -> void:
 		body.collision_layer=2 if body.visible else 0
 		var model: MeshInstance3D=e["model"]
 		e["phase"]=float(e["phase"])+dt*(12.0 if e["moving"] else 2.0)
-		model.position.y=absf(sin(float(e["phase"]))) * (.07 if e["species"]=="rabbit" else .025)
+		model.position.y=(absf(sin(float(e["phase"])))*.07*rabbit_scale(e) if e["moving"] else 0.0) if e["species"]=="rabbit" else absf(sin(float(e["phase"])))*.025
 		model.rotation.z=sin(float(e["phase"]))*.035 if e["moving"] else 0.0
 
 	for e:Dictionary in corpses.values():
