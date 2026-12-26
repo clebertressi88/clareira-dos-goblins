@@ -13,6 +13,7 @@ func check(ok:bool,label:String)->bool:
 func clear_stock(g:Node)->void:
 	g.slot_items.fill(0)
 	g.slot_amounts.fill(0)
+	g.backpack_slots.clear()
 	for kind:int in g.inventory_kinds():
 		if g.durable_item(kind):g.equipment_items(kind).clear()
 		else:g.change_stock(kind,-g.stock(kind))

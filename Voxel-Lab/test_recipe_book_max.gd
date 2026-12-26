@@ -70,7 +70,7 @@ func run()->void:
 		var picks:Array=game.equipment_items(17)
 		for i in range(21): picks.append(1)
 		await select_recipe(17)
-		check(game.stock(17)==22 and picks[0]==1 and picks[21]==30 and game.stock(10)==97 and game.stock(11)==98,"durable cap and prior wear")
+		check(game.stock(17)==22 and picks.count(1)==21 and picks.count(30)==1 and game.stock(10)==97 and game.stock(11)==98,"durable cap and prior wear")
 		await select_recipe(17)
 		check(game.stock(17)==22 and game.stock(10)==97 and game.stock(11)==98,"full durable inventory has no charge")
 		print("RECIPE MAX SOLO errors=",errors);quit(0 if errors==0 else 1);return

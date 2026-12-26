@@ -71,20 +71,22 @@ func solo() -> void:
 	await right_click(source)
 	check(stock(game.WOOD)==39 and amount(game.WOOD)==32,"ordinary right takes half capped stack rounded up")
 	await right_click(source,true)
-	check(stock(game.WOOD)==0 and amount(game.WOOD)==71 and chest_tile(game.WOOD,64)!=null,"Shift right fills additional same-kind physical stack")
+	check(stock(game.WOOD)==7 and amount(game.WOOD)==64,"Shift right transfers only selected partial pile")
+	await right_click(game.chest_inventory_buttons[game.WOOD],true)
+	check(stock(game.WOOD)==0 and amount(game.WOOD)==71 and chest_tile(game.WOOD,64)!=null,"third transfer moves separate second bag pile")
 	await right_click(chest_tile(game.WOOD))
 	check(stock(game.WOOD)==32 and amount(game.WOOD)==39,"ordinary right withdraws half selected stack")
-	await drag(chest_tile(game.WOOD),game.station_inventory_views[game.CHEST]["blanks"][0])
-	check(stock(game.WOOD)==64 and amount(game.WOOD)==7,"actual drag only first physical stack; second stays put")
+	await drag(chest_tile(game.WOOD),game.chest_inventory_buttons[game.WOOD])
+	check(stock(game.WOOD)==64 and amount(game.WOOD)==7,"actual drag merges into exact 32 bag cell; second remains")
 	await drag(chest_tile(game.WOOD),game.station_inventory_views[game.CHEST]["blanks"][0])
 	check(stock(game.WOOD)==71 and amount(game.WOOD)==0,"actual full drag second stack")
-	await drag(source,chest_tile(game.AIR))
+	await drag(game.chest_inventory_buttons[game.WOOD],chest_tile(game.AIR))
 	check(stock(game.WOOD)==7 and amount(game.WOOD)==64,"actual full drag to empty chest slot")
-	await right_click(source,true)
+	await right_click(game.chest_inventory_buttons[game.WOOD],true)
 	check(stock(game.WOOD)==0 and amount(game.WOOD)==71,"second same-kind stack accepted")
 	await right_click(chest_tile(game.WOOD,64))
 	check(stock(game.WOOD)==4 and amount(game.WOOD)==67,"half partial second stack rounds upward")
-	await drag(chest_tile(game.WOOD,64),source)
+	await drag(chest_tile(game.WOOD,64),game.chest_inventory_buttons[game.WOOD])
 	check(stock(game.WOOD)==7 and amount(game.WOOD)==64,"drag only selected partial stack, not whole kind")
 	await right_click(chest_tile(game.WOOD),true)
 	check(stock(game.WOOD)==71 and amount(game.WOOD)==0,"Shift right withdraw full selected stack")
@@ -211,6 +213,9 @@ func lan_run(host: bool) -> void:
 		check(stock(game.WOOD)==39 and amount(game.WOOD)==32,"host actual right half")
 		await create_timer(.15).timeout
 		await right_click(source,true)
+		check(stock(game.WOOD)==7 and amount(game.WOOD)==64,"host Shift transfers only first partial bag pile")
+		await create_timer(.15).timeout
+		await right_click(game.chest_inventory_buttons[game.WOOD],true)
 		check(stock(game.WOOD)==0 and amount(game.WOOD)==71 and chest_tile(game.WOOD,64)!=null,"host actual shift-right creates second physical stack")
 		check(mark(world_id,"loaded"),"loaded marker")
 		if not check(await wait_for(func(): return observed(world_id,"half_withdrawn") and amount(game.WOOD)==39,15),"guest actual right withdrawal observed"): quit(1); return
@@ -220,7 +225,7 @@ func lan_run(host: bool) -> void:
 		lan._send_stock(1)
 		await settle()
 		await create_timer(.15).timeout
-		await drag(source,chest_tile(game.AIR))
+		await drag(game.chest_inventory_buttons[game.WOOD],chest_tile(game.AIR))
 		check(stock(game.WOOD)==0 and amount(game.WOOD)==7,"host drag remainder deposited")
 		check(mark(world_id,"race_ready"),"race ready")
 		if not check(await wait_for(func(): return observed(world_id,"guest_armed"),15),"guest ready competitor"): quit(1); return
@@ -280,7 +285,7 @@ func lan_run(host: bool) -> void:
 		await drag(chest_tile(game.WOOD),game.chest_inventory_buttons[game.WOOD])
 		if not check(await wait_for(func(): return stock(game.WOOD)==64 and amount(game.WOOD)==7),"guest drag first physical pile only"):quit(1);return
 		await create_timer(.15).timeout
-		await drag(chest_tile(game.WOOD),game.chest_inventory_buttons[game.WOOD])
+		await drag(chest_tile(game.WOOD),game.station_inventory_views[game.CHEST]["blanks"][0])
 		if not check(await wait_for(func(): return stock(game.WOOD)==71 and amount(game.WOOD)==0),"guest actual drag second pile"):quit(1);return
 		check(mark(world_id,"guest_drag"),"drag marker")
 		if not check(await wait_for(func(): return observed(world_id,"race_ready") and amount(game.WOOD)==7,15),"race ready replicated"): quit(1); return

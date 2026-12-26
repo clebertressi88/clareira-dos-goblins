@@ -109,7 +109,7 @@ func run()->void:
 	guest.game.set_inventory(false)
 	host.inventories[id]={1:1600,2:63}
 	rec=host.profiles[host.participants[id]]
-	rec["slots"]=[0,0,0,0,0,0];rec["hotbar_amounts"]=[0,0,0,0,0,0]
+	rec["slots"]=[0,0,0,0,0,0];rec["hotbar_amounts"]=[0,0,0,0,0,0];rec["backpack_slots"]=[]
 	rec["inventory"]=STORE.inventory_rows(host.inventories[id])
 	host._send_stock(id)
 	await until(func():return guest.game.stock(2)==63)

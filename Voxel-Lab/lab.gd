@@ -163,6 +163,8 @@ const SLEEP_WAKE_SECONDS:=.85
 const ITEM_CHARCOAL := 36
 var charcoal_count:=0
 const CHEST_LAYOUT=preload("res://chest_slots.gd")
+const BAG_LAYOUT=preload("res://bag_slots.gd")
+var backpack_slots:Array=[]
 var chest_slot_layouts:Dictionary={}
 var chest_contents: Dictionary={}
 var furnace_states: Dictionary={}
@@ -281,6 +283,7 @@ var craft_amount_kinds: Array[int]=[]
 var craft_cursor_kind:=AIR
 var craft_cursor_count:=0
 var craft_hotbar_reserved:Dictionary={}
+var craft_bag_reserved:Dictionary={}
 var craft_cursor_icon: Control
 var craft_brush_seen: Dictionary={}
 var craft_brush_order: Array[int]=[]
@@ -2370,7 +2373,7 @@ func harvest_crop(p: Vector3i) -> bool:
 	var trial:=inventory_snapshot()
 	trial[seed]=int(trial.get(seed,0))+(2 if ripe else 1)
 	if ripe:trial[food]=int(trial.get(food,0))+1
-	if not LAN_SESSION.STORE.inventory_layout_fits(trial,slot_items,slot_amounts):
+	if not LAN_SESSION.STORE.inventory_layout_fits(trial,slot_items,slot_amounts,backpack_slots):
 		hit_text="Inventário cheio! Libere espaço antes da colheita."
 		return false
 	crop_growth.erase(p)
@@ -4859,7 +4862,7 @@ func make_menu(canvas: CanvasLayer) -> void:
 	box.add_theme_constant_override("separation",10)
 	pause_panel.add_child(box)
 	var title := Label.new()
-	title.text="Reino Goblin 0.1.93"
+	title.text="Reino Goblin 0.1.94"
 	title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	MENU_STYLE.label(title,true)
 	box.add_child(title)
@@ -5308,10 +5311,23 @@ func _apply_hotbar_layout(layout:Dictionary)->void:
 	if layout.is_empty():return
 	slot_items.assign(layout["slots"])
 	slot_amounts.assign(layout["amounts"])
+	if layout.has("bag_rows"):backpack_slots=layout["bag_rows"].duplicate(true)
 
 func _reconcile_hotbar(legacy:bool=false)->void:
-	if hotbar_syncing or lan_mode:return
-	_apply_hotbar_layout(LAN_SESSION.STORE.hotbar_reconcile(inventory_snapshot(),slot_items,[] if legacy else slot_amounts))
+	if hotbar_syncing:return
+	if lan_mode:
+		backpack_slots=BAG_LAYOUT.reconcile(backpack_snapshot(),backpack_slots)
+		return
+	var snapshot:=inventory_snapshot()
+	var source_rows:Array=[] if legacy else backpack_slots
+	var previous:=LAN_SESSION.STORE.physical_layout(snapshot,slot_items,[] if legacy else slot_amounts,source_rows,false)
+	var projected:=LAN_SESSION.STORE.physical_layout(snapshot,slot_items,[] if legacy else slot_amounts,source_rows,true)
+	if previous["slots"]!=projected["slots"]:
+		var tools:=_equipment_snapshot()
+		var reordered:=LAN_SESSION.STORE.physical_spill_tool_order(tools,previous,projected,source_rows.is_empty() or BAG_LAYOUT.occupied(source_rows)==0)
+		if not tools.is_empty() and reordered.is_empty():projected=previous
+		else:_apply_equipment_order(reordered)
+	_apply_hotbar_layout(projected)
 
 func backpack_snapshot()->Dictionary:
 	return LAN_SESSION.STORE.hotbar_backpack(inventory_snapshot(),slot_items,slot_amounts)
@@ -5324,33 +5340,55 @@ func backpack_stock(kind:int)->int:
 
 func inventory_occupied()->int:
 	_reconcile_hotbar()
-	return LAN_SESSION.STORE.inventory_occupied(backpack_snapshot())
+	return maxi(BAG_LAYOUT.occupied(backpack_slots),LAN_SESSION.STORE.inventory_occupied(backpack_snapshot()))
 
 func inventory_room(kind:int)->int:
 	_reconcile_hotbar()
-	return LAN_SESSION.STORE.inventory_room(inventory_snapshot(),kind,slot_items,slot_amounts)
+	return LAN_SESSION.STORE.inventory_room(inventory_snapshot(),kind,slot_items,slot_amounts,backpack_slots)
 
 func inventory_recipe_fits(needs:Dictionary,result:int,amount:int,batches:int=1)->bool:
 	_reconcile_hotbar()
-	return LAN_SESSION.STORE.inventory_recipe_fits(inventory_snapshot(),needs,result,amount,batches,slot_items,slot_amounts)
+	return LAN_SESSION.STORE.inventory_recipe_fits(inventory_snapshot(),needs,result,amount,batches,slot_items,slot_amounts,backpack_slots)
 
 func inventory_craft_limit(needs:Dictionary,result:int,amount:int,maximum:int=1664)->int:
 	_reconcile_hotbar()
-	return LAN_SESSION.STORE.inventory_recipe_limit(inventory_snapshot(),needs,result,amount,maximum,slot_items,slot_amounts)
+	return LAN_SESSION.STORE.inventory_recipe_limit(inventory_snapshot(),needs,result,amount,maximum,slot_items,slot_amounts,backpack_slots)
+
+# The visible grid preserves the real slot index, even with empty cells.
+# Search is a filtered view; each result retains its real cell identity.
+# Legacy overflow search exposes matching recoverable items without pages.
+func inventory_cell_rows(query:String="")->Array:
+	_reconcile_hotbar()
+	var rows:Array=[]
+	if not query.is_empty():
+		for i in range(backpack_slots.size()):
+			var row:Array=backpack_slots[i]
+			if int(row[0])>0 and inventory_search_key(item_name(int(row[0]))).contains(query):
+				rows.append([i,int(row[0]),int(row[1])])
+			if rows.size()>=INVENTORY_PAGE_SIZE:break
+		# The aggregate is still retained if a pathological legacy count
+		# exceeds the bounded stored layout. Make it withdrawable by search.
+		if rows.size()<INVENTORY_PAGE_SIZE:
+			var represented:=BAG_LAYOUT.counts(backpack_slots)
+			for kind:int in backpack_snapshot():
+				if not inventory_search_key(item_name(kind)).contains(query):continue
+				var remaining:=int(backpack_snapshot()[kind])-int(represented.get(kind,0))
+				while remaining>0 and rows.size()<INVENTORY_PAGE_SIZE:
+					var n:=mini(remaining,LAN_SESSION.STORE.inventory_stack_size(kind));rows.append([-1,kind,n]);remaining-=n
+	else:
+		for i in range(INVENTORY_PAGE_SIZE):
+			var row:Array=backpack_slots[i]
+			var kind:=int(row[0])
+			if kind>0 and (query.is_empty() or inventory_search_key(item_name(kind)).contains(query)):rows.append([i,kind,int(row[1])])
+			else:rows.append([i,0,0])
+	while rows.size()<INVENTORY_PAGE_SIZE:rows.append([-1,0,0])
+	return rows
 
 func inventory_visible_stacks(query:String="")->Array[Vector2i]:
-	_reconcile_hotbar()
-	var rows:Array[Vector2i]=[]
-	for kind:int in inventory_kinds():
-		if not query.is_empty() and not inventory_search_key(item_name(kind)).contains(query):continue
-		var count:=backpack_stock(kind)
-		var size:=LAN_SESSION.STORE.inventory_stack_size(kind)
-		while count>0 and rows.size()<INVENTORY_PAGE_SIZE:
-			var amount:=mini(count,size)
-			rows.append(Vector2i(kind,amount))
-			count-=amount
-		if rows.size()>=INVENTORY_PAGE_SIZE:break
-	return rows
+	var result:Array[Vector2i]=[]
+	for row:Array in inventory_cell_rows(query):
+		if int(row[1])>0:result.append(Vector2i(int(row[1]),int(row[2])))
+	return result
 
 func inventory_capacity_count_text()->String:
 	# Overflow is not an extra writable backpack page. It is legacy stock to
@@ -5432,7 +5470,46 @@ func chest_reposition(cell:Vector3i,source:Vector3i,source_slot:int,target:Vecto
 	refresh_storage_panel()
 	return true
 
-func chest_transfer(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:int=0,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->int:
+func chest_bag_swap(cell:Vector3i,chest_cell:Vector3i,chest_index:int,bag_index:int,from_bag:bool,kind:int,amount:int)->bool:
+	if lan_mode or block_at(cell)!=CHEST or chest_cell not in chest_group(cell):return false
+	_reconcile_hotbar()
+	var rows:=chest_slots_at(chest_cell)
+	if bag_index<0 or bag_index>=INVENTORY_PAGE_SIZE or chest_index<0 or chest_index>=CHEST_LAYOUT.CAPACITY or rows.size()>CHEST_LAYOUT.CAPACITY or backpack_slots.size()>INVENTORY_PAGE_SIZE:return false
+	var bag:Array=backpack_slots[bag_index].duplicate();var chest:Array=rows[chest_index].duplicate()
+	if int(bag[0])==0 or int(chest[0])==0 or int(bag[0])==int(chest[0]):return false
+	var origin:Array=bag if from_bag else chest
+	if int(origin[0])!=kind or int(origin[1])!=amount:return false
+	var bk:=int(bag[0]);var ck:=int(chest[0]);var wear:=0
+	var bag_offset:=slot_items.count(bk)+BAG_LAYOUT.offset(backpack_slots,bag_index,bk)
+	if durable_item(bk):
+		if bag_offset>=equipment_items(bk).size():return false
+		wear=int(equipment_items(bk)[bag_offset])
+	if durable_item(ck) and int(chest[2])<=0:return false
+	var new_bag:=backpack_slots.duplicate(true);new_bag[bag_index]=[ck,int(chest[1])]
+	var new_chest:=rows.duplicate(true);new_chest[chest_index]=[bk,int(bag[1]),wear]
+	if durable_item(bk):equipment_items(bk).pop_at(bag_offset)
+	else:change_stock(bk,-int(bag[1]))
+	if durable_item(ck):equipment_items(ck).insert(slot_items.count(ck)+BAG_LAYOUT.offset(new_bag,bag_index,ck),int(chest[2]))
+	else:change_stock(ck,int(chest[1]))
+	backpack_slots=new_bag
+	chest_set_slots(chest_cell,new_chest)
+	hud_update();refresh_storage_panel()
+	return true
+
+func _chest_bag_swap_allowed(data:Dictionary,target_inventory:bool,button:Button)->bool:
+	if not is_instance_valid(button) or data.has("hotbar_slot"):return false
+	var bag_index:=int(button.get_meta("bag_index",-1)) if target_inventory else int(data.get("bag_source",-1))
+	var chest_index:=int(data.get("source_slot",-1)) if target_inventory else int(button.get_meta("chest_slot",-1))
+	var chest_cell:Vector3i=data.get("source",Vector3i(0,-999,0)) if target_inventory else button.get_meta("chest_source",Vector3i(0,-999,0))
+	if bag_index<0 or bag_index>=INVENTORY_PAGE_SIZE or chest_index<0 or chest_index>=CHEST_LAYOUT.CAPACITY or chest_cell not in chest_group(active_storage_cell):return false
+	var rows:=chest_slots_at(chest_cell)
+	if rows.size()>CHEST_LAYOUT.CAPACITY or backpack_slots.size()>INVENTORY_PAGE_SIZE:return false
+	var bag:Array=backpack_slots[bag_index];var chest:Array=rows[chest_index]
+	if int(bag[0])<=0 or int(chest[0])<=0 or int(bag[0])==int(chest[0]) or not _chest_item_allowed(int(bag[0])) or not _chest_item_allowed(int(chest[0])):return false
+	var origin:Array=chest if target_inventory else bag
+	return int(origin[0])==int(data.get("chest_item",0)) and int(origin[1])==int(data.get("amount",0))
+
+func chest_transfer(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:int=0,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1,bag_source:int=-1,bag_target:int=-1)->int:
 	if lan_mode or block_at(cell)!=CHEST or amount<=0:return 0
 	var group:=chest_group(cell)
 	var moved:=0
@@ -5440,25 +5517,29 @@ func chest_transfer(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:
 		if _chest_group_room(cell,kind)<=0:return 0
 		if target_slot>=0:
 			if target not in group:return 0
-			return _chest_transfer_half(target,kind,true,amount,stack_offset,hotbar_source,target_slot)
+			return _chest_transfer_half(target,kind,true,amount,stack_offset,hotbar_source,target_slot,-1,bag_source)
 		for p:Vector3i in group:
-			moved+=_chest_transfer_half(p,kind,true,mini(amount,64)-moved,stack_offset if durable_item(kind) else 0,hotbar_source)
+			moved+=_chest_transfer_half(p,kind,true,mini(amount,64)-moved,stack_offset if durable_item(kind) else 0,hotbar_source,-1,-1,bag_source)
 			if moved>=mini(amount,64):break
 	else:
 		if source.y!=-999:
 			if source not in group:return 0
-			return _chest_transfer_half(source,kind,false,amount,stack_offset,0,-1,source_slot)
+			return _chest_transfer_half(source,kind,false,amount,stack_offset,0,-1,source_slot,-1,bag_target)
 		for p:Vector3i in group:
 			moved+=_chest_transfer_half(p,kind,false,mini(amount,64)-moved,stack_offset if p==cell else 0)
 			if moved>=mini(amount,64):break
 	return moved
 
-func _chest_transfer_half(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:int=0,hotbar_source:int=0,target_slot:int=-1,source_slot:int=-1)->int:
+func _chest_transfer_half(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_offset:int=0,hotbar_source:int=0,target_slot:int=-1,source_slot:int=-1,bag_source:int=-1,bag_target:int=-1)->int:
 	if lan_mode or block_at(cell)!=CHEST or kind not in inventory_kinds() or amount<=0:return 0
 	var rows:=chest_slots_at(cell)
 	if deposit:
 		_reconcile_hotbar()
 		var owned:=backpack_stock(kind)
+		if bag_source>=0:
+			if bag_source>=backpack_slots.size() or int(backpack_slots[bag_source][0])!=kind:return 0
+			owned=int(backpack_slots[bag_source][1])
+			stack_offset=BAG_LAYOUT.offset(backpack_slots,bag_source,kind)
 		if hotbar_source>0:
 			if hotbar_source>6 or slot_items[hotbar_source-1]!=kind:return 0
 			owned=slot_amounts[hotbar_source-1]
@@ -5475,6 +5556,10 @@ func _chest_transfer_half(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_o
 		var result:=CHEST_LAYOUT.deposit(rows,kind,available,wear,target_slot)
 		if result.is_empty():return 0
 		var moved:=int(result["moved"])
+		if bag_source>=0 and hotbar_source==0:
+			var next_bag:=BAG_LAYOUT.remove_exact(backpack_slots,bag_source,kind,moved)
+			if next_bag.is_empty():return 0
+			backpack_slots=next_bag
 		if durable_item(kind):
 			for i in range(moved):equipment_items(kind).pop_at(offset)
 		else:change_stock(kind,-moved)
@@ -5484,10 +5569,24 @@ func _chest_transfer_half(cell:Vector3i,kind:int,deposit:bool,amount:int,stack_o
 		chest_set_slots(cell,result["rows"])
 		hud_update()
 		return moved
-	var result:=CHEST_LAYOUT.withdraw(rows,kind,mini(mini(amount,64),inventory_room(kind)),stack_offset,source_slot)
+	var allowed:=mini(mini(amount,64),inventory_room(kind))
+	if bag_target>=0:
+		if bag_target>=INVENTORY_PAGE_SIZE or backpack_slots.size()>INVENTORY_PAGE_SIZE:return 0
+		var dest:Array=backpack_slots[bag_target]
+		if int(dest[0]) not in [0,kind]:return 0
+		allowed=mini(allowed,BAG_LAYOUT.limit(kind)-int(dest[1]))
+	var result:=CHEST_LAYOUT.withdraw(rows,kind,allowed,stack_offset,source_slot)
 	if result.is_empty():return 0
 	var moved:=int(result["moved"])
-	if durable_item(kind):equipment_items(kind).append_array(result["wear"])
+	if bag_target>=0:
+		var next_bag:=BAG_LAYOUT.place_exact(backpack_slots,bag_target,kind,moved)
+		if next_bag.is_empty():return 0
+		if durable_item(kind):
+			var offset:=slot_items.count(kind)+BAG_LAYOUT.offset(backpack_slots,bag_target,kind)
+			for i in range(moved):equipment_items(kind).insert(offset+i,result["wear"][i])
+		backpack_slots=next_bag
+		if not durable_item(kind):change_stock(kind,moved)
+	elif durable_item(kind):equipment_items(kind).append_array(result["wear"])
 	else:change_stock(kind,moved)
 	chest_set_slots(cell,result["rows"])
 	hud_update()
@@ -5514,17 +5613,24 @@ func furnace_start(cell: Vector3i,raw: int,fuel: int) -> bool:
 func furnace_take(cell: Vector3i) -> bool:
 	return furnace_transfer(cell,FURNACE_QUEUE.RESULT,false,AIR,FURNACE_QUEUE.LIMIT)
 
-func furnace_transfer(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: int,hotbar_source:int=0) -> bool:
+func furnace_transfer(cell:Vector3i,slot:int,deposit:bool,kind:int,amount:int,hotbar_source:int=0,bag_source:int=-1,bag_target:int=-1)->bool:
 	if lan_mode or block_at(cell)!=FURNACE or slot not in [FURNACE_QUEUE.RAW,FURNACE_QUEUE.FUEL,FURNACE_QUEUE.RESULT] or amount<1 or amount>FURNACE_QUEUE.LIMIT: return false
 	if not furnace_states.has(cell) and not deposit: return false
 	var next: Dictionary=furnace_states.get(cell,FURNACE_QUEUE.blank()).duplicate(true)
 	if deposit:
-		var owned:=stock(kind)
+		var owned:=backpack_stock(kind)
+		if bag_source>=0:
+			if bag_source>=backpack_slots.size() or int(backpack_slots[bag_source][0])!=kind:return false
+			owned=int(backpack_slots[bag_source][1])
 		if hotbar_source>0:
 			if hotbar_source>6 or slot_items[hotbar_source-1]!=kind:return false
 			owned=slot_amounts[hotbar_source-1]
 		var moved:=FURNACE_QUEUE.deposit(next,slot,kind,mini(owned,amount))
-		if moved<=0: return false
+		if moved<=0:return false
+		if bag_source>=0 and hotbar_source==0:
+			var next_bag:=BAG_LAYOUT.remove_exact(backpack_slots,bag_source,kind,moved)
+			if next_bag.is_empty():return false
+			backpack_slots=next_bag
 		if hotbar_source>0:
 			slot_amounts[hotbar_source-1]-=moved
 			if slot_amounts[hotbar_source-1]==0:slot_items[hotbar_source-1]=AIR
@@ -5532,8 +5638,18 @@ func furnace_transfer(cell: Vector3i,slot: int,deposit: bool,kind: int,amount: i
 	else:
 		var output:=FURNACE_QUEUE.slot_kind(next,slot)
 		if output==0: return false
-		var take:=FURNACE_QUEUE.withdraw(next,slot,mini(amount,inventory_room(output)))
-		if take.y<=0: return false
+		var allowed:=mini(amount,inventory_room(output))
+		if bag_target>=0:
+			if bag_target>=INVENTORY_PAGE_SIZE or backpack_slots.size()>INVENTORY_PAGE_SIZE:return false
+			var row:Array=backpack_slots[bag_target]
+			if int(row[0]) not in [0,output]:return false
+			allowed=mini(allowed,BAG_LAYOUT.limit(output)-int(row[1]))
+		var take:=FURNACE_QUEUE.withdraw(next,slot,allowed)
+		if take.y<=0:return false
+		if bag_target>=0:
+			var next_bag:=BAG_LAYOUT.place_exact(backpack_slots,bag_target,take.x,take.y)
+			if next_bag.is_empty():return false
+			backpack_slots=next_bag
 		change_stock(take.x,take.y)
 	if FURNACE_QUEUE.empty(next): furnace_states.erase(cell)
 	else: furnace_states[cell]=next
@@ -5650,7 +5766,7 @@ func _furnace_pending() -> bool:
 		hit_text="Fornalha: transferência sem confirmação. Confira o estado."
 	return furnace_pending_serial!=0
 
-func _furnace_ui_transfer(slot: int,deposit: bool,kind: int,amount: int,hotbar_source:int=0) -> void:
+func _furnace_ui_transfer(slot:int,deposit:bool,kind:int,amount:int,hotbar_source:int=0,bag_source:int=-1,bag_target:int=-1)->void:
 	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending(): return
 	if lan_mode:
 		if not is_instance_valid(lan) or not bool(lan.get("ready_for_play")): return
@@ -5658,17 +5774,17 @@ func _furnace_ui_transfer(slot: int,deposit: bool,kind: int,amount: int,hotbar_s
 		furnace_pending_serial=furnace_next_serial
 		furnace_next_serial=posmod(furnace_next_serial,1999999999)+1
 		furnace_pending_until=Time.get_ticks_msec()+3500
-		lan.call("request_furnace_transfer",active_storage_cell,slot,deposit,kind,amount,furnace_pending_serial,hotbar_source)
-	elif not furnace_transfer(active_storage_cell,slot,deposit,kind,amount,hotbar_source):
+		lan.call("request_furnace_transfer",active_storage_cell,slot,deposit,kind,amount,furnace_pending_serial,hotbar_source,bag_source,bag_target)
+	elif not furnace_transfer(active_storage_cell,slot,deposit,kind,amount,hotbar_source,bag_source,bag_target):
 		hit_text="Fornalha: confira o espaço e os ingredientes."
 	refresh_storage_panel()
 
 func _furnace_input_kind(kind: int) -> int:
 	return FURNACE_QUEUE.RAW if kind in FURNACE_QUEUE.RAWS else (FURNACE_QUEUE.FUEL if kind in FURNACE_QUEUE.FUELS else -1)
 
-func _furnace_inventory_click(kind: int,amount: int=64) -> void:
+func _furnace_inventory_click(kind:int,amount:int=64,bag_source:int=-1)->void:
 	var slot:=_furnace_input_kind(kind)
-	if slot>=0: _furnace_ui_transfer(slot,true,kind,amount)
+	if slot>=0: _furnace_ui_transfer(slot,true,kind,amount,0,bag_source)
 
 # The main inventory is aggregate stock; operate on one visible stack
 # (up to 64). Odd stacks round up when halved.
@@ -5691,14 +5807,24 @@ func _furnace_slot_right(event: InputEvent,slot: int) -> void:
 		get_viewport().set_input_as_handled()
 
 func _furnace_drag(_pos: Vector2,kind: int,source: Control) -> Variant:
-	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or stock(kind)<=0 or _furnace_input_kind(kind)<0: return null
+	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or stock(kind)<=0:return null
 	var preview: Control=HOTBAR.new()
 	preview.size=Vector2(76,76)
 	preview.call("set_atlas",material.albedo_texture)
 	preview.call("set_inventory_icon",kind,mini(stock(kind),int(source.get_meta("chest_count",FURNACE_QUEUE.LIMIT))))
 	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	source.set_drag_preview(preview)
-	return {"furnace_item":kind,"amount":int(source.get_meta("chest_count",FURNACE_QUEUE.LIMIT)),"inventory_item":kind,"inventory_amount":int(source.get_meta("chest_count",FURNACE_QUEUE.LIMIT))}
+	return {"furnace_item":kind,"amount":int(source.get_meta("chest_count",FURNACE_QUEUE.LIMIT)),"inventory_item":kind,"inventory_amount":int(source.get_meta("chest_count",FURNACE_QUEUE.LIMIT)),"bag_source":int(source.get_meta("bag_index",-1))}
+
+func _furnace_output_drag(_pos:Vector2,slot:int,button:Button)->Variant:
+	if active_storage_kind!=FURNACE or _furnace_pending():return null
+	var state:Dictionary=furnace_states.get(active_storage_cell,{})
+	var kind:=FURNACE_QUEUE.slot_kind(state,slot)
+	var amount:=FURNACE_QUEUE.slot_count(state,slot)
+	if kind<=0 or amount<=0:return null
+	var icon:Control=HOTBAR.new();icon.size=Vector2(76,76);icon.call("set_atlas",material.albedo_texture);icon.call("set_inventory_icon",kind,amount);icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	button.set_drag_preview(icon)
+	return {"furnace_source_slot":slot,"furnace_item":kind,"amount":amount}
 
 func _furnace_can_drop(_pos: Vector2,data: Variant,slot: int) -> bool:
 	if not inventory_open or active_storage_kind!=FURNACE or _furnace_pending() or not data is Dictionary or not data.has("furnace_item"): return false
@@ -5710,7 +5836,7 @@ func _furnace_can_drop(_pos: Vector2,data: Variant,slot: int) -> bool:
 
 func _furnace_drop(pos: Vector2,data: Variant,slot: int) -> void:
 	if _furnace_can_drop(pos,data,slot):
-		_furnace_ui_transfer(slot,true,int(data["furnace_item"]),clampi(int(data.get("amount",FURNACE_QUEUE.LIMIT)),1,FURNACE_QUEUE.LIMIT),int(data.get("hotbar_slot",0)))
+		_furnace_ui_transfer(slot,true,int(data["furnace_item"]),clampi(int(data.get("amount",FURNACE_QUEUE.LIMIT)),1,FURNACE_QUEUE.LIMIT),int(data.get("hotbar_slot",0)),int(data.get("bag_source",-1)))
 
 func _furnace_source_available(state: Dictionary,kind: int) -> bool:
 	var slot:=_furnace_input_kind(kind)
@@ -5774,13 +5900,13 @@ func _chest_possible(kind: int,deposit: bool) -> bool:
 		return _chest_group_room(active_storage_cell,kind)>0
 	return inventory_room(kind)>0
 
-func _chest_ui_transfer(kind:int,deposit:bool,amount:int,stack_offset:int=0,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1)->void:
+func _chest_ui_transfer(kind:int,deposit:bool,amount:int,stack_offset:int=0,source:Vector3i=Vector3i(0,-999,0),hotbar_source:int=0,target:Vector3i=Vector3i(0,-999,0),target_slot:int=-1,source_slot:int=-1,bag_source:int=-1,bag_target:int=-1)->void:
 	if not _chest_possible(kind,deposit) or amount<1: return
 	amount=mini(amount,_chest_amount(kind,deposit))
 	if lan_mode:
-		lan.call("request_chest_transfer",active_storage_cell,kind,deposit,amount,source,hotbar_source,target,target_slot,source_slot)
+		lan.call("request_chest_transfer",active_storage_cell,kind,deposit,amount,source,hotbar_source,target,target_slot,source_slot,bag_source,bag_target)
 	else:
-		chest_transfer(active_storage_cell,kind,deposit,amount,stack_offset,source,hotbar_source,target,target_slot,source_slot)
+		chest_transfer(active_storage_cell,kind,deposit,amount,stack_offset,source,hotbar_source,target,target_slot,source_slot,bag_source,bag_target)
 	refresh_storage_panel()
 
 func _chest_right(event: InputEvent,button: Button,deposit: bool) -> void:
@@ -5789,12 +5915,12 @@ func _chest_right(event: InputEvent,button: Button,deposit: bool) -> void:
 		var quantity:=_chest_tile_amount(button,deposit)
 		# Half of the displayed transferable stack, rounded up (1 stays 1).
 		var amount:=quantity if event.shift_pressed or Input.is_physical_key_pressed(KEY_SHIFT) else ceili(float(quantity)*.5)
-		_chest_ui_transfer(kind,deposit,amount,int(button.get_meta("chest_offset",0)),button.get_meta("chest_source",Vector3i(0,-999,0)),0,Vector3i(0,-999,0),-1,int(button.get_meta("chest_slot",-1)) if not deposit else -1)
+		_chest_ui_transfer(kind,deposit,amount,int(button.get_meta("chest_offset",0)),button.get_meta("chest_source",Vector3i(0,-999,0)),0,Vector3i(0,-999,0),-1,int(button.get_meta("chest_slot",-1)) if not deposit else -1,int(button.get_meta("bag_index",-1)) if deposit else -1)
 		get_viewport().set_input_as_handled()
 
 func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
 	var kind:=_chest_slot_kind(button)
-	var amount:=_chest_tile_amount(button,deposit)
+	var amount:=int(button.get_meta("chest_count",0)) if deposit else _chest_tile_amount(button,deposit)
 	if not inventory_open or active_storage_kind!=CHEST or amount<=0: return null
 	var preview: Control=HOTBAR.new()
 	preview.size=Vector2(68,68)
@@ -5802,7 +5928,7 @@ func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
 	preview.call("set_inventory_icon",kind,amount)
 	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	button.set_drag_preview(preview)
-	var data:Dictionary={"chest_item":kind,"from_inventory":deposit,"cell":active_storage_cell,"amount":amount,"offset":int(button.get_meta("chest_offset",0)),"source":button.get_meta("chest_source",Vector3i(0,-999,0)),"source_slot":int(button.get_meta("chest_slot",-1)) if not deposit else -1}
+	var data:Dictionary={"chest_item":kind,"from_inventory":deposit,"cell":active_storage_cell,"amount":amount,"offset":int(button.get_meta("chest_offset",0)),"source":button.get_meta("chest_source",Vector3i(0,-999,0)),"source_slot":int(button.get_meta("chest_slot",-1)) if not deposit else -1,"bag_source":int(button.get_meta("bag_index",-1)) if deposit else -1}
 	if deposit:
 		data["inventory_item"]=kind
 		data["inventory_amount"]=amount
@@ -5810,11 +5936,13 @@ func _chest_drag(_pos: Vector2,button: Button,deposit: bool) -> Variant:
 	return data
 
 func _chest_can_drop(_pos:Vector2,data:Variant,target_inventory:bool,target_button:Button=null)->bool:
+	if target_inventory and is_instance_valid(target_button) and (data is Dictionary and (data.get("from_inventory",false) or data.has("hotbar_slot"))):return _bag_can_drop(_pos,data,target_button)
 	if target_inventory and _hotbar_return_accept(_pos,data):return true
 	if not data is Dictionary or not data.has("chest_item") or not data.has("from_inventory") or not data.has("cell"):return false
 	if not data["chest_item"] is int or not data["from_inventory"] is bool or not data.get("amount") is int or not data.get("offset") is int or not data.get("source") is Vector3i:return false
 	if data["amount"]<1 or data["amount"]>64 or data["offset"]<0 or data["cell"]!=active_storage_cell:return false
 	var kind:=int(data["chest_item"])
+	if data["from_inventory"]!=target_inventory and _chest_bag_swap_allowed(data,target_inventory,target_button):return true
 	if not target_inventory and is_instance_valid(target_button):
 		var target:Vector3i=target_button.get_meta("chest_source",Vector3i(0,-999,0))
 		var slot:=int(target_button.get_meta("chest_slot",-1))
@@ -5825,14 +5953,29 @@ func _chest_can_drop(_pos:Vector2,data:Variant,target_inventory:bool,target_butt
 		var index:=int(data.get("source_slot",-1))
 		if source not in chest_group(active_storage_cell):return false
 		return not CHEST_LAYOUT.reposition(chest_slots_at(source),index,chest_slots_at(target),slot,source==target,kind,int(data["amount"])).is_empty()
+	if target_inventory and is_instance_valid(target_button):
+		var bag_target:=int(target_button.get_meta("bag_index",-1))
+		if bag_target<0 or bag_target>=INVENTORY_PAGE_SIZE:return false
+		var row:Array=backpack_slots[bag_target]
+		if int(row[0]) not in [0,kind] or int(row[1])>=BAG_LAYOUT.limit(kind):return false
 	if data["from_inventory"]==target_inventory:return false
 	return _chest_possible(kind,not target_inventory)
 
 func _chest_drop(pos:Vector2,data:Variant,target_inventory:bool,target_button:Button=null)->void:
+	if target_inventory and is_instance_valid(target_button) and data is Dictionary and (data.get("from_inventory",false) or data.has("hotbar_slot")):
+		_bag_drop(pos,data,target_button)
+		return
 	if target_inventory and _hotbar_return_accept(pos,data):
 		_hotbar_return_drop(pos,data)
 		return
 	if not _chest_can_drop(pos,data,target_inventory,target_button):return
+	if data["from_inventory"]!=target_inventory and _chest_bag_swap_allowed(data,target_inventory,target_button):
+		var bag_index:=int(target_button.get_meta("bag_index",-1)) if target_inventory else int(data.get("bag_source",-1))
+		var chest_index:=int(data["source_slot"]) if target_inventory else int(target_button.get_meta("chest_slot",-1))
+		var chest_cell:Vector3i=data["source"] if target_inventory else target_button.get_meta("chest_source",Vector3i(0,-999,0))
+		if lan_mode:lan.request_chest_bag_swap(active_storage_cell,chest_cell,chest_index,bag_index,not target_inventory,int(data["chest_item"]),int(data["amount"]))
+		else:chest_bag_swap(active_storage_cell,chest_cell,chest_index,bag_index,not target_inventory,int(data["chest_item"]),int(data["amount"]))
+		return
 	var kind:=int(data["chest_item"])
 	var target:Vector3i=Vector3i(0,-999,0)
 	var target_slot:=-1
@@ -5844,7 +5987,7 @@ func _chest_drop(pos:Vector2,data:Variant,target_inventory:bool,target_button:Bu
 			if lan_mode:lan.request_chest_reposition(active_storage_cell,data["source"],source_slot,target,target_slot,kind,int(data["amount"]))
 			else:chest_reposition(active_storage_cell,data["source"],source_slot,target,target_slot,kind,int(data["amount"]))
 			return
-	_chest_ui_transfer(kind,not target_inventory,int(data["amount"]),int(data["offset"]),data["source"],int(data.get("hotbar_slot",0)),target,target_slot,source_slot)
+	_chest_ui_transfer(kind,not target_inventory,int(data["amount"]),int(data["offset"]),data["source"],int(data.get("hotbar_slot",0)),target,target_slot,source_slot,int(data.get("bag_source",-1)),int(target_button.get_meta("bag_index",-1)) if target_inventory and is_instance_valid(target_button) else -1)
 
 func _make_chest_tile(parent: Control,kind: int,inventory_side: bool) -> Button:
 	var button:=Button.new()
@@ -5894,7 +6037,7 @@ func _make_storage_player_inventory(parent:Control,for_chest:bool) -> void:
 			tile=_make_furnace_slot(grid,"Espaço livre",func():pass)
 			tile.pressed.connect(_furnace_stack_click.bind(tile))
 			tile.gui_input.connect(_furnace_stack_right.bind(tile))
-			tile.set_drag_forwarding(_furnace_stack_drag.bind(tile),_hotbar_return_accept,_hotbar_return_drop)
+			tile.set_drag_forwarding(_furnace_stack_drag.bind(tile),_bag_can_drop.bind(tile),_bag_drop.bind(tile))
 		tile.custom_minimum_size=Vector2(86,78)
 		tiles.append(tile)
 	var navigation:=HBoxContainer.new()
@@ -5942,26 +6085,26 @@ func _refresh_station_player_inventory(key:int) -> void:
 	var query:=inventory_search_key(view["search"].text)
 	var buttons:Dictionary=chest_inventory_buttons if key==CHEST else furnace_available_buttons
 	buttons.clear()
-	var rows:=inventory_visible_stacks(query)
+	var rows:=inventory_cell_rows(query)
 	view["blanks"].clear()
 	var furnace_state:Dictionary=furnace_states.get(active_storage_cell,{})
 	station_inventory_page=0
 	var offsets:Dictionary={}
 	for index in range(INVENTORY_PAGE_SIZE):
 		var tile:Button=view["tiles"][index]
-		var row:Vector2i=rows[index] if index<rows.size() else Vector2i.ZERO
+		var cell:Array=rows[index]
+		var row:=Vector2i(int(cell[1]),int(cell[2]))
+		tile.set_meta("bag_index",int(cell[0]))
 		tile.set_meta("chest_kind",row.x)
 		tile.set_meta("chest_count",row.y)
-		var offset:=int(offsets.get(row.x,0))
+		var offset:=BAG_LAYOUT.offset(backpack_slots,int(cell[0]),row.x) if int(cell[0])>=0 else 0
 		tile.set_meta("chest_offset",offset)
 		offsets[row.x]=offset+row.y
 		tile.get_child(0).call("set_inventory_icon",row.x,row.y)
 		if row.x>0 and not buttons.has(row.x):buttons[row.x]=tile
-		tile.disabled=row.x==AIR or (not _chest_item_allowed(row.x) if key==CHEST else (_furnace_pending() or not _furnace_source_available(furnace_state,row.x)))
+		tile.disabled=false # physical backpack cells remain drag targets in any station
 		# A blank chest inventory tile must still accept drops from the chest.
-		if row.x==AIR:
-			view["blanks"].append(tile)
-			if key==CHEST:tile.disabled=false
+		if row.x==AIR:view["blanks"].append(tile)
 		tile.tooltip_text="%s × %d · pilha de até 64" % [item_name(row.x),row.y] if row.x>0 else "Espaço livre"
 		if row.x>0 and durable_item(row.x):
 			var uses:=equipment_items(row.x)
@@ -5973,12 +6116,12 @@ func _refresh_station_player_inventory(key:int) -> void:
 	_fit_storage_panel.call_deferred()
 
 func _furnace_stack_click(tile:Button)->void:
-	_furnace_inventory_click(_chest_slot_kind(tile),int(tile.get_meta("chest_count",0)))
+	_furnace_inventory_click(_chest_slot_kind(tile),int(tile.get_meta("chest_count",0)),int(tile.get_meta("bag_index",-1)))
 
 func _furnace_stack_right(event:InputEvent,tile:Button)->void:
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
 		var amount:=int(tile.get_meta("chest_count",0))
-		_furnace_inventory_click(_chest_slot_kind(tile),amount if event.shift_pressed else _half_stack(amount))
+		_furnace_inventory_click(_chest_slot_kind(tile),amount if event.shift_pressed else _half_stack(amount),int(tile.get_meta("bag_index",-1)))
 		get_viewport().set_input_as_handled()
 
 func _furnace_stack_drag(pos:Vector2,tile:Button)->Variant:
@@ -6114,7 +6257,7 @@ func make_storage_panel(root: Control) -> void:
 	ingredients.add_child(raw_label)
 	furnace_input_slot=_make_furnace_slot(ingredients,"Material para fundir",_furnace_withdraw.bind(FURNACE_QUEUE.RAW))
 	furnace_input_slot.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
-	furnace_input_slot.set_drag_forwarding(Callable(),_furnace_can_drop.bind(FURNACE_QUEUE.RAW),_furnace_drop.bind(FURNACE_QUEUE.RAW))
+	furnace_input_slot.set_drag_forwarding(_furnace_output_drag.bind(FURNACE_QUEUE.RAW,furnace_input_slot),_furnace_can_drop.bind(FURNACE_QUEUE.RAW),_furnace_drop.bind(FURNACE_QUEUE.RAW))
 	furnace_input_slot.gui_input.connect(_furnace_slot_right.bind(FURNACE_QUEUE.RAW))
 	var fuel_label:=Label.new()
 	fuel_label.text="Combustível"
@@ -6122,7 +6265,7 @@ func make_storage_panel(root: Control) -> void:
 	ingredients.add_child(fuel_label)
 	furnace_fuel_slot=_make_furnace_slot(ingredients,"Combustível da fornalha",_furnace_withdraw.bind(FURNACE_QUEUE.FUEL))
 	furnace_fuel_slot.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
-	furnace_fuel_slot.set_drag_forwarding(Callable(),_furnace_can_drop.bind(FURNACE_QUEUE.FUEL),_furnace_drop.bind(FURNACE_QUEUE.FUEL))
+	furnace_fuel_slot.set_drag_forwarding(_furnace_output_drag.bind(FURNACE_QUEUE.FUEL,furnace_fuel_slot),_furnace_can_drop.bind(FURNACE_QUEUE.FUEL),_furnace_drop.bind(FURNACE_QUEUE.FUEL))
 	furnace_fuel_slot.gui_input.connect(_furnace_slot_right.bind(FURNACE_QUEUE.FUEL))
 	var arrow:=Label.new()
 	arrow.text="→"
@@ -6140,6 +6283,7 @@ func make_storage_panel(root: Control) -> void:
 	furnace_output_slot=_make_furnace_slot(result_box,"Recolher resultado",_furnace_withdraw.bind(FURNACE_QUEUE.RESULT))
 	furnace_output_slot.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
 	furnace_output_slot.gui_input.connect(_furnace_slot_right.bind(FURNACE_QUEUE.RESULT))
+	furnace_output_slot.set_drag_forwarding(_furnace_output_drag.bind(FURNACE_QUEUE.RESULT,furnace_output_slot),Callable(),Callable())
 	furnace_progress=ProgressBar.new()
 	furnace_progress.max_value=5.0
 	furnace_progress.custom_minimum_size=Vector2(108,21)
@@ -6909,7 +7053,7 @@ func _select_book_recipe(index: int) -> void:
 	# Only existing ingredients are reserved. Grey ghost ingredients are UI
 	# hints and never enter craft_cells, amounts, inventory or network RPC.
 	_clear_recipe_preview()
-	craft_hotbar_reserved.clear()
+	craft_hotbar_reserved.clear();craft_bag_reserved.clear()
 	_craft_release_cursor()
 	var remaining: Dictionary={}
 	for kind: int in recipe_ingredients(entry[1]): remaining[kind]=stock(kind)
@@ -6923,7 +7067,7 @@ func _select_book_recipe(index: int) -> void:
 	refresh_craft_grid()
 
 func build_craft_grid(bench: bool) -> void:
-	craft_hotbar_reserved.clear()
+	craft_hotbar_reserved.clear();craft_bag_reserved.clear()
 	_clear_recipe_preview()
 	_set_recipe_book(false)
 	_reset_craft_gesture()
@@ -7044,6 +7188,19 @@ func _craft_explicit_debits(needs:Dictionary,batches:int)->Array:
 			used[kind]=int(used.get(kind,0))+count
 	return rows
 
+func _craft_bag_explicit(needs:Dictionary,batches:int,hotbar_debits:Array)->Array:
+	var used:Dictionary={}
+	for row:Array in hotbar_debits:used[int(row[1])]=int(used.get(int(row[1]),0))+int(row[2])
+	var out:Array=[]
+	for index:int in craft_bag_reserved.keys():
+		var old:Array=craft_bag_reserved[index]
+		var kind:=int(old[0])
+		if index>=backpack_slots.size() or int(backpack_slots[index][0])!=kind:continue
+		var take:=mini(mini(int(old[1]),int(backpack_slots[index][1])),maxi(0,int(needs.get(kind,0))*batches-int(used.get(kind,0))))
+		if take>0:
+			out.append([index,kind,take]);used[kind]=int(used.get(kind,0))+take
+	return out
+
 func _plan_craft_hotbar(needs:Dictionary,batches:int,explicit:Array=[])->Dictionary:
 	var totals:Dictionary={}
 	for kind:int in needs:totals[kind]=int(needs[kind])*batches
@@ -7060,6 +7217,10 @@ func _craft_accept(_pos: Vector2,data: Variant,slot: int) -> bool:
 	if origin>0:
 		if origin>6 or slot_items[origin-1]!=kind:return false
 		available=mini(_craft_available(kind),_craft_hotbar_free(origin))
+	elif int(data.get("bag_source",-1))>=0:
+		var src:=int(data["bag_source"])
+		if src>=backpack_slots.size() or int(backpack_slots[src][0])!=kind:return false
+		available=mini(available,maxi(0,int(backpack_slots[src][1])-int(craft_bag_reserved.get(src,[kind,0])[1])))
 	return available>0 and (craft_cells[slot]!=kind or craft_amounts[slot]<CRAFT_STACK_LIMIT)
 
 func _craft_drop(pos: Vector2,data: Variant,slot: int) -> void:
@@ -7068,10 +7229,13 @@ func _craft_drop(pos: Vector2,data: Variant,slot: int) -> void:
 	var previous:=craft_amounts[slot] if craft_cells[slot]==kind else 0
 	var origin:=int(data.get("hotbar_slot",0))
 	var available:=mini(_craft_available(kind),_craft_hotbar_free(origin)) if origin>0 else _craft_backpack_available(kind)
+	var bag_src:=int(data.get("bag_source",-1))
+	if origin==0 and bag_src>=0:available=mini(available,maxi(0,int(backpack_slots[bag_src][1])-int(craft_bag_reserved.get(bag_src,[kind,0])[1])))
 	var amount:=mini(mini(clampi(int(data.get("inventory_amount",1)),1,CRAFT_STACK_LIMIT),available),CRAFT_STACK_LIMIT-previous)
 	if amount>0:
 		_craft_set_slot(slot,kind,previous+amount)
 		if origin>0:craft_hotbar_reserved[origin]=[kind,int(craft_hotbar_reserved.get(origin,[kind,0])[1])+amount]
+		elif bag_src>=0:craft_bag_reserved[bag_src]=[kind,int(craft_bag_reserved.get(bag_src,[kind,0])[1])+amount]
 	refresh_craft_grid()
 
 func _craft_update_cursor(pos: Vector2=Vector2.INF) -> void:
@@ -7581,7 +7745,7 @@ func _pick_recipe(index: int) -> void:
 	var old:=craft_cells.duplicate()
 	var old_amounts:=craft_amounts.duplicate()
 	_clear_recipe_preview()
-	craft_hotbar_reserved.clear()
+	craft_hotbar_reserved.clear();craft_bag_reserved.clear()
 	_craft_release_cursor()
 	for i in range(craft_cells.size()): _craft_set_slot(i,int(entry[1][i]),1 if int(entry[1][i])!=AIR else 0)
 	if craft_grid_result().x!=int(entry[0]):
@@ -7665,18 +7829,26 @@ func take_craft_result(maximum: bool=false) -> void:
 	var needs:=recipe_ingredients(craft_cells)
 	if not inventory_recipe_fits(needs,result.x,result.y,batches):return
 	var debits:=_craft_explicit_debits(needs,batches)
+	var bag_debits:=_craft_bag_explicit(needs,batches,debits)
+	var total_needs:Dictionary={}
+	for kind:int in needs:total_needs[kind]=int(needs[kind])*batches
+	var bag_plan:=LAN_SESSION.STORE.physical_craft_bag_debits(backpack_slots,total_needs,debits,bag_debits)
+	if bag_plan.is_empty():return
 	var plan:=_plan_craft_hotbar(needs,batches,debits)
 	if plan.is_empty():return
 	var trial:=inventory_snapshot()
 	for kind:int in needs:trial[kind]=int(trial.get(kind,0))-int(needs[kind])*batches
 	trial[result.x]=int(trial.get(result.x,0))+result.y*batches
-	if not LAN_SESSION.STORE.inventory_layout_fits(trial,plan["slots"],plan["amounts"]):return
+	if not LAN_SESSION.STORE.inventory_layout_fits(trial,plan["slots"],plan["amounts"],bag_plan["rows"]):return
 	_clear_recipe_preview()
 	if lan_mode:
-		if is_instance_valid(lan):lan.call("request_craft",craft_cells.duplicate(),batches,active_bench_cell,debits)
+		if is_instance_valid(lan):lan.call("request_craft",craft_cells.duplicate(),batches,active_bench_cell,debits,bag_debits)
 		refresh_craft_grid()
 		return
 	_apply_hotbar_layout(plan)
+	backpack_slots=bag_plan["rows"]
+	for row:Array in bag_debits:
+		if craft_bag_reserved.has(int(row[0])):craft_bag_reserved[int(row[0])][1]=maxi(0,int(craft_bag_reserved[int(row[0])][1])-int(row[2]))
 	for row:Array in debits:
 		var slot:=int(row[0])
 		if craft_hotbar_reserved.has(slot):craft_hotbar_reserved[slot][1]=maxi(0,int(craft_hotbar_reserved[slot][1])-int(row[2]))
@@ -7713,15 +7885,12 @@ func refresh_inventory() -> void:
 		inventory_items.remove_child(child)
 		child.queue_free()
 	var key:=inventory_search_key(inventory_search.text) if is_instance_valid(inventory_search) else ""
-	var rows:=inventory_visible_stacks(key)
+	var rows:=inventory_cell_rows(key)
 	inventory_page=0
-	var offsets:Dictionary={}
-	for row:Vector2i in rows:
-		var offset:=int(offsets.get(row.x,0))
-		add_inventory_circle(row.x,row.y,offset)
-		offsets[row.x]=offset+row.y
-	while inventory_items.get_child_count()<INVENTORY_PAGE_SIZE:
-		add_inventory_circle(0,0)
+	for row:Array in rows:
+		var index:=int(row[0]);var kind:=int(row[1]);var amount:=int(row[2])
+		var offset:=BAG_LAYOUT.offset(backpack_slots,index,kind) if index>=0 else 0
+		add_inventory_circle(kind,amount,offset,index)
 	if is_instance_valid(inventory_count_label):
 		inventory_count_label.text=inventory_capacity_count_text()
 	if is_instance_valid(inventory_page_label):
@@ -7887,11 +8056,12 @@ func craft_recipe(item: int) -> bool:
 	hud_update()
 	return true
 
-func add_inventory_circle(item: int, amount: int,offset:int=0) -> void:
+func add_inventory_circle(item:int,amount:int,offset:int=0,bag_index:int=-1)->void:
 	var button:=Button.new()
 	button.custom_minimum_size=Vector2(86,78)
 	button.flat=true
 	button.focus_mode=Control.FOCUS_NONE
+	button.set_meta("bag_index",bag_index)
 	if item>0:
 		button.set_meta("inventory_stack_count",amount)
 		button.set_meta("inventory_stack_offset",offset)
@@ -7900,9 +8070,9 @@ func add_inventory_circle(item: int, amount: int,offset:int=0) -> void:
 		if item==ITEM_WOOD_SWORD and not sword_durability.is_empty(): button.tooltip_text+=" | Durabilidade %d/30" % sword_durability[0]
 		if item in NEW_TOOLS or item in BUCKET_ITEMS: button.tooltip_text+=" | Durabilidade %d/%d" % [tool_remaining(item),tool_max(item)]
 		button.pressed.connect(_assign_inventory_item.bind(item))
-		button.set_drag_forwarding(_inventory_drag.bind(item,button),_hotbar_return_accept,_hotbar_return_drop)
+		button.set_drag_forwarding(_inventory_drag.bind(item,button),_bag_can_drop.bind(button),_bag_drop.bind(button))
 	else:
-		button.set_drag_forwarding(Callable(),_hotbar_return_accept,_hotbar_return_drop)
+		button.set_drag_forwarding(Callable(),_bag_can_drop.bind(button),_bag_drop.bind(button))
 	inventory_items.add_child(button)
 	var icon: Control=HOTBAR.new()
 	button.add_child(icon)
@@ -7921,7 +8091,31 @@ func _inventory_drag(_at: Vector2,item: int,source: Control) -> Variant:
 	preview.call("set_inventory_icon",item,amount)
 	preview.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	source.set_drag_preview(preview)
-	return {"inventory_item":item,"inventory_amount":amount,"inventory_offset":int(source.get_meta("inventory_stack_offset",0))}
+	return {"inventory_item":item,"inventory_amount":amount,"inventory_offset":int(source.get_meta("inventory_stack_offset",0)),"bag_source":int(source.get_meta("bag_index",-1))}
+
+func _bag_can_drop(_pos:Vector2,data:Variant,button:Button)->bool:
+	if not _hotbar_editable() or not data is Dictionary:return false
+	var target:=int(button.get_meta("bag_index",-1))
+	if target<0 or target>=INVENTORY_PAGE_SIZE:return false
+	if data.has("furnace_source_slot"):
+		if active_storage_kind!=FURNACE or _furnace_pending():return false
+		var kind:=int(data.get("furnace_item",0));var row:Array=backpack_slots[target]
+		return kind>0 and int(row[0]) in [0,kind] and int(row[1])<BAG_LAYOUT.limit(kind) and inventory_room(kind)>0
+	if data.has("hotbar_slot"):
+		return _hotbar_return_accept(_pos,data) and not LAN_SESSION.STORE.physical_bag_move(inventory_snapshot(),slot_items,slot_amounts,backpack_slots,int(data["hotbar_slot"]),0,int(data["hotbar_kind"]),int(data["hotbar_amount"]),-1,target).is_empty()
+	if not data.has("inventory_item") or not data.has("bag_source"):return false
+	var source:=int(data["bag_source"])
+	var kind:=int(data["inventory_item"])
+	var amount:=int(data.get("inventory_amount",0))
+	if _craft_reserved(kind)>0:return false
+	return not BAG_LAYOUT.reposition(backpack_slots,source,target,kind,amount).is_empty()
+
+func _bag_drop(pos:Vector2,data:Variant,button:Button)->void:
+	if not _bag_can_drop(pos,data,button):return
+	var target:=int(button.get_meta("bag_index",-1))
+	if data.has("furnace_source_slot"):_furnace_ui_transfer(int(data["furnace_source_slot"]),false,int(data["furnace_item"]),int(data["amount"]),0,-1,target)
+	elif data.has("hotbar_slot"):_move_hotbar(int(data["hotbar_slot"]),0,int(data["hotbar_kind"]),int(data["hotbar_amount"]),0,-1,target)
+	else:_move_hotbar(0,0,int(data["inventory_item"]),int(data["inventory_amount"]),int(data.get("inventory_offset",0)),int(data["bag_source"]),target)
 
 func hotbar_slot_at(pos: Vector2) -> int:
 	var start: float=(hotbar.size.x-78.0*6.0)/2.0
@@ -7944,19 +8138,19 @@ func _equipment_snapshot()->Dictionary:
 func _apply_equipment_order(tools:Dictionary)->void:
 	for kind:int in tools:equipment_items(kind).assign(tools[kind])
 
-func _move_hotbar(source:int,target:int,kind:int,amount:int,bag_offset:int=0)->bool:
+func _move_hotbar(source:int,target:int,kind:int,amount:int,bag_offset:int=0,bag_source:int=-1,bag_target:int=-1)->bool:
 	_reconcile_hotbar()
 	_prune_craft_hotbar()
 	if craft_hotbar_reserved.has(source) or craft_hotbar_reserved.has(target):return false
-	var layout:=LAN_SESSION.STORE.hotbar_move(inventory_snapshot(),slot_items,slot_amounts,source,target,kind,amount)
+	var layout:=LAN_SESSION.STORE.physical_bag_move(inventory_snapshot(),slot_items,slot_amounts,backpack_slots,source,target,kind,amount,bag_source,bag_target)
 	if layout.is_empty():
 		hit_text="Não há espaço para mover essa pilha."
 		return false
 	if lan_mode:
 		if not is_instance_valid(lan) or not lan.ready_for_play or lan.hotbar_pending:return false
-		return bool(lan.request_hotbar_move(source,target,kind,amount,bag_offset))
+		return bool(lan.request_hotbar_move(source,target,kind,amount,bag_offset,bag_source,bag_target))
 	var tools:=_equipment_snapshot()
-	var ordered:=LAN_SESSION.STORE.hotbar_reorder_tools(tools,slot_items,layout["slots"],source,target,kind,bag_offset)
+	var ordered:=LAN_SESSION.STORE.physical_tool_order(tools,slot_items,backpack_slots,layout,source,target,kind,bag_offset,bag_source,bag_target)
 	if not tools.is_empty() and ordered.is_empty():return false
 	_apply_equipment_order(ordered)
 	_apply_hotbar_layout(layout)
@@ -8032,7 +8226,7 @@ func _hotbar_receive_drop(pos: Vector2,data: Variant) -> void:
 		_move_hotbar(int(data["hotbar_slot"]),slot,int(data["hotbar_kind"]),int(data["hotbar_amount"]))
 	else:
 		var kind:=int(data["inventory_item"])
-		if _move_hotbar(0,slot,kind,mini(int(data.get("inventory_amount",1)),LAN_SESSION.STORE.inventory_stack_size(kind)),int(data.get("inventory_offset",0))):
+		if _move_hotbar(0,slot,kind,mini(int(data.get("inventory_amount",1)),LAN_SESSION.STORE.inventory_stack_size(kind)),int(data.get("inventory_offset",0)),int(data.get("bag_source",-1))):
 			selected=slot
 			if is_instance_valid(inventory_slot):inventory_slot.select(slot-1)
 			hud_update()
@@ -8083,7 +8277,7 @@ func set_inventory(open: bool,bench: bool=false,bench_cell: Vector3i=Vector3i(0,
 	else:
 		inventory_search.release_focus()
 		_clear_recipe_preview()
-		craft_hotbar_reserved.clear()
+		craft_hotbar_reserved.clear();craft_bag_reserved.clear()
 		craft_cells.fill(0)
 		craft_amounts.fill(0)
 		craft_amount_kinds.fill(0)
@@ -8535,7 +8729,7 @@ func lan_apply_tools(rows: Array) -> void:
 		if active_storage_kind in [CHEST,FURNACE]: refresh_storage_panel()
 		else: refresh_inventory()
 
-func lan_apply_inventory(rows: Array,layout_slots:Array=[],layout_amounts:Array=[]) -> void:
+func lan_apply_inventory(rows:Array,layout_slots:Array=[],layout_amounts:Array=[],layout_bag:Array=[])->void:
 	hotbar_syncing=true
 	var inv: Dictionary={}
 	for row in rows:
@@ -8545,6 +8739,7 @@ func lan_apply_inventory(rows: Array,layout_slots:Array=[],layout_amounts:Array=
 	if layout_slots.size()==6 and layout_amounts.size()==6:
 		slot_items.assign(layout_slots)
 		slot_amounts.assign(layout_amounts)
+	backpack_slots=BAG_LAYOUT.reconcile(LAN_SESSION.STORE.hotbar_backpack(inv,slot_items,slot_amounts),layout_bag)
 	hotbar_syncing=false
 	_reconcile_hotbar()
 	hud_update()
@@ -8585,10 +8780,10 @@ func lan_restore_profile(record: Dictionary) -> void:
 	hunger=clampf(float(record.get("hunger",100.0)),0.0,100.0)
 	starving_timer=clampf(float(record.get("starving_timer",0.0)),0.0,4.999999)
 	selected=clampi(int(record["selected"]),1,6)
-	var layout:=LAN_SESSION.STORE.hotbar_reconcile(LAN_SESSION.STORE.inventory_from_rows(record["inventory"]),record["slots"],record.get("hotbar_amounts",[]))
+	var layout:=LAN_SESSION.STORE.physical_layout(LAN_SESSION.STORE.inventory_from_rows(record["inventory"]),record["slots"],record.get("hotbar_amounts",[]),record.get("backpack_slots",[]))
 	hotbar_syncing=true
 	lan_apply_tools(record.get("tools",[]))
-	lan_apply_inventory(record["inventory"],layout["slots"],layout["amounts"])
+	lan_apply_inventory(record["inventory"],layout["slots"],layout["amounts"],layout["bag_rows"])
 	lan_apply_wolf_armor(record.get("wolf_armor",[]))
 	update_health()
 
@@ -8599,13 +8794,15 @@ func lan_craft_result(ok: bool,kind: int,amount: int) -> void:
 	if inventory_open: refresh_inventory()
 	hud_update()
 
-func lan_craft_batch_result(ok: bool,kind: int,amount: int,batches: int,rows: Array,slots:Array=[],amounts:Array=[],debits:Array=[]) -> void:
+func lan_craft_batch_result(ok:bool,kind:int,amount:int,batches:int,rows:Array,slots:Array=[],amounts:Array=[],debits:Array=[],bag_rows:Array=[],bag_debits:Array=[])->void:
 	if ok:
+		for row:Array in bag_debits:
+			if craft_bag_reserved.has(int(row[0])):craft_bag_reserved[int(row[0])][1]=maxi(0,int(craft_bag_reserved[int(row[0])][1])-int(row[2]))
 		for row:Array in debits:
 			var slot:=int(row[0])
 			if craft_hotbar_reserved.has(slot):craft_hotbar_reserved[slot][1]=maxi(0,int(craft_hotbar_reserved[slot][1])-int(row[2]))
 		_craft_consume_reservations(batches)
-	lan_apply_inventory(rows,slots,amounts)
+	lan_apply_inventory(rows,slots,amounts,bag_rows)
 	hit_text="LAN: fabricou %s × %d" % [item_name(kind),amount] if ok else "LAN: receita recusada pelo anfitrião."
 	if is_instance_valid(recipe_book_panel) and recipe_book_panel.visible: recipe_feedback.text=hit_text
 	hud_update()
@@ -8837,7 +9034,7 @@ func save_lab() -> bool:
 	for p: Vector3i in crop_growth: crops.append([p.x,p.y,p.z,crop_growth[p],int(crop_kinds.get(p,ITEM_SEED))])
 	var signs:Array=[]
 	for p:Vector3i in sign_texts: signs.append([p.x,p.y,p.z,str(sign_texts[p])])
-	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"wolf_hide_count":wolf_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"hotbar_amounts":slot_amounts,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"chest_slot_layouts":chest_layout_rows,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
+	var payload: Dictionary={"sapling_sites":lan_tree_sapling_rows(),"signs":signs,"edits":entries,"suppressed_trees":suppressed,"counts":[grass_count,dirt_count,stone_count,wood_count,leaf_count,apple_count,sapling_count,plank_count,stick_count,bucket_count,water_bucket_count,workbench_count],"coal_ore_count":coal_ore_count,"iron_ore_count":iron_ore_count,"iron_ingot_count":iron_ingot_count,"seed_count":seed_count,"carrot_count":carrot_count,"farm_stock":farm_stock,"rabbit_hide_count":rabbit_hide_count,"wolf_hide_count":wolf_hide_count,"crops":crops,"health":health,"hunger":hunger,"oxygen":oxygen,"drown_timer":drown_timer,"starving_timer":starving_timer,"apples":fruits,"slots":slot_items,"hotbar_amounts":slot_amounts,"backpack_slots":backpack_slots,"selected":selected,"plantings":plants,"planted":planted,"day_clock":day_clock,"command_history":command_history,"player_pose":player_pose_for_save(),"water_sources":water_sources,"removed_water_sources":removed_sources,"club_durability":club_durability,"sword_durability":sword_durability,"tool_durability":tool_durability,"structure_counts":structure_counts,"structure_orientation":orientations,"chest_contents":chests,"chest_slot_layouts":chest_layout_rows,"furnace_states":furnaces,"charcoal_count":charcoal_count,"arrow_count":arrow_count,"worn_armor":worn_armor,"bed_spawn":saved_bed_spawn()}
 	payload["removed_grass_tufts"]=grass_tuft_rows()
 	if world_biomes:
 		payload["world_profile"]="biomes-v1"
@@ -9017,6 +9214,7 @@ func load_lab(force_headless: bool=false) -> void:
 			if not TORCH_RULES.whole(saved_slots[i],0,76): continue
 			var kind:=int(saved_slots[i])
 			if kind in [AIR,GRASS,DIRT,STONE,WOOD,LEAVES,ITEM_APPLE,ITEM_SAPLING,PLANKS,ITEM_STICK,ITEM_BUCKET,ITEM_WATER_BUCKET,ITEM_IRON_BUCKET,ITEM_IRON_WATER_BUCKET,ITEM_CLUB,WORKBENCH,ITEM_WOOD_SWORD,ITEM_WOOD_PICK,ITEM_STONE_PICK,ITEM_IRON_PICK,ITEM_WOOD_AXE,ITEM_STONE_AXE,ITEM_WOOD_SHOVEL,ITEM_STONE_SHOVEL,ITEM_STONE_SWORD,DOOR,WOOD_FENCE,WOOD_GATE,WOOD_LADDER,CHEST,FURNACE,TORCH,WOOD_STAIRS,ITEM_CHARCOAL,COAL_ORE,IRON_ORE,ITEM_SEED,ITEM_CARROT,ITEM_IRON_INGOT,BED,ITEM_HELMET,ITEM_CHESTPLATE,ITEM_LEGGINGS,ITEM_BOOTS,ITEM_SHIELD,ITEM_BOW,ITEM_ARROW,SAND,GLASS,WOOD_SLAB,WOOD_ROOF,WOOD_SIGN,ITEM_WHEAT_SEED,ITEM_WHEAT,ITEM_POTATO_SEED,ITEM_POTATO,ITEM_BREAD,HAY_BLOCK,ITEM_RABBIT_HIDE,ITEM_WOLF_HIDE,ITEM_WOOD_BOWL,ITEM_VEGETABLE_STEW]+WOLF_ARMOR_ITEMS+[ITEM_WOOD_HOE]: slot_items[i]=kind
+	backpack_slots=data.get("backpack_slots",[]).duplicate(true) if data.get("backpack_slots",[]) is Array else []
 	if data.get("hotbar_amounts",[]) is Array and data.get("hotbar_amounts",[]).size()==6:
 		slot_amounts.assign(data["hotbar_amounts"])
 		_reconcile_hotbar()
@@ -9093,7 +9291,7 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	world_biomes=terrain_generation in [3,4,5,6] or (not lan_mode and terrain_generation==1 and ("--biomas" in lan_args or "--biomes" in lan_args))
 	prepare_biome_water()
-	get_window().title = "Reino Goblin 0.1.93"
+	get_window().title = "Reino Goblin 0.1.94"
 	material.vertex_color_use_as_albedo=true
 	material.albedo_texture=make_texture()
 	glass_material.albedo_texture=make_glass_texture()
@@ -11690,7 +11888,7 @@ func hud_update() -> void:
 	var layer := floori(pos.y+0.001)
 	var ground := height_at(floori(pos.x),floori(pos.z))+1
 	var depth := maxi(0,ground-layer)
-	hud.text="REINO GOBLIN • 0.1.93 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
+	hud.text="REINO GOBLIN • 0.1.94 | %s\n%d FPS | %d chamadas de desenho | %d setores\nÚltima malha: %.1f ms | etapa: %.1f ms | fila: %d\nPedra: %d | Terra: %d | Grama: %d\nWASD: mover | Ctrl: correr | Shift: borda/mergulho | Espaço: pular | Esq: escavar | Dir: colocar | E: inventário | Meio: selecionar | Q: soltar | T: comandos | ESC: menu\nX: %d | Y: %d | Z: %d | Profundidade: %d m\nAlvo: %s\n%s" % [day_label(),Engine.get_frames_per_second(),Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),chunks.size(),mesh_ms,stream_slice_ms,stream_queue.size()+(0 if stream_job.is_empty() else 1),stone_count,dirt_count,grass_count,floori(pos.x),layer,floori(pos.z),depth,target_text+(" | Nadando: Espaço sobe, Shift mergulha" if swimming else ""),hit_text]
 
 	if lan_mode:
 		hud.text+="\n"+str(lan.get("status")) if is_instance_valid(lan) else "\nLAN: iniciando"
