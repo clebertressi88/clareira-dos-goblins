@@ -262,6 +262,8 @@
 
           $creative=Run-Godot '--headless --path Voxel-Lab --script res://test_creative.gd' (Join-Path $testRoot 'creative-solo')
           if ($creative -notmatch 'CREATIVE SOLO errors=0') {throw 'Criativo solo falhou.'}
+          $creativeCatalog=Run-Godot '--headless --path Voxel-Lab --script res://test_creative_catalog.gd' (Join-Path $testRoot 'creative-catalog')
+          if ($creativeCatalog -notmatch 'CREATIVE CATALOG items=79 placeable=17 errors=0') {throw 'Catálogo criativo visual/isolamento falhou.'}
           $hostJob=Start-Godot '--headless --path Voxel-Lab --script res://test_creative.gd -- --lan-host 127.0.0.1' (Join-Path $testRoot 'creative-host')
           Start-Sleep -Seconds 6
           $guestJob=Start-Godot '--headless --path Voxel-Lab --script res://test_creative.gd -- --lan-join 127.0.0.1' (Join-Path $testRoot 'creative-guest')
