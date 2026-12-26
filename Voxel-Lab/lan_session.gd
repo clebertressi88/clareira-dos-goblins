@@ -60,6 +60,9 @@ var avatar_meshes: Dictionary = {}
 var positions: Dictionary = {}
 var previous_positions: Dictionary={}
 var pose_motion: Dictionary={}
+# A per-peer epoch excludes old unreliable poses after a reliable host teleport.
+var admin_tp_serials:Dictionary={}
+var local_admin_tp_serial:=0
 const PLAYER_BODY_LAYER:=16
 const PLAYER_CONTACT_RANGE:=.68
 const PLAYER_CONTACT_SKIN:=.608
@@ -225,9 +228,12 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 			profiles["host"]["tools"]=[]
 		participants[1]="host"
 		participant_slots[1]=1
-		participant_names[1]="Anfitrião"
+		var host_name:=device_nickname
+		if host_name.is_empty():host_name=STORE.clean_name(str(profiles["host"].get("display_name","")))
+		if host_name.is_empty():host_name="Anfitrião"
+		participant_names[1]=host_name
 		local_slot=1
-		local_label=_slot_label(1,"Anfitrião")
+		local_label=_slot_label(1,host_name)
 		inventories[1]=STORE.inventory_from_rows(profiles["host"]["inventory"])
 		_profile_hotbar(1)
 		game.lan_restore_profile(profiles["host"])
@@ -274,7 +280,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: mundo %s em %s:%d | 1/%d jogadores | PvP %s" % ["recuperado" if host_recovered else "salvo",address,PORT,MAX_PLAYERS,"ligado" if pvp else "desligado"]
 		discovery=DISCOVERY.new()
 		add_child(discovery)
-		discovery.call("start_advertising",address,pvp,"127.0.0.1" if address.begins_with("127.") else "255.255.255.255",terrain_generation)
+		discovery.call("start_advertising",address,pvp,"127.0.0.1" if address.begins_with("127.") else "255.255.255.255",terrain_generation,str(participant_names.get(1,"Anfitrião")))
 		_refresh_capacity()
 	else:
 		status="LAN: conectando a %s:%d" % [address,PORT]
@@ -310,7 +316,7 @@ func _capture_host() -> void:
 	record["tools"]=profiles["host"].get("tools",[]).duplicate(true)
 	record["wolf_armor"]=profiles["host"].get("wolf_armor",[]).duplicate(true)
 	record["bed_spawn"]=profiles["host"].get("bed_spawn",[]).duplicate()
-	record["display_name"]="Anfitrião"
+	record["display_name"]=str(participant_names.get(1,"Anfitrião"))
 	record["preferred_slot"]=1
 	if STORE.valid_profile(record): profiles["host"]=record
 	positions[1]=game.player.position
@@ -638,6 +644,7 @@ func _peer_left(id: int) -> void:
 	positions.erase(id)
 	previous_positions.erase(id)
 	pose_motion.erase(id)
+	admin_tp_serials.erase(id)
 	contact_forces.erase(id)
 	rotations.erase(id)
 	last_actions.erase(id)
@@ -815,6 +822,7 @@ func _perf__process(dt: float) -> void:
 	else:
 		var report: Dictionary=game.lan_capture_profile()
 		report["drown_ack"]=local_drown_serial
+		report["admin_tp_ack"]=local_admin_tp_serial
 		if game.has_method("lan_set_oxygen"): report["eye_offset"]=game.camera.global_position-game.player.global_position
 		_submit_pose.rpc_id(1,report)
 
@@ -1070,8 +1078,89 @@ func _advance_player_contacts()->void:
 	# same survival serial. A separate unreliable_ordered RPC could be
 	# superseded by the following larger snapshot packet.
 
+func player_list_text()->String:
+	var rows:=PackedStringArray()
+	if hosting:
+		var peers:Array=participants.keys()
+		peers.sort_custom(func(a,b):return int(participant_slots[a])<int(participant_slots[b]))
+		for id:int in peers:
+			rows.append("%s (#%d · id:%d)" % [_slot_label(int(participant_slots[id]),str(participant_names.get(id,""))),int(participant_slots[id]),id])
+	else:
+		rows.append(local_label+" (você)")
+		for id:int in avatars:
+			var avatar:Node=avatars[id]
+			rows.append("%s (#%d · id:%d)" % [str(avatar.get_meta("lan_label","Jogador")),int(avatar.get_meta("lan_slot",0)),id])
+	return "Jogadores: " + ", ".join(rows)
+
+func _admin_tp_peer(selector:String)->int:
+	var query:=selector.strip_edges().to_lower()
+	if query.is_empty():return 0
+	var matches:Array[int]=[]
+	for id:int in participants:
+		var slot:=int(participant_slots.get(id,0))
+		var name:=str(participant_names.get(id,""))
+		var hit:=false
+		if query.begins_with("#"):hit=query.substr(1).is_valid_int() and int(query.substr(1))==slot
+		elif query.begins_with("id:"):hit=query.substr(3).is_valid_int() and int(query.substr(3))==id
+		else:hit=query==name.to_lower() or query==_slot_label(slot,name).to_lower()
+		if hit:matches.append(id)
+	return matches[0] if matches.size()==1 else (-1 if matches.size()>1 else 0)
+
+# Only a local authoritative host may call this; no any_peer request RPC
+# exists that could give a guest an admin teleport.
+func admin_teleport_player(selector:String,cell:Vector3i)->String:
+	if not hosting or not multiplayer.is_server():return "Apenas o anfitrião pode teleportar outro jogador."
+	if not ready_for_play or save_failed or session_ending:return "Aguarde a sessão LAN estar pronta."
+	var id:=_admin_tp_peer(selector)
+	if id<0:return "Nome duplicado: use /jogadores e escolha #número ou id:número."
+	if id==0:return "Jogador não encontrado. Use /jogadores."
+	if id==1:return "Para se teleportar use /tp X Y Z."
+	if not positions.has(id) or not game.has_method("lan_admin_teleport_point"):return "Jogador não está pronto."
+	var point:Vector3=game.lan_admin_teleport_point(cell)
+	if not point.is_finite() or bed_spawn_occupied(point,id):return "Destino sem espaço e chão seguro, ou ocupado."
+	var identity:String=participants[id]
+	var previous:Array=profiles[identity]["pose"].duplicate()
+	var prev_pos:Vector3=positions[id]
+	var pose:Array=previous.duplicate()
+	pose[0]=point.x;pose[1]=point.y;pose[2]=point.z
+	profiles[identity]["pose"]=pose
+	positions[id]=point
+	if not save_now():
+		profiles[identity]["pose"]=previous
+		positions[id]=prev_pos
+		return "Não foi possível salvar; teleporte cancelado."
+	_wake_player(id)
+	_set_chest_viewer(id,Vector3i.ZERO,false)
+	mine_tickets.erase(id)
+	previous_positions.erase(id)
+	pose_motion.erase(id)
+	contact_forces.erase(id)
+	crouch_states[id]=false
+	hunger_activity[id]=HUNGER_RULES.IDLE
+	hunger_pose_ms[id]=Time.get_ticks_msec()
+	suffocation_elapsed.erase(id)
+	var serial:=int(admin_tp_serials.get(id,0))+1
+	admin_tp_serials[id]=serial
+	_admin_teleport.rpc_id(id,serial,point)
+	game.hit_text="Teleporte de %s concluído." % _slot_label(int(participant_slots[id]),str(participant_names[id]))
+	game.hud_update()
+	return ""
+
+@rpc("authority","call_remote","reliable")
+func _admin_teleport(serial:int,point:Vector3)->void:
+	if hosting or not ready_for_play or serial<=local_admin_tp_serial or not pose_valid(point,0.0):return
+	if not game.has_method("lan_admin_apply_teleport"):return
+	# Apply the authoritative point before acknowledging. Older reports can
+	# never roll host state back, even after the first acknowledged pose.
+	game.lan_admin_apply_teleport(point)
+	fall_death_pending=false
+	local_admin_tp_serial=serial
+	pose_timer=.10
+
 func _accept_profile(id: int,record: Dictionary) -> void:
 	if not participants.has(id) or not inventories.has(id): return
+	var epoch:Variant=record.get("admin_tp_ack",0)
+	if not STORE.whole(epoch,0,2000000000) or int(epoch)!=int(admin_tp_serials.get(id,0)):return
 	# Inventory and physical hotbar allocations are server-owned. Pose reports
 	# can change the selected slot but cannot overwrite quantity allocations.
 	var layout:=_profile_hotbar(id)
@@ -1305,6 +1394,10 @@ func _update_avatar(id: int,pos: Vector3,yaw: float,slot: int,nickname: String,c
 		avatar.rotation.y=yaw
 	else:
 		avatar=avatars[id]
+		var label:=_slot_label(slot,nickname)
+		if str(avatar.get_meta("lan_label",""))!=label:
+			avatar.set_meta("lan_label",label)
+			avatar.get_node("PlayerLabel").text=label
 		if avatar.global_position.distance_to(pos)>AVATAR_SNAP_DISTANCE:
 			avatar.global_position=pos
 			avatar.rotation.y=yaw
@@ -2430,12 +2523,12 @@ func _bed_result(row: Array,message: String,sleeping: bool) -> void:
 func request_fall_death() -> void:
 	if hosting or not ready_for_play or fall_death_pending: return
 	fall_death_pending=true
-	_fall_death_request.rpc_id(1)
+	_fall_death_request.rpc_id(1,local_admin_tp_serial)
 
 @rpc("any_peer","call_remote","reliable")
-func _fall_death_request() -> void:
+func _fall_death_request(epoch:int=0) -> void:
 	var id:=multiplayer.get_remote_sender_id()
-	if multiplayer.is_server() and participants.has(id) and not bool(drown_pending.get(id,false)):
+	if multiplayer.is_server() and participants.has(id) and epoch==int(admin_tp_serials.get(id,0)) and not bool(drown_pending.get(id,false)):
 		_apply_survival_damage(id,100,"Dano de queda")
 
 func request_toggle(cell: Vector3i) -> void:

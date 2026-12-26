@@ -671,6 +671,9 @@ var lan_host_list: OptionButton
 var lan_join_button: Button
 var lan_manual_ip: LineEdit
 var lan_nickname: LineEdit
+var player_name_entry: LineEdit
+var player_name_status: Label
+const PLAYER_NAME_PATH := "user://voxel_player_name.cfg"
 var lan_manual_button: Button
 var lan_menu_status: Label
 var lan_discovery: Node
@@ -5047,6 +5050,27 @@ func recover_player() -> void:
 	set_menu(false)
 	hit_text="Você voltou a um local seguro."
 
+func load_player_name(path:String=PLAYER_NAME_PATH)->String:
+	var config:=ConfigFile.new()
+	if config.load(path)!=OK:return ""
+	return LAN_SESSION.STORE.clean_name(str(config.get_value("player","name","")))
+
+func save_player_name(raw:String,path:String=PLAYER_NAME_PATH)->bool:
+	var name:=LAN_SESSION.STORE.clean_name(raw)
+	var config:=ConfigFile.new()
+	config.set_value("player","name",name)
+	return config.save(path)==OK
+
+func _save_name_from_menu()->void:
+	var clean:=LAN_SESSION.STORE.clean_name(player_name_entry.text)
+	if not save_player_name(clean):
+		player_name_status.text="Não foi possível guardar seu nome."
+		return
+	player_name_entry.text=clean
+	if is_instance_valid(lan_nickname):lan_nickname.text=clean
+	player_name_status.text="Nome salvo neste dispositivo." if not clean.is_empty() else "Sem apelido novo; nome padrão da sessão."
+	player_name_entry.release_focus()
+
 func make_menu(canvas: CanvasLayer) -> void:
 	var root := Control.new()
 	canvas.add_child(root)
@@ -5104,6 +5128,29 @@ func make_menu(canvas: CanvasLayer) -> void:
 	menu_button(grid,"Salvar e sair","exit",_save_and_quit)
 	performance_button=menu_button(grid,"Diagnóstico: desligado","gear",_toggle_performance_log)
 	_update_performance_button()
+	if not lan_mode:
+		var name_row:=HBoxContainer.new()
+		var name_label:=Label.new()
+		name_label.text="Seu nome"
+		MENU_STYLE.label(name_label)
+		name_row.add_child(name_label)
+		player_name_entry=LineEdit.new()
+		player_name_entry.name="PlayerName"
+		player_name_entry.placeholder_text="Ex.: Kleber, Davi, Paulo"
+		player_name_entry.max_length=16
+		player_name_entry.text=load_player_name()
+		player_name_entry.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		name_row.add_child(player_name_entry)
+		player_name_entry.text_submitted.connect(func(_value:String):_save_name_from_menu())
+		var name_save:=Button.new()
+		name_save.text="Salvar"
+		name_save.pressed.connect(_save_name_from_menu)
+		name_row.add_child(name_save)
+		box.add_child(name_row)
+		player_name_status=Label.new()
+		player_name_status.text="O nome aparece para os outros jogadores."
+		MENU_STYLE.label(player_name_status)
+		box.add_child(player_name_status)
 	install_button=menu_button(box,"Instalar atualização","download",func():updater.call("download_and_install"))
 	install_button.disabled=true
 	update_label=Label.new()
@@ -5420,7 +5467,8 @@ func make_lan_menu(root: Control) -> void:
 	guest_hint.text="Partidas encontradas na mesma rede:"
 	lan_join_options.add_child(guest_hint)
 	lan_nickname=LineEdit.new()
-	lan_nickname.placeholder_text="Nome opcional (ex.: Zico)"
+	lan_nickname.placeholder_text="Seu nome (opcional)"
+	lan_nickname.text=load_player_name()
 	lan_nickname.max_length=16
 	lan_join_options.add_child(lan_nickname)
 	lan_host_list=OptionButton.new()
@@ -5502,7 +5550,8 @@ func refresh_discovered_hosts(hosts: Array) -> void:
 		var address: String=host["address"]
 		var profile:=int(host.get("terrain_generation",1))
 		var terrain_label: String=["Clássico","Cavernas naturais","Biomas distintos","Biomas e vilas naturais","Mundo unificado","Mundo unificado · rios","Mundo unificado · rios e vegetação"][clampi(profile,1,7)-1]
-		lan_host_list.add_item("Reino Goblin · %s · %s · %d/%d · PvP %s" % [address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
+		var host_name:=LAN_SESSION.STORE.clean_name(str(host.get("host_name","")))
+		lan_host_list.add_item("Reino Goblin · %s · %s · %s · %d/%d · PvP %s" % [host_name if not host_name.is_empty() else "Anfitrião",address,terrain_label,int(host.get("players",1)),int(host.get("capacity",8)),"ligado" if host["pvp"] else "desligado"])
 		lan_host_list.set_item_metadata(lan_host_list.item_count-1,address)
 		if address==prev: lan_host_list.select(lan_host_list.item_count-1)
 	lan_join_button.disabled=hosts.is_empty()
@@ -5556,7 +5605,12 @@ func start_lan_from_menu() -> void:
 
 func join_lan_from_menu(address: String) -> void:
 	var args:=PackedStringArray(["/lan","join",address.strip_edges()])
-	if is_instance_valid(lan_nickname) and not lan_nickname.text.strip_edges().is_empty(): args.append(lan_nickname.text.strip_edges())
+	if is_instance_valid(lan_nickname):
+		var clean:=LAN_SESSION.STORE.clean_name(lan_nickname.text)
+		if not save_player_name(clean):
+			lan_menu_status.text="Não foi possível guardar seu nome."
+			return
+		if not clean.is_empty():args.append(clean)
 	var result:=lan_command(args)
 	if not result.is_empty(): lan_menu_status.text=result
 
@@ -8603,6 +8657,43 @@ func set_inventory(open: bool,bench: bool=false,bench_cell: Vector3i=Vector3i(0,
 		craft_amounts.fill(0)
 		craft_amount_kinds.fill(0)
 
+func command_help_text()->String:
+	if lan_mode:
+		if is_instance_valid(lan) and lan.hosting:return "/tp X Y Z | /tp nome X Y Z | /jogadores | /spawn | /dia | /noite"
+		return "/tp X Y Z | /spawn | /jogadores"
+	return "/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
+
+# Strict host-admin landing: two empty blocks, full safe floor, and no
+# intersecting mob. The host separately rejects overlap with other players.
+func lan_admin_teleport_point(cell:Vector3i)->Vector3:
+	if cell.x<MIN_X or cell.x>=MAX_X or cell.z<MIN_Z or cell.z>=MAX_Z or cell.y<=MIN_Y or cell.y>MAX_Y:return Vector3.INF
+	ensure_dynamic_tree(sector_at(cell))
+	if block_at(cell)!=AIR or block_at(cell+Vector3i.UP)!=AIR or not bed_floor_ok(cell+Vector3i.DOWN):return Vector3.INF
+	var point:=Vector3(cell)+Vector3(.5,.05,.5)
+	if not position_is_clear(point) or lan_mob_occupies(cell) or lan_mob_occupies(cell+Vector3i.UP):return Vector3.INF
+	return point
+
+func lan_admin_apply_teleport(point:Vector3)->void:
+	cancel_mining()
+	if active_storage_kind in [CHEST,FURNACE] or inventory_open:set_inventory(false)
+	lan_sleeping=false
+	clear_sleep_presentation()
+	lan_crouching=false
+	lan_clear_player_contact()
+	player_knockback_timer=0.0
+	player_knockback=Vector3.ZERO
+	player.position=point
+	ensure_near(point)
+	player.velocity=Vector3.ZERO
+	fall_tracking=false
+	edge_anchor=false
+	lan_last_clear_position=point
+	lan_last_clear_ms=Time.get_ticks_msec()
+	lan_blocked_placement=Vector3i(0,-999,0)
+	lan_blocked_candidates.clear()
+	hit_text="Teletransportado pelo anfitrião."
+	hud_update()
+
 func make_command_panel(root: Control) -> void:
 	command_panel=PanelContainer.new()
 	root.add_child(command_panel)
@@ -8614,7 +8705,8 @@ func make_command_panel(root: Control) -> void:
 	var box := VBoxContainer.new()
 	command_panel.add_child(box)
 	command_hint=Label.new()
-	command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
+	command_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	command_hint.text=command_help_text()
 	box.add_child(command_hint)
 	command_entry=LineEdit.new()
 	command_entry.placeholder_text="/tp 5 3 10"
@@ -8631,7 +8723,7 @@ func set_command(open: bool) -> void:
 		command_entry.clear()
 		history_index=command_history.size()
 		history_draft=""
-		command_hint.text="/tp X Y Z | /tp goblin player | /tp goblin X Y Z | /spawn | /dia | /noite"
+		command_hint.text=command_help_text()
 		command_entry.call_deferred("grab_focus")
 	else:
 		command_entry.release_focus()
@@ -8755,6 +8847,19 @@ func execute_command(raw: String) -> String:
 	if not parts.is_empty() and parts[0].to_lower() in ["/missao","/missão"]: return mission_command(parts)
 	if not parts.is_empty() and parts[0].to_lower()=="/lan":
 		return lan_command(parts)
+	if lan_mode and parts.size()==1 and parts[0].to_lower()=="/jogadores":
+		return lan.player_list_text()
+	if lan_mode and parts.size()>=5 and parts[0].to_lower()=="/tp":
+		if not lan.hosting:return "Apenas o anfitrião pode teleportar outro jogador."
+		var coord_start:=parts.size()-3
+		for i:int in range(coord_start,parts.size()):
+			if not parts[i].is_valid_int():return "Use /tp nome X Y Z com coordenadas inteiras."
+		var tx:=int(parts[coord_start])
+		var ty:=int(parts[coord_start+1])
+		var tz:=int(parts[coord_start+2])
+		if tx<MIN_X or tx>=MAX_X or tz<MIN_Z or tz>=MAX_Z or ty<=MIN_Y or ty>MAX_Y:return "Destino fora do mapa."
+		var selector:=" ".join(parts.slice(1,coord_start))
+		return lan.admin_teleport_player(selector,Vector3i(tx,ty,tz))
 	if lan_mode and parts.size()>=2 and parts[1].to_lower()=="goblin":
 		return "Goblin desativado na LAN experimental."
 	if parts.is_empty(): return "Digite /tp X Y Z, /spawn, /dia ou /noite."
@@ -9854,7 +9959,7 @@ void fragment() {
 		lan=LAN_SESSION.new()
 		lan.name="LAN"
 		add_child(lan)
-		var lan_name: String=""
+		var lan_name: String=load_player_name()
 		if lan_args.size()>=3 and lan_args[0]=="--lan-join" and lan_args[2].begins_with("nome="): lan_name=lan_args[2].substr(5)
 		var hosting: bool=lan_args[0] in ["--lan-host","--lan-host-cavernas","--lan-host-biomas","--lan-host-vilas","--lan-host-seed","--lan-host-seed-v2","--lan-host-seed-v3"]
 		var host_path: String=SEEDS.path_for(terrain_seed,true,terrain_generation) if hosting and terrain_generation in [5,6,7] else (LAN_SESSION.HOST_VILLAGES_SAVE if hosting and terrain_generation==4 else (LAN_SESSION.HOST_BIOMES_SAVE if hosting and terrain_generation==3 else (LAN_SESSION.HOST_CAVERN_SAVE if hosting and terrain_generation==2 else LAN_SESSION.HOST_SAVE)))
