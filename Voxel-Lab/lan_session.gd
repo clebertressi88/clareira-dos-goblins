@@ -11,7 +11,7 @@ const HUNGER_RULES=preload("res://hunger_rules.gd")
 const DISCOVERY = preload("res://lan_discovery.gd")
 var discovery: Node
 const PORT := 24863
-const PROTOCOL := 41
+const PROTOCOL := 42
 const WOLF=preload("res://wolf_clothing.gd")
 const EQUIP=preload("res://armor_equipment.gd")
 const MAX_PLAYERS := 8
@@ -186,7 +186,7 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 		status="LAN: endereço não pertence a este computador."
 		return false
 	if host:
-		if map_generation not in [1,2,3,4,5,6,7,8,9,10,11] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9,10,11] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9,10,11] and (map_seed!=0 or (world_path.begins_with("user://"+SEEDS.LAN_PREFIX) or world_path.begins_with("user://"+SEEDS.LAN_INFERNO_PREFIX)))):
+		if map_generation not in [1,2,3,4,5,6,7,8,9,10,11,12] or (world_path==HOST_SAVE and map_generation!=1) or (world_path==HOST_CAVERN_SAVE and map_generation!=2) or (world_path==HOST_BIOMES_SAVE and map_generation!=3) or (world_path==HOST_VILLAGES_SAVE and map_generation!=4) or (map_generation==4 and world_path!=HOST_VILLAGES_SAVE) or (map_generation in [5,6,7,8,9,10,11,12] and (not SEEDS.valid(map_seed) or world_path!=SEEDS.path_for(map_seed,true,map_generation))) or (map_generation not in [5,6,7,8,9,10,11,12] and (map_seed!=0 or (world_path.begins_with("user://"+SEEDS.LAN_PREFIX) or world_path.begins_with("user://"+SEEDS.LAN_INFERNO_PREFIX) or world_path.begins_with("user://"+SEEDS.LAN_INFERNO_NEW_PREFIX)))):
 			status="LAN: perfil do terreno não corresponde ao arquivo selecionado."
 			return false
 		var recovered:=STORE.load_recovery(world_path,false,map_generation,map_seed)
@@ -305,9 +305,9 @@ func start(world: Node, host: bool, address: String, allow_pvp: bool=false, host
 	return true
 
 func _prepare_world_generation(value: int,seed:int=0) -> bool:
-	if value not in [1,2,3,4,5,6,7,8,9,10,11]: return false
+	if value not in [1,2,3,4,5,6,7,8,9,10,11,12]: return false
 	if game.has_method("lan_prepare_generation"):
-		if value in [5,6,7,8,9,10,11]:return bool(game.call("lan_prepare_generation",value,seed))
+		if value in [5,6,7,8,9,10,11,12]:return bool(game.call("lan_prepare_generation",value,seed))
 		return bool(game.call("lan_prepare_generation",value))
 	# Legacy test doubles/older world adapters can only represent generation 1.
 	return value==1
@@ -370,7 +370,7 @@ func _perf_save_now() -> bool:
 	var signs:Array=[]
 	for cell:Vector3i in shared_signs: signs.append([cell.x,cell.y,cell.z,str(shared_signs[cell])])
 	var next_generation:=generation+1
-	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":profiles,"orientations":turns,"chests":chests,"chest_slot_layouts":chest_layout_rows,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows(),"pvp":pvp,"restricted_miners":restricted_miners.keys()}
+	var data: Dictionary={"format":STORE.FORMAT,"world_id":world_id,"generation":next_generation,"day_clock":fposmod(float(game.day_clock),1600.0),"edits":edits,"crops":crops,"profiles":creative_saved_profiles() if not creative_peers.is_empty() else profiles,"orientations":turns,"chests":chests,"chest_slot_layouts":chest_layout_rows,"furnaces":furnaces,"signs":signs,"drops":_ground_save_rows(),"pvp":pvp,"restricted_miners":restricted_miners.keys()}
 	if game.has_method("lan_tree_sapling_rows"): data["sapling_sites"]=game.lan_tree_sapling_rows()
 	if game.has_method("grass_tuft_rows"):data["removed_grass_tufts"]=game.grass_tuft_rows()
 	if game.has_method("lan_rabbit_family_rows"):data["rabbit_families"]=game.lan_rabbit_family_rows()
@@ -383,8 +383,8 @@ func _perf_save_now() -> bool:
 		data["water_sources"]=water[0]
 		data["removed_water_sources"]=water[1]
 	if terrain_generation!=1: data["terrain_generation"]=terrain_generation
-	if terrain_generation in [4,5,6,7,8,9,10,11]: data["terrain_seed"]=terrain_seed
-	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10,11] else 0):
+	if terrain_generation in [4,5,6,7,8,9,10,11,12]: data["terrain_seed"]=terrain_seed
+	if not STORE.write_atomic(world_path,data,false,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10,11,12] else 0):
 		save_failed=true
 		status="LAN: falha ao salvar; cópia anterior preservada."
 		return false
@@ -492,6 +492,73 @@ func _host_count_status() -> void:
 	if not save_failed:
 		status="LAN: %d/%d jogadores | PvP %s" % [participants.size(),MAX_PLAYERS,"ligado" if pvp else "desligado"]
 	if is_instance_valid(game) and game.has_method("refresh_lan_rules_menu"):game.refresh_lan_rules_menu()
+
+# Permission only exists on the authoritative host, never client writable.
+var creative_peers:Dictionary={}
+func is_creative(id:int)->bool:
+	return hosting and creative_peers.has(id) and participants.has(id)
+
+func creative_saved_profiles()->Dictionary:
+	var result:=profiles.duplicate(true)
+	for id:int in creative_peers:
+		if not participants.has(id):continue
+		var identity:String=participants[id]
+		var safe:Vector3=game.creative_landing(positions.get(id,game.player.position),id)
+		var pose:Array=result[identity]["pose"]
+		pose[0]=safe.x;pose[1]=safe.y;pose[2]=safe.z
+	return result
+
+func admin_creative_mode(enabled:bool,selector:String="")->String:
+	if not hosting or not multiplayer.is_server():return "Somente o anfitrião pode mudar o modo."
+	if not ready_for_play or session_ending or save_failed:return "Aguarde o mundo LAN."
+	var id:=1 if selector.strip_edges().is_empty() else _admin_tp_peer(selector)
+	if id<=0 or not participants.has(id):return "Jogador não identificado. Use /jogadores."
+	if enabled==is_creative(id):return ""
+	var landing:=Vector3.INF
+	if enabled:
+		creative_peers[id]=true
+	else:
+		landing=game.creative_landing(positions.get(id,game.player.position),id)
+		creative_peers.erase(id)
+		var pose:Array=profiles[participants[id]]["pose"]
+		pose[0]=landing.x;pose[1]=landing.y;pose[2]=landing.z
+		positions[id]=landing
+	_wake_player(id)
+	mine_tickets.erase(id)
+	_set_chest_viewer(id,Vector3i.ZERO,false)
+	if id==1:game.set_creative_mode(enabled,landing)
+	else:
+		if not enabled:
+			var serial:=int(admin_tp_serials.get(id,0))+1
+			admin_tp_serials[id]=serial
+			_admin_teleport.rpc_id(id,serial,landing)
+		_creative_mode_sync.rpc_id(id,enabled)
+	return ""
+
+@rpc("authority","call_remote","reliable")
+func _creative_mode_sync(enabled:bool)->void:
+	if not hosting and ready_for_play:game.set_creative_mode(enabled,game.player.position)
+
+func request_creative_edit(cell:Vector3i,placing:bool,kind:int)->void:
+	if not ready_for_play or not game.creative_mode:return
+	if hosting:_apply_creative_edit(1,cell,placing,kind)
+	else:_creative_edit.rpc_id(1,cell,placing,kind)
+
+@rpc("any_peer","call_remote","reliable")
+func _creative_edit(cell:Vector3i,placing:bool,kind:int)->void:
+	if multiplayer.is_server():_apply_creative_edit(multiplayer.get_remote_sender_id(),cell,placing,kind)
+
+func _apply_creative_edit(id:int,cell:Vector3i,placing:bool,kind:int)->bool:
+	if not is_creative(id) or (not placing and not can_break_blocks(id)) or not _within_reach(id,cell) or not _rate_limit(id):return false
+	if not game.changes.has(cell) and game.changes.size()>=MAX_EDITS:return false
+	if not game.creative_cell_allowed(cell,placing,kind):return false
+	if placing and _occupied(cell,id):return false
+	var old:int=game.block_at(cell)
+	var next:=kind if placing else 0
+	_apply_block(cell,next,0,0,0)
+	for peer:int in participants:
+		if peer!=1:_commit_block.rpc_id(peer,cell,next,0,0,0)
+	return true
 
 func can_break_blocks(id:int)->bool:
 	if not hosting:return local_mining_allowed if id==multiplayer.get_unique_id() else false
@@ -653,6 +720,11 @@ func _peer_left(id: int) -> void:
 	chest_break_invalidated.erase(id)
 	var had_profile:=participants.has(id)
 	if had_profile: save_now()
+	if is_creative(id):
+		var safe:Vector3=game.creative_landing(positions.get(id,game.player.position),id)
+		var pose:Array=profiles[participants[id]]["pose"]
+		pose[0]=safe.x;pose[1]=safe.y;pose[2]=safe.z
+	creative_peers.erase(id)
 	pending_peers.erase(id)
 	participants.erase(id)
 	if hosting: _set_chest_viewer(id,Vector3i.ZERO,false)
@@ -688,10 +760,10 @@ func _remove_avatar(id: int) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_begin(value: int,id: String,seed:int=0) -> void:
 	if hosting or terrain_descriptor_rejected: return
-	if value in [1,2,3,4,5,6,7,8,9,10,11] and game.has_method("accepts_world_category") and not game.accepts_world_category(value):
-		_mark_guest_disconnected("Esta partida é do Inferno. Entre pelo menu Inferno." if value==11 else "Esta partida é de um mundo normal. Entre pelo menu de mundos.")
+	if value in [1,2,3,4,5,6,7,8,9,10,11,12] and game.has_method("accepts_world_category") and not game.accepts_world_category(value):
+		_mark_guest_disconnected("Esta partida é do Inferno. Entre pelo menu Inferno." if value in [11,12] else "Esta partida é de um mundo normal. Entre pelo menu de mundos.")
 		return
-	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9,10,11] or (not SEEDS.valid(seed) if value in [5,6,7,8,9,10,11] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9,10,11] else 0):
+	if terrain_descriptor_received or ready_for_play or value not in [1,2,3,4,5,6,7,8,9,10,11,12] or (not SEEDS.valid(seed) if value in [5,6,7,8,9,10,11,12] else seed!=(BIOME_V4.SEED if value==4 else 0)) or not STORE.valid_token(id) or not _prepare_world_generation(value,seed if value in [5,6,7,8,9,10,11,12] else 0):
 		terrain_descriptor_rejected=true
 		ready_for_play=false
 		status="LAN: descrição do terreno inválida ou incompatível."
@@ -725,7 +797,7 @@ func _snapshot_crops(rows: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _snapshot_end(enabled: bool,record: Dictionary,day: float) -> void:
 	if hosting or ready_for_play or disconnection_seen: return
-	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9,10,11]:
+	if not terrain_descriptor_received or terrain_descriptor_rejected or terrain_generation not in [1,2,3,4,5,6,7,8,9,10,11,12]:
 		status="LAN: terreno não confirmado; entrada bloqueada."
 		return
 	if not STORE.valid_profile(record):
@@ -824,7 +896,7 @@ func _perf__process(dt: float) -> void:
 	if multiplayer.is_server():
 		_capture_host()
 		if terrain_generation in [9,10] and game.has_method("refresh_distributed_water"):game.refresh_distributed_water()
-		if terrain_generation==11 and game.has_method("refresh_inferno_water"):game.refresh_inferno_water()
+		if terrain_generation in [11,12] and game.has_method("refresh_inferno_water"):game.refresh_inferno_water()
 		_advance_player_contacts()
 		for viewer: int in chest_viewers.keys():
 			var cell: Vector3i=chest_viewers[viewer]
@@ -898,6 +970,7 @@ func _advance_grass(dt: float) -> void:
 func _advance_oxygen(dt: float) -> void:
 	if not hosting or not game.has_method("in_water") or not game.has_method("lan_set_oxygen"): return
 	for id: int in participants:
+		if is_creative(id):continue
 		if not positions.has(id): continue
 		var record: Dictionary=profiles[participants[id]]
 		var feet: Vector3=game.player.position if id==1 else positions[id]
@@ -930,6 +1003,7 @@ func _advance_hunger(dt: float) -> void:
 	if not hosting or not game.has_method("lan_set_hunger"): return
 	var now:=Time.get_ticks_msec()
 	for id: int in participants:
+		if is_creative(id):continue
 		if not positions.has(id): continue
 		var record: Dictionary=profiles[participants[id]]
 		var rate:=HUNGER_RULES.IDLE
@@ -976,9 +1050,10 @@ func _advance_regeneration(dt: float) -> void:
 		else: _send_survival_event(id,0,false,positions[id],"Regeneração")
 
 func _advance_lava(dt:float)->void:
-	if not hosting or save_failed or terrain_generation!=INFERNO_MOBS.PROFILE or not game.has_method("lava_contact"):return
+	if not hosting or save_failed or terrain_generation not in [11,12] or not game.has_method("lava_contact"):return
 	var now:=Time.get_ticks_msec()
 	for id:int in participants:
+		if is_creative(id):continue
 		if not positions.has(id):continue
 		if id!=1 and (now-int(hunger_pose_ms.get(id,-1000))>750 or bool(drown_pending.get(id,false))):
 			lava_elapsed.erase(id)
@@ -993,6 +1068,7 @@ func _advance_suffocation(dt: float) -> void:
 	if not hosting or not game.has_method("head_embedded_in_solid") or not game.has_method("survival_head_center"): return
 	var now:=Time.get_ticks_msec()
 	for id: int in participants:
+		if is_creative(id):continue
 		if not positions.has(id): continue
 		# Use the latest accepted feet and validated crouch, not a client-reported
 		# head/camera lean. Do not punish an obsolete pose or pending death.
@@ -1011,6 +1087,7 @@ func _apply_drowning(id: int,amount: int) -> void:
 	_apply_survival_damage(id,amount,"Afogamento")
 
 func _apply_survival_damage(id: int,amount: int,reason: String) -> void:
+	if is_creative(id):return
 	if amount<=0: return
 	regeneration_elapsed[id]=-HUNGER_RULES.DAMAGE_DELAY
 	_wake_player(id)
@@ -2161,7 +2238,7 @@ func _spawn_ground_materials(cell: Vector3i,kinds: Array) -> void:
 
 # Called only by the authoritative creature death transition, never by RPC.
 func spawn_ember_charcoal(cell:Vector3i)->bool:
-	if not hosting or save_failed or terrain_generation!=INFERNO_MOBS.PROFILE or not _can_spawn_ground(1):return false
+	if not hosting or save_failed or terrain_generation not in [11,12] or not _can_spawn_ground(1):return false
 	if cell.y< -12 or cell.y>25 or not STORE.valid_cell(cell.x,clampi(cell.y,-11,24),cell.z):return false
 	_spawn_ground_materials(cell,[36])
 	return true
@@ -3221,7 +3298,7 @@ func _furnace_sync(cell: Vector3i,row: Array) -> void:
 @rpc("authority","call_remote","reliable")
 func _water_sync(custom: Array,removed: Array) -> void:
 	if not hosting and (not terrain_descriptor_received or terrain_descriptor_rejected): return
-	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10,11] else 0): return
+	if not STORE.valid_water_rows(custom,removed,terrain_generation,terrain_seed if terrain_generation in [5,6,7,8,9,10,11,12] else 0): return
 	if game.has_method("lan_apply_water_rows"): game.lan_apply_water_rows(custom,removed,ready_for_play)
 
 func _broadcast_water() -> void:
